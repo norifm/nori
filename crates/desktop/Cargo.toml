@@ -14,8 +14,10 @@ test-control = ["dep:png"]
 
 [dependencies]
 ring = "0.17"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+nori-words = { path = "../words" }
+serde.workspace = true
+serde_json.workspace = true
+rmp-serde.workspace = true
 png = { version = "0.18", optional = true }
 # The providers this client offers: a Subsonic server's and its plugins'.
 nori-core = { path = "../core", default-features = false, features = ["plugins", "cert"] }
@@ -29,7 +31,7 @@ nori-host = { path = "../host" }
 nori-covers = { path = "../covers" }
 nori-look = { path = "../look" }
 nori-desktop-ui = { path = "../desktop-ui" }
-parking_lot = "0.13"
+parking_lot.workspace = true
 nori-sign-in-window = { path = "../sign-in-window" }
 # Slint with Skia on wgpu; layers are composited by compositor.rs.
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "renderer-skia", "unstable-wgpu-30"] }
@@ -70,11 +72,12 @@ glutin = { version = "0.32", default-features = false, features = ["wgl"] }
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true
 tempfile = "3"
 
 # Menu bar (muda), unified toolbar and native swipe tracking.
 [target.'cfg(target_os = "macos")'.dependencies]
+plist = "1"
 muda = { version = "0.22", default-features = false }
 block2 = "0.6"
 objc2 = "0.6"

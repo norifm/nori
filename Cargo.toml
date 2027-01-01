@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/android", "crates/automix", "crates/backup", "crates/beat-model", "crates/cert", "crates/cli", "crates/core", "crates/covers", "crates/db", "crates/desktop", "crates/desktop-ui", "crates/devices", "crates/engine", "crates/gtk", "crates/host", "crates/http", "crates/ios", "crates/jellyfin", "crates/library", "crates/local", "crates/look", "crates/lyrics", "crates/model", "crates/mpris", "crates/net", "crates/output-cpal", "crates/perf", "crates/player", "crates/plugin-index", "crates/plugin-sdk", "crates/plugins", "crates/queue", "crates/remote", "crates/settings", "crates/settings-derive", "crates/sink-protocol", "crates/sign-in-page", "crates/sign-in-window", "crates/stretch", "crates/sync", "crates/tasks", "crates/testdir", "crates/time", "crates/transfers", "crates/uniffi-bindgen", "crates/uniffi-jni-runtime", "crates/web", "crates/web-codecs", "crates/web-letters", "crates/web-rhythm", "crates/windows-res"]
+members = ["crates/*"]
 exclude = ["vendor/i-slint-core", "vendor/i-slint-renderer-skia", "vendor/mdns-sd", "vendor/opus-rs", "vendor/symphonia-bundle-flac", "vendor/symphonia-bundle-mp3", "vendor/symphonia-codec-alac", "vendor/symphonia-codec-vorbis", "vendor/symphonia-core", "vendor/symphonia-format-isomp4", "vendor/symphonia-format-ogg", "vendor/uniffi_bindgen"]
 
 [workspace.package]
@@ -9,6 +9,25 @@ edition = "2021"
 license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
+# Shared storage and wire types. no_std crates opt into alloc explicitly in their manifests.
+rmp-serde = "1.3"
+rusqlite = "0.40"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-zopfli"] }
+
+# Async execution, platform calls and the WebAssembly toolchain.
+async-trait = "0.1"
+futures-channel = "0.3"
+futures-lite = "2.6"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.4"
+js-sys = "0.3"
+libc = "0.2"
+parking_lot = "0.13"
+wasm-bindgen = "=0.2.130"
+windows-sys = "0.61"
+
 # Keep the JNI generator and runtime together. The cancellation and object lifetime
 # patches use the shared Scaffolding class. UniFFI 0.33 splits it across packages.
 # crates/android generates the JNI scaffolding, so disable the default macros' scaffolding.

@@ -89,7 +89,7 @@ object TestActions {
      * song shelf of the source's own Home, read as its page reads it). An album is played
      * as its page's Play plays it, so the page answers for it.
      */
-    fun playByRef(context: Context, actions: ActionsViewModel, ref: String) = actions.attempt(null) {
+    fun playByRef(context: Context, actions: ActionsViewModel, ref: String) = actions.attempt {
         val nori = Nori.get(context)
         if (ref == "home") {
             val shelf = (nori.library.homeFeedShowing().lastOrNull() ?: nori.library.homeFeedKept()).orEmpty().firstOrNull { it.songs.isNotEmpty() } ?: return@attempt
@@ -107,7 +107,7 @@ object TestActions {
      * One-word actions a check needs to drive: "download <ref>", "star <ref>", "pause", "resume", "next",
      * "previous", and the rest below.
      */
-    fun act(context: Context, actions: ActionsViewModel, what: String, player: PlayerViewModel, settings: SettingsViewModel) = actions.attempt(null) {
+    fun act(context: Context, actions: ActionsViewModel, what: String, player: PlayerViewModel, settings: SettingsViewModel) = actions.attempt {
         val nori = Nori.get(context)
         val verb = what.substringBefore(' ')
         val ref = what.substringAfter(' ', "")

@@ -1,7 +1,7 @@
 //! The event loop: terminal input, engine events and worker results arrive on one channel; the screen
 //! is drawn only after something arrived or a timer (`App::next_wake`) fired. Idle, it blocks.
 
-use crate::i18n_gen::tr;
+use nori_words::tr;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ use ratatui_image::picker::Picker;
 
 use crate::app::{App, Cmd, Now, Panel, View};
 use crate::art::{protocol_name, Art, Colors, COVER_PX};
-use crate::backend::{block_on, own, Msg, Open, Session};
+use crate::backend::{block_on, own, Msg, Open, Req, Session};
 use crate::Options;
 
 /// Forwards terminal input from a dedicated thread.
@@ -271,7 +271,7 @@ fn offer_sign_in_of(app: &mut App, profile: nori_core::settings::SavedServer, of
 fn copy(app: &mut App, text: String, copied: &str) {
     use ratatui::crossterm::clipboard::CopyToClipboard;
     let result = ratatui::crossterm::execute!(std::io::stdout(), CopyToClipboard::to_clipboard_from(text));
-    app.say(if result.is_ok() { crate::i18n_gen::tr_dyn(copied) } else { crate::i18n_gen::tr("Couldn’t copy to the clipboard") }, result.is_err());
+    app.say(if result.is_ok() { tr(copied) } else { tr("Couldn’t copy to the clipboard") }, result.is_err());
 }
 
 pub fn run(o: Options) -> Result<(), String> {
@@ -288,7 +288,7 @@ fn run_with(o: Options, root: &Arc<Root>) -> Result<(), String> {
     if root.visit_over() {
         prefs = root.app.settings.current().unwrap_or_default();
     }
-    crate::i18n_gen::set_language(prefs.language.resolve(&nori_core::settings::system_locale_from_env()));
+    nori_words::set_language(prefs.language.resolve(&nori_core::settings::system_locale_from_env()));
     // A server given on the command line is added (or found) and made active. Jellyfin
     // exchanges the password for a session before anything is kept. Offline, use a saved one.
     if o.provider == Some(ServerKind::Jellyfin) {
@@ -410,7 +410,7 @@ impl Runner {
         app.sync_at = None;
         app.settings.synced(false, None);
         (self.playback, self.queue) = (Playback::Here, None);
-        self.waiting = self.root.plugins().kinds.waits(profile.clone()).map(|_| profile.clone());
+        self.waiting = self.root.plugins().kinds.profile_wait(&profile).map(|_| profile.clone());
         if self.waiting.is_some() {
             // The first screen, where its plugin's line installs it or turns it on; one built for an older
             // nori is updated now, and the profile opens once it is (`waited`).
@@ -467,18 +467,14 @@ impl Runner {
                 if !app.in_sight {
                     s.in_sight(false);
                 }
-                app.unreachable = None;
-                self.session = Some(s);
+                let s = self.session.insert(s);
                 self.lyrics_viewed = false;
                 self.heard = None;
-                // Fresh screens for the new server, keeping client-wide state.
-                let keep = (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own.clone(), app.colors, app.paint, app.reduced_motion, std::mem::take(&mut app.welcome), app.repair.take(), app.unpaired.take(), app.import_serial);
-                *app = App::new(app.shared.clone());
-                (app.mouse, app.images, app.volume, app.protocol, app.offline, app.settings.own, app.colors, app.paint, app.reduced_motion, app.welcome, app.repair, app.unpaired, app.import_serial) = keep;
+                app.reset_for_session();
                 prefs_changed(app);
-                app.rules_changed(self.session.as_ref().map(|s| s.rules()).unwrap_or_default());
-                app.client = self.session.as_ref().map(|s| std::sync::Arc::downgrade(&s.client)).unwrap_or_default();
-                app.seals = crate::app::Seals(self.session.as_ref().map(|s| s.core.clone()));
+                app.rules_changed(s.rules());
+                app.client = Arc::downgrade(&s.client);
+                app.seals = crate::app::Seals(Some(s.core.clone()));
                 app.devices.silent = self.o.output == Some(Output::Silent);
                 if let Some(Output::Card(name)) = &self.o.output {
                     app.settings.own.device = name.clone().unwrap_or_default();
@@ -486,7 +482,7 @@ impl Runner {
                 if !app.devices.silent {
                     app.devices.output.clone_from(&app.settings.own.device);
                 }
-                match self.session.as_ref().and_then(|s| s.client.sign_in_due(added)) {
+                match s.client.sign_in_due(added) {
                     Some(offer @ SignInEvent::Offer { .. }) => self.offer_sign_in(app, offer),
                     Some(SignInEvent::Code) => {
                         self.offer_sign_in(app, SignInEvent::Offer { why: SignInWhy::Asked });
@@ -648,7 +644,7 @@ impl Runner {
             PluginCmd::Read => {}
             PluginCmd::Switched => host.switched(),
             PluginCmd::Install(path) => nori_host::spawn("nori-plugin-preview", move || {
-                let _ = tx.send(Msg::Preview(host.preview_file(path, crate::i18n_gen::language().into())));
+                let _ = tx.send(Msg::Preview(host.preview_file(path, nori_words::language().into())));
             }),
             PluginCmd::InstallPreview(p) => {
                 app.settings.own.getting = Some(p.card.id.clone());
@@ -665,7 +661,7 @@ impl Runner {
             }
             PluginCmd::Ask(song) => {
                 return nori_host::spawn("nori-plugin-slots", move || {
-                    let info = block_on(host.song_info((*song).clone(), crate::i18n_gen::language().into()));
+                    let info = block_on(host.song_info((*song).clone(), nori_words::language().into()));
                     let status = block_on(host.player_status());
                     let _ = tx.send(Msg::Slots { song: song.id, info, status });
                 });
@@ -752,7 +748,7 @@ impl Runner {
                 }
                 app.settings.own.getting = Some(id);
                 nori_host::spawn("nori-plugin-get", move || {
-                    let _ = tx.send(Msg::Preview(block_on(host.preview_version(v, crate::i18n_gen::language().into()))));
+                    let _ = tx.send(Msg::Preview(block_on(host.preview_version(v, nori_words::language().into()))));
                 });
             }
             PluginCmd::Hold(id, held) => host.hold(id, held),
@@ -784,7 +780,7 @@ impl Runner {
         }
         let plugged = self.root.plugins();
         let host = &plugged.host;
-        let lang = crate::i18n_gen::language();
+        let lang = nori_words::language();
         let mut cards = host.cards(lang.into());
         if self.session.is_some() && host.home_rev() != app.home.rev {
             app.home_moved();
@@ -831,7 +827,7 @@ impl Runner {
     fn waited(&mut self, app: &mut App) {
         let Some(profile) = self.waiting.clone() else { return };
         let nori_core::settings::ServerKind::Plugin { id } = &profile.kind else { return };
-        match self.root.plugins().kinds.waits(profile.clone()) {
+        match self.root.plugins().kinds.profile_wait(&profile) {
             None => self.open(app, profile, None, View::Home),
             Some(wait) => {
                 let own = &app.settings.own;
@@ -1021,10 +1017,9 @@ impl Runner {
     /// the link carries ([`nori_core::share::visit`]); one still opening looks it up once it is open.
     fn open_shared(&mut self, app: &mut App, link: String) {
         if let Some(s) = &self.session {
-            let (client, tx, at) = (s.client.clone(), self.tx.clone(), s.id);
-            return nori_host::spawn("nori-shared", move || {
-                if let Some(found) = block_on(client.shared_at(link)) {
-                    let _ = tx.send(Msg::From(at, Box::new(Msg::SharedAt(found))));
+            return s.worker("nori-shared", |h, send| {
+                if let Some(found) = block_on(h.client.clone().shared_at(link)) {
+                    send(Msg::SharedAt(found));
                 }
             });
         }
@@ -1089,7 +1084,7 @@ impl Runner {
             // The plugin installed is shown, and asked to be turned on, from its card.
             Msg::Installed(_) => self.plugin(app, crate::app::PluginCmd::Read),
             Msg::DownloadLocationSet(_) => prefs_changed(app),
-            Msg::BackedUp(r) => return app.say(r.as_ref().map_or_else(crate::text::backup_failed, |_| crate::text::backup_saved().into()), r.is_err()),
+            Msg::BackedUp(r) => return app.say(r.as_ref().map_or_else(crate::text::backup_failed, |_| tr("Backup saved").into()), r.is_err()),
             Msg::SyncChanged => return self.sync_read(app),
             Msg::SyncEvent(e) => {
                 use nori_core::sync::SyncEvent as E;
@@ -1220,7 +1215,7 @@ impl Runner {
             }
             // The guest profile opens in place of the user's own, which opens again on leaving.
             Msg::Joined(Ok(pass)) => {
-                let guest = nori_host::jam_joined(&self.root.app.settings, pass.clone(), crate::text::jam_guest());
+                let guest = nori_host::jam_joined(&self.root.app.settings, pass.clone(), tr("Jam"));
                 prefs_changed(app);
                 return self.open(app, guest, None, View::Home);
             }
@@ -1257,7 +1252,7 @@ impl Runner {
                     }
                     if !edited && p.playback_provider {
                         app.overlay = crate::settings_view::place_menu(&app.prefs, &app.settings.own.kinds, &p.id);
-                        if app.overlay.is_none() { app.say(crate::i18n_gen::tr("Add a library first."), false); }
+                        if app.overlay.is_none() { app.say(tr("Add a library first."), false); }
                     }
                     return;
                 }
@@ -1430,21 +1425,54 @@ impl Runner {
         }
     }
 
+    /// Follows a change of where profile `id` stands, which emptied the groups `emptied`.
+    fn profile_moved(&mut self, app: &mut App, id: &str, emptied: &[String], result: Result<Option<nori_core::settings::InUseAfter>, nori_core::CoreError>) {
+        use nori_core::settings::InUseAfter;
+        let after = match result {
+            Ok(Some(after)) => after,
+            Ok(None) => return prefs_changed(app),
+            Err(e) => {
+                nori_core::alog::info(&format!("moving a profile: {e}"));
+                return app.say(crate::text::profiles_unsaved(), true);
+            }
+        };
+        // The session open on a group that goes closes before its rows do.
+        if after == InUseAfter::Went {
+            self.opening = None;
+            if let Some(s) = self.session.take() {
+                s.close_for(None);
+            }
+        }
+        self.root.groups_removed(emptied);
+        prefs_changed(app);
+        match after {
+            InUseAfter::Same => {}
+            InUseAfter::Joined => {
+                self.profile_saved(app, id);
+                // The group's facts count the member it took too.
+                if app.view == View::Settings {
+                    app.cmds.push(Cmd::Load(Req::Facts));
+                }
+            }
+            InUseAfter::Reopens => self.reopen_here(app),
+            InUseAfter::Went => match self.root.app.settings.current().and_then(|p| p.active_server().cloned()) {
+                Some(next) => self.open(app, next, None, View::Settings),
+                None => app.session_ended(),
+            },
+        }
+    }
+
     fn carry(&mut self, app: &mut App, c: Cmd) {
         crate::term::debug!("carried out {}", c.brief());
-        match c {
-            Cmd::Quit => {
-                app.quit = true;
-                return;
-            }
-            Cmd::Mouse(on) => {
+        match (c, self.session.as_ref()) {
+            (Cmd::Quit, _) => app.quit = true,
+            (Cmd::Mouse(on), _) => {
                 crate::term::set_mouse(on);
                 self.root.app.settings.keep_app_value(own::MOUSE, on.to_string());
                 app.mouse = on;
                 app.settings.invalidate();
-                return;
             }
-            Cmd::Device(name) => {
+            (Cmd::Device(name), session) => {
                 if app.settings.own.device == name {
                     return;
                 }
@@ -1459,20 +1487,18 @@ impl Runner {
                 app.settings.invalidate();
                 if self.o.output != Some(Output::Silent) {
                     app.output_selected(name);
-                    if let Some(session) = &self.session {
+                    if let Some(session) = session {
                         session.engine.select_output(device);
                     }
                 }
-                return;
             }
-            Cmd::Paint(on) => {
+            (Cmd::Paint(on), _) => {
                 self.root.app.settings.keep_app_value(own::PAINT, on.to_string());
                 app.paint = on;
                 app.retheme();
                 app.settings.invalidate();
-                return;
             }
-            Cmd::Images(on) => {
+            (Cmd::Images(on), _) => {
                 self.root.app.settings.keep_app_value(own::IMAGES, on.to_string());
                 app.images = on;
                 app.settings.invalidate();
@@ -1486,27 +1512,23 @@ impl Runner {
                     self.tickets.clear();
                 }
                 app.say(if on { tr("Covers on (from the next song; restart to fetch covers again)") } else { tr("Covers off") }, false);
-                return;
             }
-            Cmd::OfferSignIn => {
-                let Some(offer) = self.session.as_ref().map(|s| s.client.sign_in_offer()) else { return };
-                return self.offer_sign_in(app, offer);
-            }
-            Cmd::Plugin(c) => return self.plugin(app, c),
-            Cmd::Sync(c) => return self.sync_cmd(app, c),
-            Cmd::Backup { restore: false, path, password } => {
+            (Cmd::OfferSignIn, Some(s)) => self.offer_sign_in(app, s.client.sign_in_offer()),
+            (Cmd::Plugin(c), _) => self.plugin(app, c),
+            (Cmd::Sync(c), _) => self.sync_cmd(app, c),
+            (Cmd::Backup { restore: false, path, password }, _) => {
                 let tx = self.tx.clone();
-                return self.root.make_backup(path.into(), password, move |r| {
+                self.root.make_backup(path.into(), password, move |r| {
                     let _ = tx.send(Msg::BackedUp(r));
                 });
             }
-            Cmd::Backup { restore: true, path, password } => {
+            (Cmd::Backup { restore: true, path, password }, _) => {
                 let tx = self.tx.clone();
-                return self.root.restore_backup(path.into(), password, move |r| {
+                self.root.restore_backup(path.into(), password, move |r| {
                     let _ = tx.send(Msg::Restored(r.map(Box::new)));
                 });
             }
-            Cmd::SignInWindow => {
+            (Cmd::SignInWindow, _) => {
                 #[cfg(feature = "sign-in-window")]
                 {
                     let (Some(account), Some(crate::app::Overlay::Account { kind, ways, flow, .. })) = (self.signing(), &mut app.overlay) else { return };
@@ -1518,7 +1540,7 @@ impl Runner {
                         return;
                     };
                     let tx = self.tx.clone();
-                    let title = crate::text::provider_sign_in(&crate::text::provider_of(&app.settings.own.kinds, kind).name);
+                    let title = crate::text::provider_sign_in(&crate::text::provider_kind(&app.settings.own.kinds, kind));
                     let proxy = app.prefs.active_server().and_then(|p| p.proxy.clone());
                     let opened = nori_sign_in_window::SignInWindow::open(app.settings.own.kinds.clone(), kind.clone(), title, start, proxy, move |id, result| {
                         let result = result.map(|cookies| cookies.map(|cookies| account.sign_in(cookies)));
@@ -1534,66 +1556,53 @@ impl Runner {
                 }
                 #[cfg(not(feature = "sign-in-window"))]
                 app.sign_in_window_failed(crate::app::NoWindow::Unavailable);
-                return;
             }
-            Cmd::SignInCode => {
+            (Cmd::SignInCode, _) => {
                 let Some(account) = self.signing() else { return };
                 self.codes += 1;
                 let client = account.client().clone();
                 let heard = Heard { account, tx: self.tx.clone(), code: self.codes };
                 self.code = Some((self.codes, client.sign_in_with_code(Arc::new(heard))));
-                return;
             }
-            Cmd::SignIn(cookies) => {
+            (Cmd::SignIn(cookies), _) => {
                 let (Some(account), tx) = (self.signing(), self.tx.clone()) else { return };
                 nori_host::spawn("nori-sign-in", move || {
                     let _ = tx.send(Msg::SignedIn(account.sign_in(cookies)));
                 });
-                return;
             }
-            Cmd::SignOut => {
+            (Cmd::SignOut, _) => {
                 let (Some(account), tx) = (self.signing(), self.tx.clone()) else { return self.reopen(app) };
                 nori_host::spawn("nori-sign-out", move || {
                     account.sign_out();
                     let _ = tx.send(Msg::SignedOut);
                 });
-                return;
             }
-            Cmd::StopReminding => {
-                if let Some(s) = &self.session {
-                    s.client.stop_reminding();
-                }
-                return;
-            }
-            Cmd::RepairSaid => return self.root.app.settings.repair_said(),
-            Cmd::JoinJam(link) => {
+            (Cmd::StopReminding, Some(s)) => s.client.stop_reminding(),
+            (Cmd::RepairSaid, _) => self.root.app.settings.repair_said(),
+            (Cmd::JoinJam(link), _) => {
                 let (http, tx, remote, settings) = (self.root.http(), self.tx.clone(), self.session.as_ref().and_then(|s| s.remote()), self.root.app.settings.clone());
                 nori_host::spawn("nori-jam-join", move || {
                     let joined = nori_host::jam_join(http, &settings, link, &nori_host::device_name(), remote);
                     let _ = tx.send(Msg::Joined(joined.map_err(|e| crate::text::jam_join_failed(&e))));
                 });
-                return;
             }
-            Cmd::ImportCert { profile, path, password } => {
+            (Cmd::ImportCert { profile, path, password }, _) => {
                 app.cert_imported(nori_core::cert::import_client_cert_file(self.root.data(), *profile, std::path::Path::new(&path), password));
-                return;
             }
-            Cmd::SaveProfile { draft, asked } => {
+            (Cmd::SaveProfile { draft, asked }, _) => {
                 match !asked && self.sync.asks_address((*draft).clone()) {
                     true => app.address_asked(*draft),
                     false => app.log_in(*draft, nori_core::providers::AfterAdding::Remind),
                 }
-                return;
             }
-            Cmd::Login(draft) => {
+            (Cmd::Login(draft), _) => {
                 let (root, tx) = (self.root.clone(), self.tx.clone());
                 let how = if app.login.editing.is_some() { nori_core::settings::SignIn::Edited } else { nori_core::settings::SignIn::Added };
                 std::thread::spawn(move || {
                     let _ = tx.send(Msg::LoggedIn(crate::backend::check_login(&root, *draft, how)));
                 });
-                return;
             }
-            Cmd::CheckDownloadLocation(parent) => {
+            (Cmd::CheckDownloadLocation(parent), _) => {
                 let (root, tx) = (self.root.clone(), self.tx.clone());
                 let worker = std::thread::Builder::new().name("nori-download-location".into()).spawn(move || {
                     let result = root.download_location(parent.as_deref().map(std::path::Path::new));
@@ -1602,9 +1611,8 @@ impl Runner {
                 if let Err(e) = worker {
                     app.handle(Msg::DownloadLocationChecked(Err(e)));
                 }
-                return;
             }
-            Cmd::SetDownloadLocation { parent, move_existing } => {
+            (Cmd::SetDownloadLocation { parent, move_existing }, _) => {
                 let (root, tx) = (self.root.clone(), self.tx.clone());
                 let worker = std::thread::Builder::new().name("nori-download-location".into()).spawn(move || {
                     let result = root.set_download_location(parent.as_deref().map(std::path::Path::new), move_existing);
@@ -1613,15 +1621,12 @@ impl Runner {
                 if let Err(e) = worker {
                     app.handle(Msg::DownloadLocationSet(Err(e)));
                 }
-                return;
             }
-            Cmd::QueueSetting(name, value) => match (&self.session, self.there()) {
-                (Some(s), Some(_)) => return s.queue_setting(&name, &value),
-                _ => return self.carry(app, Cmd::Setting(name, value)),
-            },
-            Cmd::Setting(name, value) => {
+            // The device playing keeps its own queue settings.
+            (Cmd::QueueSetting(name, value), Some(s)) if self.there().is_some() => s.queue_setting(&name, &value),
+            (Cmd::Setting(name, value) | Cmd::QueueSetting(name, value), session) => {
                 // The first screen has no session, and its plugins' switch still works.
-                let changed = match &self.session {
+                let changed = match session {
                     Some(s) => s.setting(&name, &value),
                     None => self.root.app.settings.edit_by_name(&name, &value),
                 };
@@ -1630,7 +1635,7 @@ impl Runner {
                 }
                 if name == "language" {
                     if let Some(p) = self.root.app.settings.current() {
-                        crate::i18n_gen::set_language(p.language.resolve(&nori_core::settings::system_locale_from_env()));
+                        nori_words::set_language(p.language.resolve(&nori_core::settings::system_locale_from_env()));
                     }
                 }
                 prefs_changed(app);
@@ -1644,18 +1649,17 @@ impl Runner {
                 }
                 // Remote control or jams may have come or gone.
                 self.remote_read(app);
-                return;
             }
-            Cmd::Keep(pref) => {
+            (Cmd::Keep(pref), _) => {
                 self.root.app.settings.update(|p| p.list_prefs.insert(pref.key, pref.value));
-                return prefs_changed(app);
+                prefs_changed(app);
             }
-            Cmd::EditProfile(id) => return app.edit_profile(&id),
-            Cmd::RenameProfile(id, name) => {
+            (Cmd::EditProfile(id), _) => app.edit_profile(&id),
+            (Cmd::RenameProfile(id, name), _) => {
                 nori_host::profile_renamed(&self.root.app.settings, &id, &name);
-                return prefs_changed(app);
+                prefs_changed(app);
             }
-            Cmd::Scrobbler { profile, change } => {
+            (Cmd::Scrobbler { profile, change }, _) => {
                 let settings = &self.root.app.settings;
                 match change {
                     crate::app::ScrobblerChange::Itself(on) => nori_host::server_scrobble_switched(settings, &profile, on),
@@ -1680,92 +1684,56 @@ impl Runner {
                         return;
                     }
                 }
-                return prefs_changed(app);
+                prefs_changed(app);
             }
-            Cmd::NewGroup(name) => {
+            (Cmd::NewGroup(name), _) => {
                 nori_host::group_made(&self.root.app.settings, &name);
-                return prefs_changed(app);
+                prefs_changed(app);
             }
-            Cmd::Grouped { onto, id, name } => {
+            (Cmd::Grouped { onto, id, name }, _) => {
                 nori_host::profiles_grouped(&self.root.app.settings, &onto, &id, &name);
-                return prefs_changed(app);
+                prefs_changed(app);
             }
-            Cmd::ProfileIcon(id, icon) => {
+            (Cmd::ProfileIcon(id, icon), _) => {
                 nori_host::profile_icon_set(&self.root.app.settings, &id, icon);
-                return prefs_changed(app);
+                prefs_changed(app);
             }
-            Cmd::PlaybackOnly { group, member, on } => {
-                match nori_host::group_playback_only(&self.root.app.settings, &group, &member, on) {
-                    Ok(changed) => {
-                        prefs_changed(app);
-                        if changed == Some(true) { self.reopen_here(app); }
-                    }
-                    Err(e) => {
-                        nori_core::alog::info(&format!("changing a group member's role: {e}"));
-                        app.say(crate::text::profiles_unsaved(), true);
+            (Cmd::PlaybackOnly { group, member, on }, _) => match nori_host::group_playback_only(&self.root.app.settings, &group, &member, on) {
+                Ok(changed) => {
+                    prefs_changed(app);
+                    if changed == Some(true) {
+                        self.reopen_here(app);
                     }
                 }
-                return;
-            }
-            Cmd::SourcesShown(id, on) => {
+                Err(e) => {
+                    nori_core::alog::info(&format!("changing a group member's role: {e}"));
+                    app.say(crate::text::profiles_unsaved(), true);
+                }
+            },
+            (Cmd::SourcesShown(id, on), _) => {
                 nori_host::sources_shown(&self.root.app.settings, &id, on);
-                return prefs_changed(app);
+                prefs_changed(app);
             }
-            Cmd::ProfilePicture(id, path) => {
+            (Cmd::ProfilePicture(id, path), _) => {
                 match self.root.profile_picture_picked(&id, std::path::Path::new(&path)) {
                     Ok(()) => prefs_changed(app),
                     Err(e) => app.say(crate::text::picture_error(e), true),
                 }
-                return;
             }
-            change @ (Cmd::PlaceProfile { .. } | Cmd::PairPlayback { .. }) => {
-                use nori_core::settings::InUseAfter;
-                let settings = &self.root.app.settings;
-                let (result, id, emptied) = match change {
-                    Cmd::PlaceProfile { id, to, emptied } => (nori_host::profile_placed(settings, &id, to, &emptied), id, emptied),
-                    Cmd::PairPlayback { id, target } => {
-                        let Some(p) = app.prefs.servers.iter().find(|p| p.id == target) else { return prefs_changed(app) };
-                        let name = crate::text::profile_label(p, &app.settings.own.kinds);
-                        if let Some(session) = &self.session { session.keep_before_pairing(&target); }
-                        (nori_host::playback_paired(settings, &id, &target, &name), id, Vec::new())
-                    }
-                    _ => unreachable!(),
-                };
-                let after = match result {
-                    Ok(Some(after)) => after,
-                    Ok(None) => return prefs_changed(app),
-                    Err(e) => {
-                        nori_core::alog::info(&format!("moving a profile: {e}"));
-                        return app.say(crate::text::profiles_unsaved(), true);
-                    }
-                };
-                // The session open on a group that goes closes before its rows do.
-                if after == InUseAfter::Went {
-                    self.opening = None;
-                    if let Some(s) = self.session.take() {
-                        s.close_for(None);
-                    }
-                }
-                self.root.groups_removed(&emptied);
-                prefs_changed(app);
-                match after {
-                    InUseAfter::Same => {}
-                    InUseAfter::Joined => {
-                        self.profile_saved(app, &id);
-                        // The group's facts count the member it took too.
-                        if app.view == View::Settings {
-                            app.cmds.push(Cmd::Load(crate::backend::Req::Facts));
-                        }
-                    }
-                    InUseAfter::Reopens => self.reopen_here(app),
-                    InUseAfter::Went => match self.root.app.settings.current().and_then(|p| p.active_server().cloned()) {
-                        Some(next) => self.open(app, next, None, View::Settings),
-                        None => app.session_ended(),
-                    },
-                }
-                return;
+            (Cmd::PlaceProfile { id, to, emptied }, _) => {
+                let placed = nori_host::profile_placed(&self.root.app.settings, &id, to, &emptied);
+                self.profile_moved(app, &id, &emptied, placed);
             }
-            Cmd::RemoveProfile(id) => {
+            (Cmd::PairPlayback { id, target }, session) => {
+                let Some(p) = app.prefs.servers.iter().find(|p| p.id == target) else { return prefs_changed(app) };
+                let name = crate::text::profile_label(p, &app.settings.own.kinds);
+                if let Some(s) = session {
+                    s.keep_before_pairing(&target);
+                }
+                let paired = nori_host::playback_paired(&self.root.app.settings, &id, &target, &name);
+                self.profile_moved(app, &id, &[], paired);
+            }
+            (Cmd::RemoveProfile(id), _) => {
                 // The session open on it closes before its rows go.
                 let active = self.root.app.settings.current().and_then(|p| p.active_server().cloned()).filter(|p| p.id == id);
                 if active.is_some() {
@@ -1790,46 +1758,42 @@ impl Runner {
                         app.session_ended();
                     }
                 }
-                return self.sync_read(app);
+                self.sync_read(app);
             }
-            Cmd::ChooseIdentity(index) => {
+            (Cmd::ChooseIdentity(index), _) => {
                 let (Some(account), tx) = (self.signing(), self.tx.clone()) else { return };
                 nori_host::spawn("nori-identity", move || {
                     let _ = tx.send(Msg::IdentityChosen(account.choose_identity(index).map_err(|e| crate::text::net_error(&e))));
                 });
-                return;
             }
-            Cmd::ReportCrash(crash) => {
+            (Cmd::ReportCrash(crash), _) => {
                 let source = self.session.as_ref().map(|s| s.account().client().core().source_report()).unwrap_or_default();
                 nori_host::desktop::open_in_browser(&nori_host::desktop::folder::Client::Terminal.crash_issue_link(source, crash));
-                return;
             }
-            Cmd::OpenShared(link) => return self.open_shared(app, link),
-            Cmd::SwitchServer(id) => {
+            (Cmd::OpenShared(link), _) => self.open_shared(app, link),
+            (Cmd::SwitchServer(id), _) => {
                 let settings = &self.root.app.settings;
                 let Some(p) = nori_host::profile_picked(settings, &id) else { return };
                 prefs_changed(app);
-                return self.open(app, p, None, View::Home);
+                self.open(app, p, None, View::Home);
             }
-            _ => {}
-        }
-        let Some(s) = &self.session else { return };
-        match c {
-            Cmd::Load(req) => {
-                if req == crate::backend::Req::Home {
+            // The remaining commands need an open profile.
+            (_, None) | (Cmd::AskAnyHost(_), _) => {}
+            (Cmd::Load(req), Some(s)) => {
+                if req == Req::Home {
                     app.home.rev = self.root.plugins().host.home_rev();
                 }
                 s.load(req)
             }
-            Cmd::Play { songs, start, shuffle, from } => s.play(songs, start, shuffle, from),
-            Cmd::PlayFetch(what, shuffle) => s.play_later(what, shuffle),
-            Cmd::Enqueue(songs, next) => s.enqueue(songs, next),
-            Cmd::EnqueueFetch(what, next) => s.enqueue_later(what, next),
-            Cmd::Toggle => s.toggle(),
-            Cmd::Next => s.next(),
-            Cmd::Previous => s.previous(),
-            Cmd::Seek(ms) => s.seek(ms),
-            Cmd::Volume(v) => {
+            (Cmd::Play { songs, start, shuffle, from }, Some(s)) => s.play(songs, start, shuffle, from),
+            (Cmd::PlayFetch(what, shuffle), Some(s)) => s.play_later(what, shuffle),
+            (Cmd::Enqueue(songs, next), Some(s)) => s.enqueue(songs, next),
+            (Cmd::EnqueueFetch(what, next), Some(s)) => s.enqueue_later(what, next),
+            (Cmd::Toggle, Some(s)) => s.toggle(),
+            (Cmd::Next, Some(s)) => s.next(),
+            (Cmd::Previous, Some(s)) => s.previous(),
+            (Cmd::Seek(ms), Some(s)) => s.seek(ms),
+            (Cmd::Volume(v), Some(s)) => {
                 s.set_volume(v);
                 // A guest's volume is this computer's, while the player shows the jam.
                 if !matches!(self.playback, Playback::There(_)) {
@@ -1838,226 +1802,152 @@ impl Runner {
                 app.volume = v;
                 app.settings.invalidate();
             }
-            Cmd::Jump(i) => s.jump(i),
-            Cmd::Remove(i) => s.remove(i),
-            Cmd::Undo => s.undo(),
-            Cmd::RestoreQueue(id) => s.restore_previous(id),
-            Cmd::DismissQueue(id) => s.dismiss_previous(id, false),
-            Cmd::Clear => s.clear_upcoming(),
-            Cmd::Move(from, to) => s.move_song(from, to),
-            Cmd::Shuffle(on) => s.shuffle(on),
-            Cmd::CycleRepeat => {
+            (Cmd::Jump(i), Some(s)) => s.jump(i),
+            (Cmd::Remove(i), Some(s)) => s.remove(i),
+            (Cmd::Undo, Some(s)) => s.undo(),
+            (Cmd::RestoreQueue(id), Some(s)) => s.restore_previous(id),
+            (Cmd::DismissQueue(id), Some(s)) => s.dismiss_previous(id, false),
+            (Cmd::Clear, Some(s)) => s.clear_upcoming(),
+            (Cmd::Move(from, to), Some(s)) => s.move_song(from, to),
+            (Cmd::Shuffle(on), Some(s)) => s.shuffle(on),
+            (Cmd::CycleRepeat, Some(s)) => {
                 s.cycle_repeat();
                 app.say(crate::text::repeat(s.now().repeat), false);
             }
-            Cmd::Download(songs) => s.download(songs),
-            Cmd::ReadDownloads(ids) => {
+            (Cmd::Download(songs), Some(s)) => s.download(songs),
+            (Cmd::ReadDownloads(ids), Some(s)) => {
                 let states = s.download_states(&ids);
                 app.knows_downloads(ids, states);
             }
-            Cmd::Sleep(choice) => s.sleep_pick(choice),
-            Cmd::ExcludeFromMixes(key, on) => match s.core.mix_excluded_set(key.clone(), on) {
+            (Cmd::Sleep(choice), Some(s)) => s.sleep_pick(choice),
+            (Cmd::ExcludeFromMixes(key, on), Some(s)) => match s.core.mix_excluded_set(key.clone(), on) {
                 Ok(()) if on => _ = app.excluded.insert(key),
                 Ok(()) => _ = app.excluded.remove(&key),
                 Err(e) => app.say(e.to_string(), true),
             },
-            Cmd::AddToPlaylist { playlist, songs } => {
+            (Cmd::AddToPlaylist { playlist, songs }, Some(s)) => {
                 let said = crate::text::added_to(&playlist.name);
-                self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Add { songs }, said, None);
+                s.edit_playlist(app, playlist, nori_host::session::PlaylistChange::Add { songs }, said, None);
             }
-            Cmd::NewPlaylist { name, songs } => self.playlist_made(s, name, songs),
-            Cmd::ImportPlaylist { serial, name, link, list, picks } => {
-                let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
-                nori_host::spawn("nori-import-create", move || {
-                    let send = |m: Msg| {
-                        let _ = tx.send(Msg::From(id, Box::new(m)));
-                    };
-                    let made = handle.playlist_import_make(name.clone(), link, list, picks);
-                    send(Msg::ImportMade(serial, made.is_ok()));
-                    match made {
-                        Ok(()) => {
-                            send(Msg::Note { text: crate::text::created(&name), error: false });
-                            send(Msg::Reload(crate::backend::Req::Playlists));
-                        }
-                        Err(e) => send(Msg::Note { text: crate::text::net_error(&e), error: true }),
-                    }
-                });
-            }
-            Cmd::SyncPlaylist(playlist) => self.on_thread(s, "nori-import-sync", move |h| Msg::Synced(playlist.clone(), h.playlist_import_update(playlist).map_err(|e| crate::text::net_error(&e)))),
-            Cmd::ImportAnswer { serial, playlist, asked, picks } => {
+            (Cmd::NewPlaylist { name, songs }, Some(s)) => s.worker("nori-playlist", move |h, send| {
+                playlist_created(send, &name, h.playlist_make(name.clone(), songs));
+            }),
+            (Cmd::ImportPlaylist { serial, name, link, list, picks }, Some(s)) => s.worker("nori-import-create", move |h, send| {
+                let made = h.playlist_import_make(name.clone(), link, list, picks);
+                send(Msg::ImportMade(serial, made.is_ok()));
+                playlist_created(send, &name, made);
+            }),
+            (Cmd::SyncPlaylist(playlist), Some(s)) => s.on_thread("nori-import-sync", move |h| Msg::Synced(playlist.clone(), h.playlist_import_update(playlist).map_err(|e| crate::text::net_error(&e)))),
+            (Cmd::ImportAnswer { serial, playlist, asked, picks }, Some(s)) => s.worker("nori-import-answer", move |h, send| {
                 let chosen = picks.iter().any(|p| matches!(p, nori_core::m3u::ImportPick::Found { .. }));
-                let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
-                nori_host::spawn("nori-import-answer", move || {
-                    let send = |m: Msg| {
-                        let _ = tx.send(Msg::From(id, Box::new(m)));
-                    };
-                    let (text, reload) = (crate::text::added_to(&playlist.name), crate::backend::Req::Playlist(playlist.id.clone(), nori_core::sources::playlist_at(&playlist)));
-                    let answered = handle.playlist_import_answer(playlist, asked, picks);
-                    send(Msg::ImportMade(serial, answered.is_ok()));
-                    match answered {
-                        Ok(()) if chosen => {
-                            send(Msg::Note { text, error: false });
-                            send(Msg::Reload(reload));
-                        }
-                        Ok(()) => {}
-                        Err(e) => send(Msg::Note { text: crate::text::net_error(&e), error: true }),
+                let text = crate::text::added_to(&playlist.name);
+                let reload = Req::Playlist(playlist.id.clone(), nori_core::sources::playlist_at(&playlist));
+                let answered = h.playlist_import_answer(playlist, asked, picks);
+                send(Msg::ImportMade(serial, answered.is_ok()));
+                match answered {
+                    Ok(()) if chosen => {
+                        send(Msg::Note { text, error: false });
+                        send(Msg::Reload(reload));
                     }
-                });
-            }
-            Cmd::ImportLink { serial, link } => self.on_thread(s, "nori-link-read", move |h| Msg::ImportRead(serial, h.playlist_link_read(link).map_err(|e| crate::text::net_error(&e)))),
-            Cmd::ImportMatch { serial, songs, from } => self.on_thread(s, "nori-import-match", move |h| Msg::ImportMatched(serial, from, h.playlist_link_match(songs, from).map_err(|e| crate::text::net_error(&e)))),
-            Cmd::StandIns { serial, row, entry, query } => self.on_thread(s, "nori-stand-ins", move |h| Msg::StandIns(serial, row, h.playlist_import_candidates(entry, query).map_err(|e| crate::text::net_error(&e)))),
-            Cmd::ImportFile(path) => {
+                    Ok(()) => {}
+                    Err(e) => send(Msg::Note { text: crate::text::net_error(&e), error: true }),
+                }
+            }),
+            (Cmd::ImportLink { serial, link }, Some(s)) => s.on_thread("nori-link-read", move |h| Msg::ImportRead(serial, h.playlist_link_read(link).map_err(|e| crate::text::net_error(&e)))),
+            (Cmd::ImportMatch { serial, songs, from }, Some(s)) => s.on_thread("nori-import-match", move |h| Msg::ImportMatched(serial, from, h.playlist_link_match(songs, from).map_err(|e| crate::text::net_error(&e)))),
+            (Cmd::StandIns { serial, row, entry, query }, Some(s)) => s.on_thread("nori-stand-ins", move |h| Msg::StandIns(serial, row, h.playlist_import_candidates(entry, query).map_err(|e| crate::text::net_error(&e)))),
+            (Cmd::ImportFile(path), Some(_)) => {
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-import-file", move || {
                     let path = std::path::PathBuf::from(path);
                     let _ = tx.send(Msg::ImportFile(nori_host::read_picked(&path).map(|bytes| nori_core::m3u::playlist_file_at(&path, bytes)).map_err(|e| e.to_string())));
                 });
             }
-            Cmd::PlaylistDetails { playlist, name, picture } => self.playlist_change(s, app, playlist, nori_host::session::PlaylistChange::Details { name, cover: None }, crate::i18n_gen::tr("Playlist saved").into(), picture),
-            Cmd::StationAdd { name, url } => self.on_thread(s, "nori-station", move |h| {
+            (Cmd::PlaylistDetails { playlist, name, picture }, Some(s)) => s.edit_playlist(app, playlist, nori_host::session::PlaylistChange::Details { name, cover: None }, tr("Playlist saved").into(), picture),
+            (Cmd::StationAdd { name, url }, Some(s)) => s.on_thread("nori-station", move |h| {
                 station_changed(h.station_create(name, url))
             }),
-            Cmd::StationDelete(station) => self.on_thread(s, "nori-station", move |h| {
+            (Cmd::StationDelete(station), Some(s)) => s.on_thread("nori-station", move |h| {
                 station_changed(h.station_delete(station))
             }),
-            Cmd::EditPlaylist { playlist, change, said } => self.playlist_change(s, app, playlist, change, said, None),
-            Cmd::RedrawMix(mix) => {
-                let (client, tx, id) = (s.client.clone(), self.tx.clone(), s.id);
+            (Cmd::EditPlaylist { playlist, change, said }, Some(s)) => s.edit_playlist(app, playlist, change, said, None),
+            (Cmd::RedrawMix(mix), Some(s)) => {
+                let (client, send) = (s.client.clone(), s.replies());
                 nori_host::spawn("nori-mix", move || {
                     block_on(client.mix_ensure(mix.clone(), true));
-                    let _ = tx.send(Msg::From(id, Box::new(Msg::Reload(crate::backend::Req::Mix(mix)))));
+                    send(Msg::Reload(Req::Mix(mix)));
                 });
             }
-            Cmd::SaveMix { title, songs } => {
-                let (client, handle, tx, id) = (s.client.clone(), nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
-                nori_host::spawn("nori-save-mix", move || {
-                    use nori_core::cache_policy::{Page, Read};
-                    let send = |m: Msg| {
-                        let _ = tx.send(Msg::From(id, Box::new(m)));
-                    };
-                    // Named after the mix, counted on where the account has that name (`saved_mix_name`).
-                    let names = match block_on(client.read_now(Read::PlaylistList)) {
-                        Ok(Page::Playlists { v }) => v.into_iter().map(|p| p.name).collect(),
-                        _ => Vec::new(),
-                    };
-                    let name = nori_core::menus::saved_mix_name(title, names);
-                    match handle.playlist_make(name.clone(), songs) {
-                        Ok(()) => {
-                            send(Msg::Note { text: crate::text::created(&name), error: false });
-                            send(Msg::Reload(crate::backend::Req::Playlists));
-                        }
-                        Err(e) => send(Msg::Note { text: crate::text::net_error(&e), error: true }),
-                    }
-                });
-            }
-            Cmd::LookForOffer => {
-                let (h, tx, id) = ((**s).clone(), self.tx.clone(), s.id);
-                nori_host::spawn("nori-offer", move || {
-                    let kept = h.queue_offer_kept();
-                    let _ = tx.send(Msg::From(id, Box::new(Msg::Offer(kept.clone()))));
-                    let found = h.queue_offer();
-                    if found != kept {
-                        let _ = tx.send(Msg::From(id, Box::new(Msg::Offer(found))));
-                    }
-                });
-            }
-            Cmd::TakeOffer(offer) => s.queue_offer_closed(offer, true),
-            Cmd::DismissOffer(offer) => s.queue_offer_closed(offer, false),
-            Cmd::ShuffleAlbums => self.shuffled(s, None),
-            Cmd::ShuffleSongs { starred, filter } => self.shuffled(s, Some((starred, filter))),
-            Cmd::DownloadFetch(what) => s.download_later(what),
-            Cmd::DownloadRemove(ids) => {
+            (Cmd::SaveMix { title, songs }, Some(s)) => s.worker("nori-save-mix", move |h, send| {
+                use nori_core::cache_policy::{Page, Read};
+                // Count existing playlists named after the mix.
+                let names = match block_on(h.client.read_now(Read::PlaylistList)) {
+                    Ok(Page::Playlists { v }) => v.into_iter().map(|p| p.name).collect(),
+                    _ => Vec::new(),
+                };
+                let name = nori_core::menus::saved_mix_name(title, names);
+                playlist_created(send, &name, h.playlist_make(name.clone(), songs));
+            }),
+            (Cmd::LookForOffer, Some(s)) => s.worker("nori-offer", |h, send| {
+                let kept = h.queue_offer_kept();
+                send(Msg::Offer(kept.clone()));
+                let found = h.queue_offer();
+                if found != kept {
+                    send(Msg::Offer(found));
+                }
+            }),
+            (Cmd::TakeOffer(offer), Some(s)) => s.queue_offer_closed(offer, true),
+            (Cmd::DismissOffer(offer), Some(s)) => s.queue_offer_closed(offer, false),
+            (Cmd::ShuffleAlbums, Some(s)) => s.shuffled(None),
+            (Cmd::ShuffleSongs { starred, filter }, Some(s)) => s.shuffled(Some((starred, filter))),
+            (Cmd::DownloadFetch(what), Some(s)) => s.download_later(what),
+            (Cmd::DownloadRemove(ids), Some(s)) => {
                 s.downloads_remove(&ids);
-                s.load(crate::backend::Req::Downloads);
+                s.load(Req::Downloads);
             }
-            Cmd::DownloadAnswered(id, yes) => s.download_answered(id, yes),
-            Cmd::DownloadStop(ids) => {
+            (Cmd::DownloadAnswered(id, yes), Some(s)) => s.download_answered(id, yes),
+            (Cmd::DownloadStop(ids), Some(s)) => {
                 s.downloads_stop(&ids);
-                s.load(crate::backend::Req::Downloads);
+                s.load(Req::Downloads);
             }
-            Cmd::DownloadStopAll => {
+            (Cmd::DownloadStopAll, Some(s)) => {
                 s.downloads_stop_all();
-                s.load(crate::backend::Req::Downloads);
+                s.load(Req::Downloads);
             }
-            Cmd::DownloadRetryFailed => {
+            (Cmd::DownloadRetryFailed, Some(s)) => {
                 s.downloads_retry_failed();
-                s.load(crate::backend::Req::Downloads);
+                s.load(Req::Downloads);
             }
-            Cmd::Share { kind, source, id, name, lasts, downloads, in_nori } => {
-                let (client, tx, at) = (s.client.clone(), self.tx.clone(), s.id);
+            (Cmd::Share { kind, source, id, name, lasts, downloads, in_nori }, Some(s)) => {
+                let (client, send) = (s.client.clone(), s.replies());
                 nori_host::spawn("nori-share", move || {
                     let link = block_on(client.share(source, kind, id, name, nori_core::share::ShareSet { lasts, downloadable: downloads, in_nori })).ok();
-                    let _ = tx.send(Msg::From(at, Box::new(Msg::Shared(link))));
+                    send(Msg::Shared(link));
                 });
             }
-            Cmd::Star(nori_core::client::Starrable::Song, key, on) => s.star_song(key, on, self.there()),
-            Cmd::Star(kind, key, on) => s.star(key.source, kind, key.id, on),
-            Cmd::Pick(device) => {
-                if let Some(r) = s.remote() {
-                    r.pick(device);
-                }
-            }
-            Cmd::Disconnect(device) => {
-                if let Some(r) = s.remote() {
-                    r.disconnect(device);
-                }
-            }
-            Cmd::Connect(device) => {
-                if let Some(r) = s.remote() {
-                    r.connect(device);
-                }
-            }
-            Cmd::CastOn(output) => {
-                if let Some(r) = s.remote() {
-                    r.cast_on(output);
-                }
-            }
-            Cmd::JamStart => s.jam_open(),
-            Cmd::JamEnd => {
-                if let Some(r) = s.remote() {
-                    r.jam_close();
-                }
-            }
-            Cmd::JamDecide(request, accept) => {
-                if let Some(r) = s.remote() {
-                    r.jam_act(Op::Decide { request, accept });
-                }
-            }
-            Cmd::LeaveJam => s.jam_leave(),
-            Cmd::JamAlong(on) => {
-                if let Some(r) = s.remote() { r.jam_along(on); }
-            }
-            Cmd::JamAskFirst(on) => {
-                if let Some(r) = s.remote() { r.jam_ask_first(on); }
-            }
-            Cmd::JamNearby(on) => {
-                if let Some(r) = s.remote() { r.jam_nearby(on); }
-            }
-            Cmd::JamAdmit(member, accept) => {
-                if let Some(r) = s.remote() { r.jam_act(Op::Admit { member, accept }); }
-            }
-            Cmd::JamAnswer(op) => {
-                if let Some(r) = s.remote() { r.jam_answer(*op); }
-            }
-            Cmd::JamRemoteSongs(on) => {
-                if let Some(r) = s.remote() { r.jam_remote_songs(on); }
-            }
-            Cmd::JamAutoAccept(on) => {
-                if let Some(r) = s.remote() { r.jam_auto_accept(on); }
-            }
-            Cmd::JamPeerAnswer(allow) => {
-                if let Some(r) = s.remote() { r.jam_peer_answer(allow); }
-            }
-            Cmd::Listen(on) => {
-                if let Some(r) = s.remote() {
-                    r.listen(on);
-                }
-            }
-            Cmd::Level(level, v) => sound_edited(s, app, self.root.app.settings.edit_level(level, v).map(|(e, _)| e)),
-            Cmd::Graphic(i, gain) => sound_edited(s, app, self.root.app.settings.edit_graphic(i, gain).map(|(e, _)| e)),
-            Cmd::Band(i, band) => sound_edited(s, app, self.root.app.settings.edit_band(i, band).map(|(e, _)| e)),
-            Cmd::Sound(tool) => {
+            (Cmd::Star(nori_core::client::Starrable::Song, key, on), Some(s)) => s.star_song(key, on, self.there()),
+            (Cmd::Star(kind, key, on), Some(s)) => s.star(key.source, kind, key.id, on),
+            (Cmd::Pick(device), Some(s)) => s.with_remote(|r| r.pick(device)),
+            (Cmd::Disconnect(device), Some(s)) => s.with_remote(|r| r.disconnect(device)),
+            (Cmd::Connect(device), Some(s)) => s.with_remote(|r| r.connect(device)),
+            (Cmd::CastOn(output), Some(s)) => s.with_remote(|r| r.cast_on(output)),
+            (Cmd::JamStart, Some(s)) => s.jam_open(),
+            (Cmd::JamEnd, Some(s)) => s.with_remote(|r| r.jam_close()),
+            (Cmd::JamDecide(request, accept), Some(s)) => s.with_remote(|r| r.jam_act(Op::Decide { request, accept })),
+            (Cmd::LeaveJam, Some(s)) => s.jam_leave(),
+            (Cmd::JamAlong(on), Some(s)) => s.with_remote(|r| r.jam_along(on)),
+            (Cmd::JamAskFirst(on), Some(s)) => s.with_remote(|r| r.jam_ask_first(on)),
+            (Cmd::JamNearby(on), Some(s)) => s.with_remote(|r| r.jam_nearby(on)),
+            (Cmd::JamAdmit(member, accept), Some(s)) => s.with_remote(|r| r.jam_act(Op::Admit { member, accept })),
+            (Cmd::JamAnswer(op), Some(s)) => s.with_remote(|r| r.jam_answer(*op)),
+            (Cmd::JamRemoteSongs(on), Some(s)) => s.with_remote(|r| r.jam_remote_songs(on)),
+            (Cmd::JamAutoAccept(on), Some(s)) => s.with_remote(|r| r.jam_auto_accept(on)),
+            (Cmd::JamPeerAnswer(allow), Some(s)) => s.with_remote(|r| r.jam_peer_answer(allow)),
+            (Cmd::Listen(on), Some(s)) => s.with_remote(|r| r.listen(on)),
+            (Cmd::Level(level, v), Some(s)) => sound_edited(s, app, self.root.app.settings.edit_level(level, v).map(|(e, _)| e)),
+            (Cmd::Graphic(i, gain), Some(s)) => sound_edited(s, app, self.root.app.settings.edit_graphic(i, gain).map(|(e, _)| e)),
+            (Cmd::Band(i, band), Some(s)) => sound_edited(s, app, self.root.app.settings.edit_band(i, band).map(|(e, _)| e)),
+            (Cmd::Sound(tool), Some(s)) => {
                 let effect = match tool.tool().map(|t| self.root.app.settings.sound_tool(t)) {
                     Some(Ok(change)) => change.map(|c| c.effect),
                     Some(Err(e)) => {
@@ -2068,16 +1958,18 @@ impl Runner {
                 };
                 sound_edited(s, app, effect);
             }
-            Cmd::Action(c @ nori_host::session::Chore::ClearDownloads) => {
-                let (tx, id) = (self.tx.clone(), s.id);
+            (Cmd::Action(c), Some(s)) => {
+                // Removed downloads change what the settings say is on this computer.
+                let reload = (c == nori_host::session::Chore::ClearDownloads).then(|| s.replies());
                 s.action_later(c, move || {
-                    let _ = tx.send(Msg::From(id, Box::new(Msg::Reload(crate::backend::Req::Facts))));
+                    if let Some(send) = reload {
+                        send(Msg::Reload(Req::Facts));
+                    }
                 });
             }
-            Cmd::Action(c) => s.action_later(c, || {}),
-            Cmd::Curve(arrival) => s.curve_answer(arrival),
-            Cmd::SoundProfiles { open } => app.sound_profiles_read(s.client.core().profiles().unwrap_or_default(), open),
-            Cmd::SaveSoundProfile(name) => {
+            (Cmd::Curve(arrival), Some(s)) => s.curve_answer(arrival),
+            (Cmd::SoundProfiles { open }, Some(s)) => app.sound_profiles_read(s.client.core().profiles().unwrap_or_default(), open),
+            (Cmd::SaveSoundProfile(name), Some(s)) => {
                 let saved = self.root.app.settings.current().is_some_and(|p| s.client.core().profile_save_sound(name.clone(), p.sound()).is_ok());
                 if saved {
                     app.sound_profile_saved(&name, s.client.core().profiles().unwrap_or_default());
@@ -2085,37 +1977,36 @@ impl Runner {
                     app.sound_profile_unsaved(name);
                 }
             }
-            Cmd::LoadSoundProfile(name) => {
-                let profile = s.client.core().profiles().unwrap_or_default().into_iter().find(|p| p.name == name);
+            (Cmd::LoadSoundProfile(name), Some(s)) => {
                 let store = &self.root.app.settings;
-                match (profile.and_then(|p| nori_core::settings::sound_from_json(p.json)), store.current()) {
-                    (Some(sound), Some(prefs)) => {
+                match (s.client.core().profile_sound(&name), store.current()) {
+                    (Ok(Some(sound)), Some(prefs)) => {
                         let effect = store.put(prefs.with_sound(sound));
                         sound_edited(s, app, Some(effect));
                     }
-                    _ => app.say(crate::i18n_gen::tr("Could not apply the sound curve"), true),
+                    _ => app.say(tr("Could not apply the sound curve"), true),
                 }
             }
-            Cmd::DeleteSoundProfile(name) => {
+            (Cmd::DeleteSoundProfile(name), Some(s)) => {
                 if s.client.core().profile_delete(name).is_err() {
                     app.say(crate::text::profiles_unsaved(), true);
                 }
                 app.sound_profiles_read(s.client.core().profiles().unwrap_or_default(), true);
             }
-            Cmd::OpenLink(url) => nori_host::desktop::open_in_browser(&url),
-            Cmd::OpenSignInLink(url) => {
+            (Cmd::OpenLink(url), Some(_)) => nori_host::desktop::open_in_browser(&url),
+            (Cmd::OpenSignInLink(url), Some(_)) => {
                 let tx = self.tx.clone();
                 nori_host::desktop::open_in_browser_then(url, move |opened| {
                     if !opened {
-                        let _ = tx.send(Msg::Note { text: crate::i18n_gen::tr("Couldn’t open the browser. Copy the link to open it yourself.").into(), error: true });
+                        let _ = tx.send(Msg::Note { text: tr("Couldn’t open the browser. Copy the link to open it yourself.").into(), error: true });
                     }
                 });
             }
-            Cmd::CopyM3u(text) => copy(app, text, crate::i18n_gen::tr("M3U copied")),
-            Cmd::CopyLink(text) => copy(app, text, crate::text::link_copied()),
-            Cmd::CopyCode(text) => copy(app, text, crate::text::code_copied()),
-            Cmd::CheckUpdate => s.update_check(true),
-            Cmd::SupportGive(choice) => {
+            (Cmd::CopyM3u(text), Some(_)) => copy(app, text, tr("M3U copied")),
+            (Cmd::CopyLink(text), Some(_)) => copy(app, text, crate::text::link_copied()),
+            (Cmd::CopyCode(text), Some(_)) => copy(app, text, tr("Code copied")),
+            (Cmd::CheckUpdate, Some(s)) => s.update_check(true),
+            (Cmd::SupportGive(choice), Some(s)) => {
                 let (client, tx) = (s.account().client().clone(), self.tx.clone());
                 nori_host::spawn("nori-support-give", move || {
                     let given = nori_host::support::checkout(&client, &choice, crate::art::Day::now().southern);
@@ -2125,8 +2016,8 @@ impl Runner {
                     let _ = tx.send(Msg::SupportGiven(given.map_err(|e| crate::text::support_failed(&e))));
                 });
             }
-            Cmd::SupportRefresh => self.support_refresh(),
-            Cmd::SupportCard => {
+            (Cmd::SupportRefresh, Some(_)) => self.support_refresh(),
+            (Cmd::SupportCard, Some(s)) => {
                 let (client, tx) = (s.account().client().clone(), self.tx.clone());
                 nori_host::spawn("nori-support-card", move || {
                     let page = block_on(client.support_manage());
@@ -2136,36 +2027,32 @@ impl Runner {
                     let _ = tx.send(Msg::SupportCard(page.map_err(|e| crate::text::support_failed(&e))));
                 });
             }
-            Cmd::SupportMonthly { stop } => {
+            (Cmd::SupportMonthly { stop }, Some(s)) => {
                 let (client, tx) = (s.account().client().clone(), self.tx.clone());
                 nori_host::spawn("nori-support-monthly", move || {
                     let done = if stop { block_on(client.support_stop()).map(|s| Some(s.months)) } else { block_on(client.support_keep()).map(|_| None) };
                     let _ = tx.send(Msg::SupportMonthly(done.map_err(|e| crate::text::support_failed(&e))));
                 });
             }
-            Cmd::AnalyseDownloads => s.analyse_downloads(),
-            Cmd::SoundPage(page, on) => s.sound_page(page, on),
-            Cmd::SearchTyped(text) => {
+            (Cmd::AnalyseDownloads, Some(s)) => s.analyse_downloads(),
+            (Cmd::SoundPage(page, on), Some(s)) => s.sound_page(page, on),
+            (Cmd::SearchTyped(text), Some(s)) => {
                 // The index's answer comes on its own (`Msg::Search`) when it takes longer than a frame.
                 if let Some(v) = s.search_typed_soon(&text) {
                     app.search.show(v);
                 }
             }
-            Cmd::SearchServer(q) => {
-                s.search_server(q);
-            }
-            Cmd::SearchMore(kind) => s.search_more(kind),
-            Cmd::SearchUsed => s.search_used(),
-            Cmd::SearchPick(kind) => {
-                app.search.show(s.search_pick(kind));
-            }
-            Cmd::ClearHistory => {
+            (Cmd::SearchServer(q), Some(s)) => s.search_server(q),
+            (Cmd::SearchMore(kind), Some(s)) => s.search_more(kind),
+            (Cmd::SearchUsed, Some(s)) => s.search_used(),
+            (Cmd::SearchPick(kind), Some(s)) => app.search.show(s.search_pick(kind)),
+            (Cmd::ClearHistory, Some(s)) => {
                 if let Err(e) = s.core.history_clear() {
                     app.say(e.to_string(), true);
                 }
             }
-            Cmd::LyricsRefresh => s.lyrics_refresh(),
-            Cmd::Cover(art) => {
+            (Cmd::LyricsRefresh, Some(s)) => s.lyrics_refresh(),
+            (Cmd::Cover(art), Some(s)) => {
                 if let Some(t) = s.cover(art, COVER_PX) {
                     self.tickets.push(t);
                     if self.tickets.len() > 4 {
@@ -2173,7 +2060,6 @@ impl Runner {
                     }
                 }
             }
-            Cmd::Quit | Cmd::AskAnyHost(_) | Cmd::Keep(_) | Cmd::Mouse(_) | Cmd::Images(_) | Cmd::Paint(_) | Cmd::Device(_) | Cmd::Login(_) | Cmd::SaveProfile { .. } | Cmd::ImportCert { .. } | Cmd::SwitchServer(_) | Cmd::RenameProfile(..) | Cmd::Scrobbler { .. } | Cmd::NewGroup(_) | Cmd::Grouped { .. } | Cmd::ProfileIcon(..) | Cmd::SourcesShown(..) | Cmd::PlaybackOnly { .. } | Cmd::ProfilePicture(..) | Cmd::PlaceProfile { .. } | Cmd::PairPlayback { .. } | Cmd::RemoveProfile(_) | Cmd::EditProfile(_) | Cmd::ReportCrash(_) | Cmd::ChooseIdentity(_) | Cmd::Setting(..) | Cmd::QueueSetting(..) | Cmd::CheckDownloadLocation(_) | Cmd::SetDownloadLocation { .. } | Cmd::JoinJam(_) | Cmd::OpenShared(_) | Cmd::OfferSignIn | Cmd::SignInWindow | Cmd::SignIn(_) | Cmd::SignInCode | Cmd::SignOut | Cmd::StopReminding | Cmd::RepairSaid | Cmd::Plugin(_) | Cmd::Backup { .. } | Cmd::Sync(_) => {}
         }
     }
 }
@@ -2181,52 +2067,45 @@ impl Runner {
 /// The stations read again once a change to them was made, or why it was not.
 fn station_changed(r: Result<(), nori_core::transport::NetError>) -> Msg {
     match r {
-        Ok(()) => Msg::Reload(crate::backend::Req::Stations),
+        Ok(()) => Msg::Reload(Req::Stations),
         Err(e) => Msg::Note { text: crate::text::net_error(&e), error: true }
     }
 
 }
 
-impl Runner {
+impl Session {
     /// Changes `playlist` where it is kept, then says `said` and reads the playlists and its page again;
     /// a playlist that does not take the songs says why.
-    fn playlist_change(&self, s: &Session, app: &mut App, playlist: nori_core::Playlist, mut change: nori_host::session::PlaylistChange, said: String, picture: Option<String>) {
-        let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
+    fn edit_playlist(&self, app: &mut App, playlist: nori_core::Playlist, mut change: nori_host::session::PlaylistChange, said: String, picture: Option<String>) {
         let (prefs, kinds) = (app.prefs.clone(), app.settings.own.kinds.clone());
-        let (name, page) = (playlist.name.clone(), crate::backend::Req::Playlist(playlist.id.clone(), nori_core::sources::playlist_at(&playlist)));
+        let (name, page) = (playlist.name.clone(), Req::Playlist(playlist.id.clone(), nori_core::sources::playlist_at(&playlist)));
         let deleting = change == nori_host::session::PlaylistChange::Delete;
-        let prepared = if picture.is_none() {
-            let press = handle.client.clone().prepare_playlist_change(playlist.clone(), change.clone());
-            if press.preview() { app.preview_playlist(&press); }
-            Some(press)
-        } else { None };
-        nori_host::spawn("nori-playlist", move || {
-            let send = |m: Msg| {
-                let _ = tx.send(Msg::From(id, Box::new(m)));
-            };
+        // A picture is read first, off this thread; any other edit is reserved now and may show at once.
+        let prepared = picture.is_none().then(|| self.client.clone().prepare_playlist_change(playlist.clone(), change.clone()));
+        let preview = prepared.as_ref().filter(|p| p.preview()).map(|p| app.preview_playlist(p)).is_some();
+        self.worker("nori-playlist", move |handle, send| {
             if let (nori_host::session::PlaylistChange::Details { cover, .. }, Some(path)) = (&mut change, picture) {
                 match nori_covers::picture::picked_file(std::path::Path::new(&path)).and_then(nori_covers::picture::playlist_picture) {
                     Ok(png) => *cover = Some(png),
                     Err(e) => return send(Msg::Note { text: crate::text::picture_error(e).into(), error: true }),
                 }
             }
-            let preview = prepared.as_ref().is_some_and(|p| p.preview());
             let result = match prepared {
                 Some(press) => handle.send_playlist_change(press),
                 None => handle.playlist_change(playlist, change),
             };
             if preview && !matches!(result, Ok(nori_host::session::PlaylistChanged::Done { .. })) {
-                send(Msg::Reload(crate::backend::Req::Playlists));
+                send(Msg::Reload(Req::Playlists));
                 send(Msg::Reload(page.clone()));
             }
             match result {
                 Ok(nori_host::session::PlaylistChanged::Done { .. }) => {
                     send(Msg::Note { text: said, error: false });
-                    send(Msg::Reload(crate::backend::Req::Playlists));
+                    send(Msg::Reload(Req::Playlists));
                     send(if deleting { Msg::PlaylistDeleted(page) } else { Msg::Reload(page) });
                 }
                 Ok(nori_host::session::PlaylistChanged::Refused { why }) => {
-                    let text = crate::text::playlist_refused(&name, &why, |source| crate::text::source_name(&prefs, &kinds, source));
+                    let text = crate::text::playlist_refused(&name, &why, |source| crate::text::source_name(&prefs, &kinds, source.as_deref()));
                     send(Msg::Note { text, error: true });
                 }
                 Err(e) => send(Msg::Note { text: crate::text::net_error(&e), error: true }),
@@ -2235,38 +2114,28 @@ impl Runner {
     }
 
     /// `ask` on its own thread with the session's handle, its answer sent back as from that session.
-    fn on_thread(&self, s: &Session, name: &str, ask: impl FnOnce(&nori_host::session::Handle) -> Msg + Send + 'static) {
-        let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
-        nori_host::spawn(name, move || {
-            let _ = tx.send(Msg::From(id, Box::new(ask(&handle))));
-        });
+    fn on_thread(&self, name: &str, ask: impl FnOnce(&nori_host::session::Handle) -> Msg + Send + 'static) {
+        self.worker(name, move |handle, send| send(ask(handle)));
     }
 
     /// Reserve the selection before the worker starts, as for an album or radio request.
-    fn shuffled(&self, s: &Session, listed: Option<(bool, nori_core::browse::LibraryFilter)>) {
-        let (play, tx, id) = (s.pending_play(), self.tx.clone(), s.id);
-        nori_host::spawn("nori-shuffle", move || {
+    fn shuffled(&self, listed: Option<(bool, nori_core::browse::LibraryFilter)>) {
+        let play = self.pending_play();
+        self.worker("nori-shuffle", move |_, send| {
             if let Err(e) = block_on(play.shuffle(listed)) {
-                let _ = tx.send(Msg::From(id, Box::new(Msg::Note { text: crate::text::net_error(&e), error: true })));
+                send(Msg::Note { text: crate::text::net_error(&e), error: true });
             }
         });
     }
+}
 
-    /// A new playlist named `name` of `songs`, kept where the core says.
-    fn playlist_made(&self, s: &Session, name: String, songs: Vec<nori_core::Song>) {
-        let (handle, tx, id) = (nori_host::session::Handle::clone(s), self.tx.clone(), s.id);
-        nori_host::spawn("nori-playlist", move || {
-            let send = |m: Msg| {
-                let _ = tx.send(Msg::From(id, Box::new(m)));
-            };
-            match handle.playlist_make(name.clone(), songs) {
-                Ok(()) => {
-                    send(Msg::Note { text: crate::text::created(&name), error: false });
-                    send(Msg::Reload(crate::backend::Req::Playlists));
-                }
-                Err(e) => send(Msg::Note { text: crate::text::net_error(&e), error: true }),
-            }
-        });
+fn playlist_created(send: &dyn Fn(Msg), name: &str, made: Result<(), nori_core::transport::NetError>) {
+    match made {
+        Ok(()) => {
+            send(Msg::Note { text: crate::text::created(name), error: false });
+            send(Msg::Reload(Req::Playlists));
+        }
+        Err(e) => send(Msg::Note { text: crate::text::net_error(&e), error: true }),
     }
 }
 
@@ -2444,7 +2313,7 @@ mod tests {
     /// The settings page as the open profile has it.
     fn settings_page(r: &mut Runner, app: &mut App, rx: &Receiver<Msg>) -> String {
         app.go(View::Settings);
-        answered(r, app, rx, |m| matches!(m, Msg::Data(crate::backend::Req::Facts, _)));
+        answered(r, app, rx, |m| matches!(m, Msg::Data(Req::Facts, _)));
         draw(app, 140, 40)
     }
 
@@ -2559,8 +2428,8 @@ mod tests {
         settings_page(&mut r, &mut app, &rx);
         let session = r.session.as_ref().map(|s| s.id);
         // The cursor on the group's row, as for its members picker.
-        let pages = app.settings.pages(&app.prefs.clone()).to_vec();
-        let at = crate::settings_view::SettingsView::lines(&pages).iter().position(|l| matches!(l, crate::settings_view::Line::Row(crate::settings_view::Row::Server { id, .. }) if id == "g")).expect("the group's row");
+        let pages = app.settings.pages(&app.prefs).to_vec();
+        let at = crate::settings_view::SettingsView::lines(&pages).position(|l| matches!(l, crate::settings_view::Line::Row(crate::settings_view::Row::Server { id, .. }) if id == "g")).expect("the group's row");
         app.settings.row.at = at;
         r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: nori_core::settings::ProfilePlace::Group { group: "g".into(), before: None }, emptied: Vec::new() });
         assert_eq!(r.session.as_ref().map(|s| s.id), session, "the same session, playing on");
@@ -2568,7 +2437,7 @@ mod tests {
         dump("member-change", &s);
         assert_eq!(app.view, View::Settings, "the page it was changed from:\n{s}");
         assert_eq!(app.settings.row.at, at, "the cursor where the change was made:\n{s}");
-        answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(crate::backend::Req::Facts, _)));
+        answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(Req::Facts, _)));
         draw(&mut app, 140, 40);
         assert_eq!(app.settings.row.at, at, "and once the group's facts are read");
         assert!(r.session.as_ref().unwrap().core.rules_of(&Some("b".into())).is_some(), "the member added is a source of the group open");
@@ -2576,12 +2445,12 @@ mod tests {
         r.carry(&mut app, Cmd::PlaceProfile { id: "b".into(), to: nori_core::settings::ProfilePlace::Alone { before: None }, emptied: Vec::new() });
         let s = draw(&mut app, 140, 40);
         assert_eq!((app.view, app.settings.row.at), (View::Settings, at), "after a member taken out:\n{s}");
-        answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(crate::backend::Req::Facts, _)));
+        answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(Req::Facts, _)));
         draw(&mut app, 140, 40);
         assert_eq!(app.settings.row.at, at, "and once the group's facts are read again");
         key(&mut app, KeyCode::Char('1'));
-        assert!(app.cmds.contains(&Cmd::Load(crate::backend::Req::Home)), "{:?}", app.cmds);
-        answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(crate::backend::Req::Home, _)));
+        assert!(app.cmds.contains(&Cmd::Load(Req::Home)), "{:?}", app.cmds);
+        answered(&mut r, &mut app, &rx, |m| matches!(m, Msg::Data(Req::Home, _)));
         dump("member-change-home", &draw(&mut app, 140, 40));
         r.session.take().unwrap().close();
     }
@@ -2593,7 +2462,7 @@ mod tests {
         use crate::app::{Load, PluginCmd};
         let dir = nori_testdir::TempDir::new("cli-runner-shelves");
         let (mut r, mut app, rx) = runner(&dir, vec![saved("a", "Ann")]);
-        let home = || Cmd::Load(crate::backend::Req::Home);
+        let home = || Cmd::Load(Req::Home);
         let host = r.root.plugins().host.clone();
         host.install(&nori_plugins::testing::fixture("companion")).unwrap();
         let id = || nori_plugins::testing::FIXTURE.to_string();

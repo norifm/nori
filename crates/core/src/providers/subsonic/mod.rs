@@ -58,8 +58,8 @@ impl Provider for Subsonic {
             field(ClientCert, true),
             field(WifiOnly, true),
             field(Headers, true),
+            super::PROXY_FIELD,
         ];
-        let fields = fields.into_iter().chain([super::PROXY_FIELD]).collect();
         ProviderInfo { kind: ServerKind::Subsonic, fields, sign_in: Vec::new(), identities: None, sign_in_copy: SignInCopy::Copied }
     }
 
@@ -109,10 +109,14 @@ impl Provider for Subsonic {
 
     /// The server's answer, kept raw; a server has no home feed.
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
-        let Some((endpoint, params, _)) = reads::request(&read) else { return Ok(None) };
+        let Some((endpoint, params)) = reads::request(&read) else { return Ok(None) };
         let raw = client.fetch(endpoint, params).await?;
-        if let (Read::RadioList, Ok(Page::Stations { v })) = (&read, reads::page(client, &read, &raw)) {
-            client.find_logos(&v).await;
+        // The cache parses raw answers, including the server info. Only radio needs
+        // the rows here too, to fetch missing logos before the page is shown.
+        if matches!(read, Read::RadioList) {
+            if let Ok(Page::Stations { v }) = reads::page(client, &read, &raw) {
+                client.find_logos(&v).await;
+            }
         }
         Ok(Some(Answer::Raw(raw)))
     }
@@ -218,7 +222,7 @@ impl Client {
     /// A legacy file must still start promptly when the metadata server is unavailable.
     pub(crate) async fn original_for_playback(&self, id: &str) -> Option<crate::Song> {
         let read = Read::SongById { id: id.into() };
-        let (endpoint, params, _) = reads::request(&read)?;
+        let (endpoint, params) = reads::request(&read)?;
         let url = self.core.server.read().url(endpoint, &params);
         let raw = crate::transport::get(&*self.transport, url, 1_000).await.ok()?;
         match reads::page(self, &read, &raw).ok()? {

@@ -43,20 +43,24 @@ struct Kept {
 
 impl Core {
     fn import_kept(&self, mixed: bool, id: &str) -> crate::Result<Option<Kept>> {
+        self.import_row(mixed, id, |r| Ok(Kept { link: r.get(0)?, songs: db::unpack(r, 1)? }))
+    }
+
+    /// Imported playlist `id`'s link and packed songs, read by `row`; none once its deletion is queued.
+    fn import_row<T>(&self, mixed: bool, id: &str, row: impl FnOnce(&rusqlite::Row) -> rusqlite::Result<T>) -> crate::Result<Option<T>> {
         use crate::providers::subsonic::server::{delete_playlist_params, DELETE_PLAYLIST};
         let pending = (!mixed && self.provider().queues_writes()).then(|| delete_playlist_params(id));
         // Read both tables in one snapshot, even if another connection finishes replay.
-        let row = self.db.lock()
-            .prepare_cached("SELECT link, songs FROM imported_playlists WHERE server=sid() AND mixed=?1 AND id=?2
+        let found = self.db.lock()
+            .prepare_cached("SELECT link, packed FROM imported_playlists WHERE server=sid() AND mixed=?1 AND id=?2
                 AND (?3 IS NULL OR NOT EXISTS (SELECT 1 FROM pending WHERE server=sid() AND endpoint=?4 AND params=?3))")?
-            .query_row(params![mixed, id, pending, DELETE_PLAYLIST], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .query_row(params![mixed, id, pending, DELETE_PLAYLIST], row)
             .optional()?;
-        let Some((link, songs)) = row else { return Ok(None) };
-        Ok(Some(Kept { link, songs: serde_json::from_str(&songs).unwrap_or_default() }))
+        Ok(found)
     }
 
     fn import_keep(&self, mixed: bool, id: &str, link: &str, songs: &[Imported], checked_ms: i64) -> crate::Result<()> {
-        let songs = serde_json::to_string(songs).unwrap_or_default();
+        let songs = db::pack(songs)?;
         let mut c = self.db.lock();
         let tx = c.transaction()?;
         // A server can reuse a deleted playlist's ID. Invalidate replies still on
@@ -65,7 +69,7 @@ impl Core {
             tx.execute("DELETE FROM kv WHERE server=sid() AND key GLOB 'import.deleting.*' AND value=?1", [id])?;
         }
         tx.execute(
-            "INSERT OR REPLACE INTO imported_playlists(server, mixed, id, link, songs, checked_ms) VALUES(sid(), ?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO imported_playlists(server, mixed, id, link, packed, checked_ms) VALUES(sid(), ?1, ?2, ?3, ?4, ?5)",
             params![mixed, id, link, songs, checked_ms],
         )?;
         tx.commit()?;
@@ -74,10 +78,10 @@ impl Core {
 
     /// An update or review can finish after the playlist was deleted. Only creation may insert a link.
     fn import_updated(&self, mixed: bool, id: &str, link: &str, songs: &[Imported]) -> crate::Result<()> {
-        let songs = serde_json::to_string(songs).unwrap_or_default();
+        let songs = db::pack(songs)?;
         // A queued deletion can still be refused. Keep matches the server already accepted.
         self.db.lock().execute(
-            "UPDATE imported_playlists SET songs=?4, checked_ms=?5 WHERE server=sid() AND mixed=?1 AND id=?2 AND link=?3",
+            "UPDATE imported_playlists SET packed=?4, checked_ms=?5 WHERE server=sid() AND mixed=?1 AND id=?2 AND link=?3",
             params![mixed, id, link, songs, db::now_ms()],
         )?;
         Ok(())
@@ -149,7 +153,7 @@ impl Client {
 
     /// Whether `playlist` was imported from a link it may be updated from.
     pub fn playlist_imported(self: Arc<Self>, playlist: crate::Playlist) -> bool {
-        self.import_owner(&playlist).is_ok_and(|(owner, mixed)| owner.core.import_kept(mixed, &playlist.id).ok().flatten().is_some())
+        self.import_owner(&playlist).is_ok_and(|(owner, mixed)| owner.core.import_row(mixed, &playlist.id, |_| Ok(())).is_ok_and(|row| row.is_some()))
     }
 
     /// Imported `playlist` follows its link again, as asked ([`imported::update_plan`]): the songs new to
@@ -291,6 +295,32 @@ mod tests {
 
     fn entry(title: &str) -> M3uEntry {
         M3uEntry { duration_s: Some(200), artist: "Band".into(), title: title.into(), path: String::new() }
+    }
+
+    #[test]
+    fn upgrading_an_import_keeps_each_decision_and_never_resets_a_damaged_list() {
+        let dir = nori_testdir::TempDir::new("import-upgrade");
+        let path = dir.join("nori.db").display().to_string();
+        let songs = [
+            Imported { entry: entry("One"), stands: imported::Stands::Song { id: "s1".into(), source: Some("a".into()) } },
+            Imported { entry: entry("One"), stands: imported::Stands::LeftOut },
+            Imported { entry: entry("Two"), stands: imported::Stands::Missing { asked: true } },
+        ];
+        {
+            let c = db::open_app(&path).unwrap();
+            c.execute_batch("CREATE TABLE imported_playlists(server TEXT, mixed INTEGER, id TEXT, link TEXT, songs TEXT, checked_ms INTEGER, PRIMARY KEY(server,mixed,id)) WITHOUT ROWID;").unwrap();
+            c.execute("INSERT INTO imported_playlists VALUES('home', 1, 'p1', ?1, ?2, 7), ('home', 0, 'p1', ?1, '[', 8)", params![LINK, serde_json::to_string(&songs).unwrap()]).unwrap();
+        }
+        for _ in 0..2 {
+            let core = Core::new(path.clone(), "home".into(), Default::default()).unwrap();
+            let kept = core.import_kept(true, "p1").unwrap().unwrap();
+            assert_eq!(kept.link, LINK);
+            assert_eq!(kept.songs, songs);
+            assert_eq!(core.imports_due(8).unwrap(), [(true, "p1".into())]);
+            assert!(core.import_kept(false, "p1").is_err());
+            let bytes: Vec<u8> = core.db.lock().query_row("SELECT unreadable FROM imported_playlists WHERE mixed=0", [], |r| r.get(0)).unwrap();
+            assert_eq!(bytes, b"[");
+        }
     }
 
     /// Made from a link, a playlist follows it: a song new to the list is added, one gone from it taken

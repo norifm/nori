@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::door::{read_request, wake, ACCEPT_PAUSE};
+use super::{pack_frames, unpack_frames};
 
 /// What the door answers pairing's messages with.
 pub type Answerer = Box<dyn Fn(Vec<Vec<u8>>) -> Vec<Vec<u8>> + Send + Sync>;
@@ -96,35 +97,41 @@ fn serve(s: &Shared, conn: TcpStream) {
     let Ok(mut out) = conn.try_clone() else { return };
     let mut reader = BufReader::new(conn);
     let (status, body) = match read_request(&mut reader) {
-        _ if s.closed.load(Ordering::Acquire) => ("410 Gone", "[]".to_string()),
-        Some((method, target, body, _)) if method == "POST" && target == PATH && body.len() <= BODY_MOST => match serde_json::from_slice::<Vec<Vec<u8>>>(&body) {
-            Ok(said) => ("200 OK", serde_json::to_string(&(s.answer)(said)).unwrap_or_default()),
-            Err(_) => ("400 Bad Request", "[]".into()),
+        _ if s.closed.load(Ordering::Acquire) => ("410 Gone", Vec::new()),
+        Some((method, target, body, _)) if method == "POST" && target == PATH && body.len() <= BODY_MOST => match unpack_frames(&body) {
+            Ok(said) => match pack_frames(&(s.answer)(said)) {
+                Ok(answer) if answer.len() <= BODY_MOST => ("200 OK", answer),
+                _ => ("500 Internal Server Error", Vec::new()),
+            },
+            Err(_) => ("400 Bad Request", Vec::new()),
         },
-        Some(_) => ("404 Not Found", "[]".into()),
+        Some(_) => ("404 Not Found", Vec::new()),
         None => return,
     };
-    let head = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-    let _ = out.write_all(head.as_bytes()).and_then(|_| out.write_all(body.as_bytes()));
+    let head = format!("HTTP/1.1 {status}\r\nContent-Type: application/msgpack\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    let _ = out.write_all(head.as_bytes()).and_then(|_| out.write_all(&body));
     let _ = out.shutdown(Shutdown::Both);
 }
 
 /// Posts `payloads` to the pairing door at the first of `doors` that answers, and returns its answer;
 /// None when none does. Blocks for a few seconds at most per door.
 pub fn pairing_exchange(doors: &[SocketAddr], payloads: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
-    let body = serde_json::to_string(payloads).ok()?;
+    let body = pack_frames(payloads).ok()?;
+    if body.len() > BODY_MOST {
+        return None;
+    }
     doors.iter().find_map(|door| exchange_with(*door, &body))
 }
 
-fn exchange_with(door: SocketAddr, body: &str) -> Option<Vec<Vec<u8>>> {
+fn exchange_with(door: SocketAddr, body: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut conn = TcpStream::connect_timeout(&door, CONNECT_TIMEOUT).ok()?;
     conn.set_read_timeout(Some(IO_TIMEOUT)).ok()?;
     conn.set_write_timeout(Some(IO_TIMEOUT)).ok()?;
-    let head = format!("POST {PATH} HTTP/1.1\r\nHost: {door}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    let head = format!("POST {PATH} HTTP/1.1\r\nHost: {door}\r\nContent-Type: application/msgpack\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
     conn.write_all(head.as_bytes()).ok()?;
-    conn.write_all(body.as_bytes()).ok()?;
+    conn.write_all(body).ok()?;
     let (status, answer) = read_response(&mut BufReader::new(conn))?;
-    (status == 200).then(|| serde_json::from_slice(&answer).ok()).flatten()
+    (status == 200).then(|| unpack_frames(&answer).ok()).flatten()
 }
 
 /// The status and body of an answer, at most [`BODY_MOST`] bytes of it.
@@ -168,6 +175,8 @@ mod tests {
         let unused = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap();
         let answer = pairing_exchange(&[unused, at(door.port())], &[vec![1, 2, 3], vec![]]);
         assert_eq!(answer, Some(vec![vec![3, 2, 1], vec![]]), "a door that is not there is passed over");
+        let welcome = vec![vec![0xff; 60 << 10]];
+        assert!(pairing_exchange(&[at(door.port())], &welcome).as_ref() == Some(&welcome), "a full-sized welcome fits both ways");
         assert_eq!(pairing_exchange(&[at(door.port())], &[vec![0; BODY_MOST]]), None, "too much for a pairing");
         let port = door.port();
         drop(door);

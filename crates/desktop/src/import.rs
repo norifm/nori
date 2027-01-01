@@ -1,6 +1,7 @@
 //! An import under review, as Android's page: the list read, each song as the core found it, changed one
 //! at a time, then made a playlist.
 
+use nori_words::{tr, Noun};
 use std::time::Instant;
 
 use nori_core::imported::ImportAsk;
@@ -68,7 +69,7 @@ impl Review {
                 title: entry.title.as_str().into(),
                 line: entry.artist.as_str().into(),
                 state: match pick {
-                    ImportPick::Missing => words::not_found().into(),
+                    ImportPick::Missing => tr("Not found").into(),
                     ImportPick::LeftOut => words::left_out().into(),
                     _ => Default::default(),
                 },
@@ -93,7 +94,7 @@ pub fn song_line(s: &Song) -> ImportLine {
 
 /// A list of a picked file, to choose from: its name and how many songs it has.
 pub fn list_line(l: &ImportList) -> ImportLine {
-    ImportLine { title: words::import_name(l).into(), line: words::count(l.songs.len() as u64, "song", "songs").into(), ..Default::default() }
+    ImportLine { title: words::import_name(l).into(), line: Noun::Song.count(l.songs.len() as u64).into(), ..Default::default() }
 }
 
 #[cfg(test)]

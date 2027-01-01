@@ -114,11 +114,11 @@ fn modes(rates: &[u32], encodings: &[i32]) -> Vec<DacMode> {
     rates.iter().zip(encodings).map(|(r, e)| mode(*r, *e)).collect()
 }
 
-/// `app_kv` key: every output seen, as a JSON list, so unplugged devices can still get a sound.
+/// `app_kv` key: every output seen, so unplugged devices can still get a sound.
 const KNOWN: &str = "knownOutputs";
 
 fn keep(settings: &Settings, known: &[String]) {
-    settings.keep_app_value(KNOWN, serde_json::to_string(known).unwrap_or_default());
+    settings.keep_app_record(KNOWN, known);
 }
 
 /// The attached devices (parallel `AudioDeviceInfo` types and product names) against the known list; a
@@ -151,7 +151,7 @@ pub fn device_flat() -> String {
 /// Every output seen, as stored in the app's `settings`.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn outputs_known(settings: Arc<Settings>) -> Vec<String> {
-    let stored: Vec<String> = settings.app_value(KNOWN).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+    let stored: Vec<String> = settings.app_record(KNOWN).ok().flatten().unwrap_or_default();
     outputs::initial_known(&stored)
 }
 
@@ -165,7 +165,7 @@ pub fn outputs_forget(settings: Arc<Settings>, known: Vec<String>, current: Stri
     next
 }
 
-/// `app_kv` key: what the user renamed Bluetooth outputs to, as a JSON map from output key to that name.
+/// `app_kv` key: what the user renamed Bluetooth outputs to, by output key.
 const LABELS: &str = "outputLabels";
 
 /// A paired Bluetooth device as the system has it now.
@@ -186,7 +186,7 @@ pub struct PairedDevice {
 /// showing: sound profiles, AutoEQ and plugins go by the key, which a rename doesn't change.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn outputs_labels(settings: Arc<Settings>) -> HashMap<String, String> {
-    settings.app_value(LABELS).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
+    settings.app_record(LABELS).ok().flatten().unwrap_or_default()
 }
 
 /// `labels` brought up to date with the `paired` devices and stored in the app's `settings`; None when
@@ -218,7 +218,7 @@ pub fn outputs_relabel(settings: Arc<Settings>, labels: HashMap<String, String>,
     if next == labels {
         return None;
     }
-    settings.keep_app_value(LABELS, serde_json::to_string(&next).unwrap_or_default());
+    settings.keep_app_record(LABELS, &next);
     Some(next)
 }
 
@@ -377,6 +377,10 @@ mod tests {
         let again = Settings::new();
         again.open(&path).unwrap();
         assert_eq!(outputs_labels(again), labels);
+        settings.keep_app_value(LABELS, r#"{"Bluetooth: Buds":"Gym"}"#.into());
+        settings.writer.flush();
+        assert_eq!(outputs_labels(settings.clone()), labels, "kept as JSON by an older nori");
+        assert!(settings.app_blob(LABELS).is_some());
         settings.keep_app_value(LABELS, "{broken".into());
         settings.writer.flush();
         assert_eq!(outputs_labels(settings), HashMap::new());
@@ -396,6 +400,10 @@ mod tests {
         settings.writer.flush();
         let again = Settings::new();
         again.open(&path).unwrap();
-        assert_eq!(outputs_known(again), ["Bluetooth: Buds", speaker.as_str()]);
+        assert_eq!(outputs_known(again.clone()), ["Bluetooth: Buds", speaker.as_str()]);
+        again.keep_app_value(KNOWN, r#"["USB: K3"]"#.into());
+        again.writer.flush();
+        assert!(outputs_known(again.clone()).iter().any(|name| name == "USB: K3"));
+        assert!(again.app_blob(KNOWN).is_some());
     }
 }

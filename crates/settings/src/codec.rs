@@ -1,10 +1,10 @@
 //! How each kind of setting value is stored, parsed and shown ([`Codec`]), and the [`Row`] per setting
-//! that `#[derive(Settings)]` builds into `ROWS`, the table `load`, `save`, `set_by_name`, `value_of`,
-//! `specs` and `effects` walk.
+//! that `#[derive(Settings)]` builds into `ROWS`, the table `save`, `set_by_name`, `value_of`,
+//! `controls` and `effects` walk.
 
 use std::collections::HashMap;
 
-use crate::settings::{PrefValue, SavedQuality, Span, StoredPrefs};
+use crate::settings::{PrefRecord, PrefValue, SavedQuality, Span, StoredPrefs};
 
 /// The stored values; a value of the wrong kind reads as missing.
 pub(crate) struct Raw<'a>(pub(crate) &'a HashMap<String, PrefValue>);
@@ -12,6 +12,10 @@ pub(crate) struct Raw<'a>(pub(crate) &'a HashMap<String, PrefValue>);
 impl Raw<'_> {
     pub(crate) fn get<T: Scalar>(&self, k: &str) -> Option<T> {
         self.0.get(k).and_then(T::read)
+    }
+    pub(crate) fn text(&self, k: &str) -> Option<&str> {
+        let PrefValue::Text { v } = self.0.get(k)? else { return None };
+        Some(v)
     }
 }
 
@@ -74,38 +78,29 @@ pub(crate) fn on(value: &str) -> bool {
     bool::parse(value) == Some(true)
 }
 
-/// A scalar stored as is. Changes by name are held in `range`; with `held`, loaded values are too. An
-/// unreadable change keeps the value.
-pub(crate) struct Plain<T> {
-    range: Option<(T, T)>,
-    held: bool,
+/// A stored scalar. A range can apply to edits only, or also to values read from storage.
+pub(crate) enum Plain<T> {
+    Unbounded,
+    Within(T, T),
+    Clamped(T, T),
 }
+pub(crate) use Plain::{Clamped as clamped, Within as within};
 
-pub(crate) const FLAG: Plain<bool> = Plain { range: None, held: false };
-pub(crate) const TEXT: Plain<String> = Plain { range: None, held: false };
-pub(crate) const FLOAT: Plain<f32> = Plain { range: None, held: false };
-
-/// A number whose changes by name are held in `lo..=hi`.
-pub(crate) const fn within<T>(lo: T, hi: T) -> Plain<T> {
-    Plain { range: Some((lo, hi)), held: false }
-}
-
-/// A number held in `lo..=hi` when loaded and when changed.
-pub(crate) const fn clamped<T>(lo: T, hi: T) -> Plain<T> {
-    Plain { range: Some((lo, hi)), held: true }
-}
+pub(crate) const FLAG: Plain<bool> = Plain::Unbounded;
+pub(crate) const TEXT: Plain<String> = Plain::Unbounded;
+pub(crate) const FLOAT: Plain<f32> = Plain::Unbounded;
 
 impl<T: Scalar> Codec<T> for Plain<T> {
     fn hold(&self, v: T) -> T {
-        match &self.range {
-            Some((lo, _)) if v < *lo => lo.clone(),
-            Some((_, hi)) if v > *hi => hi.clone(),
+        match self {
+            Self::Within(lo, _) | Self::Clamped(lo, _) if v < *lo => lo.clone(),
+            Self::Within(_, hi) | Self::Clamped(_, hi) if v > *hi => hi.clone(),
             _ => v,
         }
     }
     fn load(&self, r: &Raw, k: &str, d: T) -> T {
         let v = r.get(k).unwrap_or(d);
-        if self.held { self.hold(v) } else { v }
+        if matches!(self, Self::Clamped(..)) { self.hold(v) } else { v }
     }
     fn save(&self, v: &T, k: &str, out: &mut Put) {
         put(out, k, v.write());
@@ -168,45 +163,23 @@ impl<T: Choice> Codec<T> for Pick {
     }
 }
 
-/// A list of enum values stored as comma-separated names; unknown names are dropped.
-pub(crate) struct Picks;
-
-impl<T: Choice> Codec<Vec<T>> for Picks {
-    fn load(&self, r: &Raw, k: &str, d: Vec<T>) -> Vec<T> {
-        r.get::<String>(k).map_or(d, |s| s.split(',').filter_map(T::named).collect())
-    }
-    fn save(&self, v: &Vec<T>, k: &str, out: &mut Put) {
-        put(out, k, PrefValue::Text { v: v.iter().map(|c| c.name()).collect::<Vec<_>>().join(",") });
-    }
-}
-
 /// Conditions or places, any set of them: stored and changed by name as comma-separated names ("" for
 /// none), each once and in the enum's order; unknown names are dropped.
 pub(crate) struct Flags;
 
-impl Flags {
-    fn parse<T: Choice>(value: &str) -> Vec<T> {
-        let named: Vec<T> = value.split(',').filter_map(|n| T::NAMES.iter().position(|x| x.eq_ignore_ascii_case(n.trim())).map(|i| T::ALL[i])).collect();
-        T::ALL.iter().copied().filter(|t| named.contains(t)).collect()
-    }
-
-    fn names<T: Choice>(v: &[T]) -> String {
-        T::ALL.iter().filter(|t| v.contains(t)).map(|t| t.name()).collect::<Vec<_>>().join(",")
-    }
-}
-
 impl<T: Choice> Codec<Vec<T>> for Flags {
     fn load(&self, r: &Raw, k: &str, d: Vec<T>) -> Vec<T> {
-        r.get::<String>(k).map_or(d, |s| Flags::parse(&s))
+        r.text(k).and_then(|v| self.set(v, &d)).unwrap_or(d)
     }
     fn save(&self, v: &Vec<T>, k: &str, out: &mut Put) {
-        put(out, k, PrefValue::Text { v: Flags::names(v) });
+        put(out, k, PrefValue::Text { v: self.show(v) });
     }
     fn set(&self, value: &str, _: &Vec<T>) -> Option<Vec<T>> {
-        Some(Flags::parse(value))
+        let chosen = |name: &str| value.split(',').any(|s| name.eq_ignore_ascii_case(s.trim()));
+        Some(T::ALL.iter().copied().filter(|v| chosen(v.name())).collect())
     }
     fn show(&self, v: &Vec<T>) -> String {
-        Flags::names(v)
+        T::ALL.iter().filter(|t| v.contains(t)).map(|t| t.name()).collect::<Vec<_>>().join(",")
     }
 }
 
@@ -219,8 +192,8 @@ impl Codec<SavedQuality> for Quality {
         SavedQuality { bit_rate: r.get(&format!("{k}BitRate")).unwrap_or(d.bit_rate), format: r.get(&format!("{k}Format")).unwrap_or(d.format) }
     }
     fn save(&self, v: &SavedQuality, k: &str, out: &mut Put) {
-        put(out, &format!("{k}BitRate"), v.bit_rate.write());
-        put(out, &format!("{k}Format"), v.format.write());
+        out.insert(format!("{k}BitRate"), v.bit_rate.write());
+        out.insert(format!("{k}Format"), v.format.write());
     }
     fn set(&self, value: &str, _: &SavedQuality) -> Option<SavedQuality> {
         let (rate, format) = value.split_once(':')?;
@@ -256,17 +229,45 @@ impl Codec<Option<f32>> for Preamp {
     }
 }
 
+/// Structured values have a text reader for older databases and backups. Only the test bridge
+/// sets one by name (support), in the same form.
+pub(crate) struct Record<T> {
+    pub(crate) load: fn(&str) -> Option<T>,
+    pub(crate) read: fn(&PrefRecord) -> Option<&T>,
+    pub(crate) save: fn(T) -> PrefRecord,
+}
+
+impl<T: Clone> Codec<T> for Record<T> {
+    fn load(&self, r: &Raw, k: &str, d: T) -> T {
+        match r.0.get(k) {
+            Some(PrefValue::Record { v }) => (self.read)(v).cloned().unwrap_or(d),
+            Some(PrefValue::Text { v }) => (self.load)(v).unwrap_or(d),
+            _ => d,
+        }
+    }
+    fn save(&self, v: &T, k: &str, out: &mut Put) {
+        put(out, k, PrefValue::Record { v: Box::new((self.save)(v.clone())) });
+    }
+    fn set(&self, value: &str, _: &T) -> Option<T> {
+        (self.load)(value)
+    }
+}
+
 /// A value stored as text in its own format; `set` and `show` only when it is changed and read by name.
 pub(crate) struct Custom<T: 'static> {
-    pub(crate) load: fn(Option<&str>, T) -> T,
+    pub(crate) load: fn(&str) -> Option<T>,
     pub(crate) save: fn(&T) -> String,
     pub(crate) set: Option<fn(&str) -> Option<T>>,
     pub(crate) show: Option<fn(&T) -> String>,
 }
 
+pub(crate) const fn stored<T>(load: fn(&str) -> Option<T>, save: fn(&T) -> String) -> Custom<T> {
+    Custom { load, save, set: None, show: None }
+}
+
 impl<T> Codec<T> for Custom<T> {
     fn load(&self, r: &Raw, k: &str, d: T) -> T {
-        (self.load)(r.0.get(k).and_then(|v| if let PrefValue::Text { v } = v { Some(v.as_str()) } else { None }), d)
+        r.text(k).and_then(self.load).unwrap_or(d)
     }
     fn save(&self, v: &T, k: &str, out: &mut Put) {
         put(out, k, PrefValue::Text { v: (self.save)(v) });
@@ -279,22 +280,23 @@ impl<T> Codec<T> for Custom<T> {
     }
 }
 
-/// What a client offers for a setting (`settings_model::SettingSpec`).
+/// What a client offers for a setting (`settings_model::SettingControl`).
+#[derive(Clone, Copy)]
 pub(crate) enum K {
-    Switch,
+    Switch(fn(&StoredPrefs) -> bool),
     /// One of these values; an enum setting's are its names, in ordinal order.
     Choice(&'static [&'static str]),
     /// Any set of these, by name (an enum's, in ordinal order).
     Flags(&'static [&'static str]),
-    Level(f32, f32),
+    Level(f32, f32, fn(&StoredPrefs) -> f32),
 }
 
 impl K {
     /// A level over the range its codec holds it in (`show = level`).
-    pub(crate) const fn level(codec: Plain<f32>) -> K {
-        match codec.range {
-            Some((lo, hi)) => K::Level(lo, hi),
-            None => panic!("a level needs a range"),
+    pub(crate) const fn level(codec: Plain<f32>, read: fn(&StoredPrefs) -> f32) -> K {
+        match codec {
+            Plain::Within(lo, hi) | Plain::Clamped(lo, hi) => K::Level(lo, hi, read),
+            Plain::Unbounded => panic!("a level needs a range"),
         }
     }
 }
@@ -310,9 +312,6 @@ pub(crate) struct Row {
     pub(crate) spec: Option<K>,
     /// `settings_store` effect bits.
     pub(crate) effect: u32,
-    /// An online lookup switch: reads off while lookups are off; switching it on enables lookups.
-    pub(crate) lookups: bool,
-    pub(crate) load: fn(&mut StoredPrefs, &Raw),
     pub(crate) save: fn(&StoredPrefs, &mut Put),
     pub(crate) set: fn(&mut StoredPrefs, &str) -> Option<()>,
     pub(crate) show: fn(&StoredPrefs) -> String,

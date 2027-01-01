@@ -56,8 +56,7 @@ pub fn button_act(press: Press) -> ButtonAct {
 
 /// Whether `order` is a permutation of `0..n` that preserves history and the current song.
 fn fits_shuffle(order: &[u32], nori: &[u32], fixed: usize) -> bool {
-    let mut seen = vec![false; nori.len()];
-    order.len() == nori.len() && order.starts_with(&nori[..fixed]) && order.iter().all(|&i| (i as usize) < seen.len() && !std::mem::replace(&mut seen[i as usize], true))
+    order.starts_with(&nori[..fixed]) && crate::playlist::permutation(order, nori.len())
 }
 
 impl Session {
@@ -78,9 +77,10 @@ impl Session {
             let order = p.shuffle_order()?;
             let current = p.current()?;
             let fixed = order.iter().position(|&i| i == current)? + 1;
-            Some((p.ids().to_vec(), order.iter().map(|&i| i as u32).collect::<Vec<_>>(), fixed, p.rev()))
+            Some((p.shared_ids().clone(), order.iter().map(|&i| i as u32).collect::<Vec<_>>(), fixed, p.rev()))
         }) else { return false };
         let songs: Vec<Song> = ids.iter().map(|id| self.song(id).unwrap_or_else(|| Song::only_key(id.clone()))).collect();
+        drop(ids);
         let Some(order) = d.shuffle(&songs, &nori, &|o| fits_shuffle(o, &nori, fixed)) else { return false };
         let mut q = self.queue.lock();
         // Changed meanwhile: nori's order stands.

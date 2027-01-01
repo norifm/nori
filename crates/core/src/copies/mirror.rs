@@ -5,7 +5,7 @@
 
 use rusqlite::{params, Connection};
 
-use super::{db, CopyMember, CopyView, COPY_VIEW};
+use super::{db, CopyMember, CopyView};
 
 pub(super) fn match_files(c: &Connection, members: &[CopyMember], saved: Option<&CopyView>) -> rusqlite::Result<bool> {
     let [a, b] = members else { return Ok(false) };
@@ -22,7 +22,7 @@ pub(super) fn match_files(c: &Connection, members: &[CopyMember], saved: Option<
         }
     }
 
-    let count = |member: &CopyMember| match member.revision.as_deref().and_then(db::song_bounds) {
+    let count = |member: &CopyMember| match member.revision.as_ref().and_then(db::SongRevision::bounds) {
         Some((n, _, _)) => Ok(n),
         None => c.query_row("SELECT count(*) FROM items WHERE server=?1 AND kind=2", [&member.source], |r| r.get::<_, u32>(0)),
     };
@@ -80,11 +80,9 @@ pub(super) fn lookup(c: &Connection, view: &CopyView, source: &str, id: &str, re
     if from.source.as_deref()? != source {
         return None;
     }
-    let sql = format!("SELECT {target} FROM items s JOIN items f WHERE s.server=?1 AND f.server=?2 AND {PAIR} AND {key}=?3
-        AND (SELECT value FROM kv WHERE server=?1 AND key=?4) IS ?5
-        AND (SELECT value FROM kv WHERE server=?2 AND key=?4) IS ?6");
+    let sql = format!("SELECT {target} FROM items s JOIN items f WHERE s.server=?1 AND f.server=?2 AND {PAIR} AND {key}=?3");
     let mut st = c.prepare_cached(&sql).ok()?;
-    let id = st.query_row(params![server.source, local.source, id, db::SONG_REVISION, server.revision, local.revision], |r| r.get(0)).ok()?;
+    let id = st.query_row(params![server.source, local.source, id], |r| r.get(0)).ok()?;
     Some(crate::ItemKey { source: to.source.clone(), id })
 }
 
@@ -109,7 +107,7 @@ fn count_pairs(c: &Connection, server: &str, local: &str, after: Option<i64>, re
 
 fn save(c: &Connection, members: &[CopyMember], matched: u32, extra: u32, songs: u32) -> rusqlite::Result<bool> {
     let view = CopyView { members: members.to_vec(), matched, extra, by_file: Some(songs) };
-    db::kv_put(c, COPY_VIEW, &serde_json::to_string(&view).expect("copy view contains only plain data"))?;
+    view.save(c)?;
     Ok(true)
 }
 
@@ -121,7 +119,7 @@ fn cursor(view: &CopyView, member: &CopyMember) -> Option<i64> {
         // No rows on this side are new, even if it predates append cursors.
         return Some(i64::MAX);
     }
-    db::appended_after(old.revision.as_deref()?, member.revision.as_deref()?)
+    member.revision?.appended_after(&old.revision?)
 }
 
 fn overlaps(c: &Connection, source: &str, after: i64, old: &str, through: i64) -> rusqlite::Result<bool> {

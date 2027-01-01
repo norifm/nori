@@ -76,8 +76,7 @@ Generated artifacts:
 | Client | Generated output | How it loads |
 |---|---|---|
 | Android | `android/app/src/main/res/values-<lang>/strings*.xml`, `android/core/src/main/res/values-<lang>/strings.xml` (`values-b+zh+Hans` for a tag with a script) | Standard Android resources via `Say.localizedContext` |
-| Desktop | `crates/desktop/src/i18n_gen.rs` | Static sorted Rust lookup tables + Slint `L10n.t(...)` |
-| Terminal | `crates/cli/src/i18n_gen.rs` | Static sorted Rust lookup tables via `tr(...)` |
+| Desktop and terminal | `crates/words/src/catalog.rs` | Both use `nori_words::tr(...)`. Slint calls it through `L10n.t(...)`. |
 | Web | `web/src/i18n/<lang>.json` | Lazy-loaded JSON bundle (`en` loads 0 bytes) |
 | iPhone | `iphone/Resources/<lang>.lproj/` | Native `Bundle` lookup via `L(...)` / `LF(...)` / `LP(...)`, plus `InfoPlist.strings` and `AppShortcuts.strings` for what the system shows |
 
@@ -88,8 +87,8 @@ Generated artifacts:
    needs a new plural rule in `plural_category`.
 2. Add the language’s native name to each client’s language picker. On Android,
    update `strings.xml` and `SettingsPages.kt`. For the other clients, use
-   `crates/desktop/src/settings.rs`, `crates/cli/src/settings_view.rs` (also its
-   `localized_groups`), `web/src/words.ts`, `web/src/ui/Look.svelte` and `iphone/App/Core/Say.swift`.
+   `crates/words/src/settings.rs`, `web/src/words.ts`, `web/src/ui/Look.svelte` and
+   `iphone/App/Core/Say.swift`.
 3. Include the locale in `androidResources.localeFilters` in `android/app/build.gradle.kts`
    and register the web loader in `web/src/state/i18n.svelte.ts`. Android TV words live in
    hand-written `values-<lang>-television` files in `android/app` and `android/core`; add the

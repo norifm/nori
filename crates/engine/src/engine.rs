@@ -1128,6 +1128,13 @@ impl Progress {
     }
 }
 
+/// A new song takes precedence over a loop reported by the same reading.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SongChange {
+    New,
+    Looped,
+}
+
 /// What the client was last told, and what it is still to be told.
 #[derive(Default)]
 struct Told {
@@ -3993,6 +4000,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn note_song(&mut self, i: usize, id: ItemKey) {
         self.told.heard = Some((i, id));
         self.told.heard_seq = self.seqs.get(i).copied();
+        self.told.quality_for = None;
     }
 
     /// An edit can put another entry of the same song at the same index. The old one
@@ -4006,6 +4014,20 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                     && (replaced() || self.p.queue.read(|q| q.ids().get(i) != Some(heard_id))),
             },
             _ => true,
+        }
+    }
+
+    fn song_change(&self, i: usize, looped: bool) -> Option<SongChange> {
+        if self.other(i, None) { Some(SongChange::New) } else { looped.then_some(SongChange::Looped) }
+    }
+
+    /// Takes the change over, once the outgoing entry's place was resolved ([`Worker::take_leaving`]).
+    fn note_change(&mut self, i: usize, change: Option<SongChange>) {
+        if change.is_some() {
+            self.told.period_end_ms = None;
+        }
+        if change == Some(SongChange::New) {
+            self.note_song(i, self.p.id_at(i));
         }
     }
 
@@ -4070,7 +4092,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             // A place chosen while paused is where the player is, to the screen; a cast's device's
             // place runs on as it plays there.
             let other = another.is_some();
-            let left = self.take_leaving_parked(other);
+            let left = self.take_leaving(other, |w, index, _| (w.last_read_ms(index), false));
             if other {
                 self.told.period_end_ms = None;
             }
@@ -4082,7 +4104,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.told.read = Some((i, shown_ms));
             self.told.output_playing = there.is_some_and(|(playing, _)| playing);
             let mut mixes = (None, None);
-            let mixing_was = self.write_status(i, shown_ms, Moment::now(), |s| {
+            let mixing_changed = self.write_status(i, shown_ms, Moment::now(), |s| {
                 s.switching = false;
                 s.path = s.path.unheard();
                 // The place chosen stands: a pause's fade still heard is of the music before it.
@@ -4107,10 +4129,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 self.say_left(l);
             }
             if other {
-                self.say_song(i, false);
+                self.say_song(i, SongChange::New);
             }
-            if mixing_was {
-                (self.events)(Event::Mixing(false));
+            if let Some(mixing) = mixing_changed {
+                (self.events)(Event::Mixing(mixing));
             }
             self.say_position(now, i, ms);
             return;
@@ -4146,15 +4168,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let seen = self.p.bar();
         let Some(i) = seen.index.or(self.p.current()) else { return };
         let ms = if seen.index.is_some() { seen.ms } else { self.p.position_ms() };
-        let other = self.other(i, None);
-        let looped = !other && self.p.loops != self.told.loops;
-        let left = self.take_leaving_cpu(other, looped);
-        if other || looped {
-            self.told.period_end_ms = None;
-        }
-        if other {
-            self.note_song(i, self.p.id_at(i));
-        }
+        let change = self.song_change(i, self.p.loops != self.told.loops);
+        let left = self.take_leaving_cpu(change.is_some());
+        self.note_change(i, change);
         self.told.loops = self.p.loops;
         let mixing = self.p.mixing();
         let mix_from = self.p.mix_from();
@@ -4170,29 +4186,16 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let (chain, meter, compression) = (self.p.sink.chain_in(), self.p.sink.meter_db(), self.p.sink.compression_db());
         let heard = self.state() == State::Playing && !stalled && !switching;
         let mut mixes = (self.p.mix_in_ms(i), self.p.mix_out(i));
-        let need_quality = self.told.quality_for.as_ref() != self.told.heard.as_ref();
-        let song = self.told.heard.as_ref().filter(|_| need_quality);
-        let file_quality = song.and_then(|h| self.p.file_quality(i, &h.1)).cloned();
-        if file_quality.is_some() {
-            self.told.quality_for = self.told.heard.clone();
-        } else if other {
-            self.told.quality_for = None;
-        }
         let sought = self.sought();
         // Keep a Jam target marked until its first sample. Outside a Jam
         // a jump reports its pace as soon as it lands, as before.
         let awaiting_target = awaiting && (self.jumped_to.is_none() || self.p.app.listened_along());
-        let mixing_was = self.write_status(i, sought.unwrap_or(ms), self.p.placed_at(), |s| {
+        let mixing_changed = self.write_status(i, sought.unwrap_or(ms), self.p.placed_at(), |s| {
             // Only song `i`'s, under song `i`: a jump pressed and not taken yet shows the song it asks for.
             if s.index != Some(i) {
                 mixes = (None, None);
             }
             (s.mix_in_ms, s.mix_out) = mixes;
-            if let Some(fq) = file_quality {
-                if s.index == Some(i) {
-                    s.file_quality = Some(fq);
-                }
-            }
             s.speed = speed;
             s.pace = if sought.is_some() || (awaiting_target && s.pace == 0.0) { 0.0 }
                 else if held { 1.0 } else { speed * tempo as f32 };
@@ -4211,7 +4214,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
         self.say_mixes(mixes);
         self.say_waits(now, stalled);
-        self.say_changes(now, i, ms, other, looped, left, mixing_was, mixing);
+        self.say_changes(now, i, ms, change, left, mixing_changed);
     }
 
     /// Logs playing with no music heard for [`SLOW_MUSIC_MS`], with what the engine holds, and how long
@@ -4238,15 +4241,11 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// the one after it is fetched, and a song placed again (repeat one) is a loop.
     fn report_offload(&mut self, now: i64) {
         let Some((i, ms, seq)) = self.off.as_mut().and_then(Offload::heard) else { return };
-        let other = self.other(i, None);
-        let looped = !other && seq != self.record.seq && self.record.seq != 0;
-        let left = self.take_leaving_offload(now, ms, other, looped);
-        if other || looped {
-            self.told.period_end_ms = None;
-        }
+        let change = self.song_change(i, seq != self.record.seq && self.record.seq != 0);
+        let left = self.take_leaving_offload(now, ms, change.is_some());
+        self.note_change(i, change);
         self.record.seq = seq;
-        if other {
-            self.note_song(i, self.p.id_at(i));
+        if change == Some(SongChange::New) {
             self.p.queue.moved_to(i);
             if let Some(n) = self.p.queue.prefetch_after(i, self.chip().and_then(|o| o.stop_after)) {
                 let next = self.p.id_at(n);
@@ -4260,21 +4259,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.p.app.playing();
         }
         let switching = self.dip.is_some();
-        let need_quality = self.told.quality_for.as_ref() != self.told.heard.as_ref();
-        let song = self.told.heard.as_ref().filter(|_| need_quality);
-        let file_quality = song.and_then(|h| self.off.as_ref()?.file_quality(i, &h.1)).cloned();
-        if file_quality.is_some() {
-            self.told.quality_for = self.told.heard.clone();
-        } else if other {
-            self.told.quality_for = None;
-        }
         let sought = self.sought();
-        let mixing_was = self.write_status(i, sought.unwrap_or(ms), Moment::now(), |s| {
-            if let Some(fq) = file_quality {
-                if s.index == Some(i) {
-                    s.file_quality = Some(fq);
-                }
-            }
+        let mixing_changed = self.write_status(i, sought.unwrap_or(ms), Moment::now(), |s| {
             s.speed = 1.0;
             s.pace = if sought.is_some() { 0.0 } else { 1.0 };
             s.mixing = false;
@@ -4286,7 +4272,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             s.compression_db = 0.0;
         });
         self.say_mixes((None, None));
-        self.say_changes(now, i, ms, other, looped, left, mixing_was, false);
+        self.say_changes(now, i, ms, change, left, mixing_changed);
     }
 
     /// Where a seek waiting out the switch's dip goes: the status shows it rather than the place the music
@@ -4298,9 +4284,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         }
     }
 
-    /// Writes the song, place (as of `at`), state and releases into the status, then `more`; returns
-    /// whether a mix was audible before.
-    fn write_status(&mut self, i: usize, ms: i64, at: Moment, more: impl FnOnce(&mut Status)) -> bool {
+    /// Writes the song, place (as of `at`), state and releases into the status, then `more`.
+    /// Returns the new mixing state only when it changed.
+    fn write_status(&mut self, i: usize, ms: i64, at: Moment, more: impl FnOnce(&mut Status)) -> Option<bool> {
         self.jumped_to = None;
         let id = self.told.heard.as_ref().map(|h| &h.1);
         // The old song may still be fading. Keep the Jam target visible
@@ -4312,6 +4298,13 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             }
             _ => None,
         };
+        // A queue replacement can leave an older stream at the same index. Read the matching
+        // song's facts once, outside the status lock, as soon as its stream has opened.
+        let need_quality = self.parked.is_none() && self.told.quality_for != self.told.heard;
+        let file_quality = id.filter(|_| need_quality).and_then(|id| match self.chip() {
+            Some(off) => off.file_quality(i, id),
+            None => self.p.file_quality(i, id),
+        }).cloned();
         let mut s = self.status.lock();
         let was = s.mixing;
         s.output_playing = self.told.output_playing;
@@ -4343,18 +4336,23 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 _ => None,
             };
         }
+        if let Some(fq) = file_quality.filter(|_| s.index == Some(i)) {
+            s.file_quality = Some(fq);
+            self.told.quality_for = self.told.heard.clone();
+        }
         s.releases = self.releases;
         let pending_target = if pressed { s.pace == 0.0 } else { target.is_some() };
         more(&mut s);
         if pending_target {
             s.pace = 0.0;
         }
+        let mixing_changed = (was != s.mixing).then_some(s.mixing);
         let speed = if s.state == State::Playing { s.speed } else { 0.0 };
         drop(s);
         if let Some((_, id)) = &self.told.heard {
             self.p.app.placed(id, ms, speed);
         }
-        was
+        mixing_changed
     }
 
     /// Says the mixes shown, if they are not what was said last.
@@ -4408,13 +4406,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     /// Current audible position of the outgoing entry `(index, seq)` before it is replaced or stopped.
     /// `closing`: true on shutdown so offload can read its live count once as it closes.
     fn live_outgoing_ms(&mut self, now: i64, index: usize, seq: Option<u64>, ended: bool, closing: bool) -> i64 {
-        if let Some(a) = self.away.as_ref() {
-            if let Some(p) = self.parked.as_ref().filter(|p| p.at == index) {
-                return (p.ms + if a.playing { (now - a.since).max(0) } else { 0 }).max(0);
-            }
-        }
         if let Some(p) = self.parked.as_ref().filter(|p| p.at == index) {
-            return p.ms.max(0);
+            let played = self.away.as_ref().filter(|a| a.playing).map_or(0, |a| (now - a.since).max(0));
+            return (p.ms + played).max(0);
         }
         if self.offloading() {
             if closing {
@@ -4474,8 +4468,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         if !self.told.active {
             return None;
         }
-        let (index, _) = self.told.heard.as_ref()?;
-        let index = *index;
+        let index = self.told.heard.as_ref()?.0;
         let seq = self.told.heard_seq;
         let ms = self.live_outgoing_ms(now, index, seq, ended, false);
         Some(Leaving { index, seq, ms, ended })
@@ -4489,66 +4482,45 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.told.leaving = self.make_leaving(now, ended);
     }
 
-    /// Resolves the outgoing entry's [`Leaving`] before a parked song replaces `told.heard`.
-    fn take_leaving_parked(&mut self, other: bool) -> Option<Leaving> {
-        self.told.heard_failed = false;
-        if !other || !self.told.active {
-            self.told.leaving = None;
-            return None;
-        }
-        if let Some(l) = self.told.leaving.take() {
-            return Some(l);
-        }
-        let (old_i, _) = self.told.heard.as_ref()?;
-        let old_i = *old_i;
-        Some(Leaving { index: old_i, seq: self.told.heard_seq, ms: self.last_read_ms(old_i), ended: false })
-    }
-
-    /// Resolves the outgoing entry's [`Leaving`] before a CPU song change or loop replaces `told.heard`.
-    fn take_leaving_cpu(&mut self, other: bool, looped: bool) -> Option<Leaving> {
+    /// Resolves the outgoing entry's [`Leaving`] before another song, or a loop, replaces `told.heard`: as captured,
+    /// else its place and whether it ended, as `read` says of its index and whether it failed.
+    fn take_leaving(&mut self, changed: bool, read: impl FnOnce(&Self, usize, bool) -> (i64, bool)) -> Option<Leaving> {
         let failed = std::mem::take(&mut self.told.heard_failed);
-        if (!other && !looped) || !self.told.active {
-            self.told.leaving = None;
+        let captured = self.told.leaving.take();
+        if !changed || !self.told.active {
             return None;
         }
-        if let Some(l) = self.told.leaving.take() {
-            return Some(l);
-        }
-        let (old_i, _) = self.told.heard.as_ref()?;
-        let old_i = *old_i;
-        let seq = self.told.heard_seq;
-        if failed {
-            return Some(Leaving { index: old_i, seq, ms: self.last_read_ms(old_i), ended: false });
-        }
-        let ms = if self.p.mix_from() == Some(old_i) {
-            self.p.mix_position_ms().unwrap_or_else(|| self.ended_ms(old_i, seq, self.last_read_ms(old_i), true))
-        } else {
-            let mixed = self.status.lock().mixing;
-            self.ended_ms(old_i, seq, self.last_read_ms(old_i), mixed)
-        };
-        Some(Leaving { index: old_i, seq, ms: ms.max(0), ended: true })
+        captured.or_else(|| {
+            let index = self.told.heard.as_ref()?.0;
+            let (ms, ended) = read(self, index, failed);
+            Some(Leaving { index, seq: self.told.heard_seq, ms, ended })
+        })
     }
 
-    /// Resolves the outgoing entry's [`Leaving`] before an offload song change or loop replaces `told.heard`.
-    fn take_leaving_offload(&mut self, now: i64, new_ms: i64, other: bool, looped: bool) -> Option<Leaving> {
-        self.told.heard_failed = false;
-        if (!other && !looped) || !self.told.active {
-            self.told.leaving = None;
-            return None;
-        }
-        if let Some(l) = self.told.leaving.take() {
-            return Some(l);
-        }
-        let (old_i, _) = self.told.heard.as_ref()?;
-        let old_i = *old_i;
-        let seq = self.told.heard_seq;
-        let mut floor = self.last_read_ms(old_i);
-        if let Some((_, said_ms, when, pace)) = self.told.said.filter(|s| s.0 == old_i) {
-            let est = said_ms + ((now - when).max(0) as f64 * pace) as i64 - new_ms.max(0);
-            floor = floor.max(est);
-        }
-        let ms = self.ended_ms(old_i, seq, floor, false);
-        Some(Leaving { index: old_i, seq, ms: ms.max(0), ended: true })
+    fn take_leaving_cpu(&mut self, changed: bool) -> Option<Leaving> {
+        self.take_leaving(changed, |w, index, failed| {
+            let read = w.last_read_ms(index);
+            if failed {
+                return (read, false);
+            }
+            let place = (w.p.mix_from() == Some(index)).then(|| w.p.mix_position_ms());
+            let ms = place.flatten().unwrap_or_else(|| {
+                let mixed = place.is_some() || w.status.lock().mixing;
+                w.ended_ms(index, w.told.heard_seq, read, mixed)
+            });
+            (ms.max(0), true)
+        })
+    }
+
+    fn take_leaving_offload(&mut self, now: i64, new_ms: i64, changed: bool) -> Option<Leaving> {
+        self.take_leaving(changed, |w, index, _| {
+            let mut floor = w.last_read_ms(index);
+            if let Some((_, said_ms, when, pace)) = w.told.said.filter(|s| s.0 == index) {
+                let est = said_ms + ((now - when).max(0) as f64 * pace) as i64 - new_ms.max(0);
+                floor = floor.max(est);
+            }
+            (w.ended_ms(index, w.told.heard_seq, floor, false).max(0), true)
+        })
     }
 
     /// Emits [`Event::Left`] for the song that just finished playing at the end of the queue.
@@ -4563,8 +4535,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.say_left(l);
             return;
         }
-        let Some((index, _)) = self.told.heard.as_ref() else { return };
-        let index = *index;
+        let Some(index) = self.told.heard.as_ref().map(|h| h.0) else { return };
         let seq = self.told.heard_seq;
         let ms = if self.offloading() {
             self.live_outgoing_ms(now, index, seq, true, false)
@@ -4589,8 +4560,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let left = if let Some(l) = self.told.leaving.take() {
             l
         } else {
-            let Some((index, _)) = self.told.heard.as_ref() else { return };
-            let index = *index;
+            let Some(index) = self.told.heard.as_ref().map(|h| h.0) else { return };
             let seq = self.told.heard_seq;
             let ms = self.live_outgoing_ms(self.now(), index, seq, false, true);
             Leaving { index, seq, ms, ended: false }
@@ -4618,21 +4588,23 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.told.progress = self.p.tracks.library.progress_writer(id).map(|write| Progress { write, playing: None, next_ms: 0 });
     }
 
-    fn say_song(&mut self, i: usize, looped: bool) {
+    fn say_song(&mut self, i: usize, change: SongChange) {
         self.start_progress();
         let (id, jumps, seq) = (self.told.heard.as_ref().map(|h| h.1.clone()).unwrap_or_default(), self.made(), self.told.heard_seq);
-        (self.events)(if looped { Event::Looped { index: i, seq, id, jumps } } else { Event::Song { index: i, seq, id, jumps } });
+        (self.events)(match change {
+            SongChange::New => Event::Song { index: i, seq, id, jumps },
+            SongChange::Looped => Event::Looped { index: i, seq, id, jumps },
+        });
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn say_changes(&mut self, now: i64, i: usize, ms: i64, other: bool, looped: bool, left: Option<Leaving>, mixing_was: bool, mixing: bool) {
+    fn say_changes(&mut self, now: i64, i: usize, ms: i64, change: Option<SongChange>, left: Option<Leaving>, mixing_changed: Option<bool>) {
         if let Some(l) = left {
             self.say_left(l);
         }
-        if other || looped {
-            self.say_song(i, looped);
+        if let Some(change) = change {
+            self.say_song(i, change);
         }
-        if mixing != mixing_was {
+        if let Some(mixing) = mixing_changed {
             (self.events)(Event::Mixing(mixing));
         }
         // The place heard, moving on, has left the one last said as it ran on: clients re-anchor. Not
@@ -4654,7 +4626,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
                 let jumped = age >= PLACE_STARTING_MS && (o > PLACE_LEAP_MS as f64 || (due && o.abs() > near) || (along && o.abs() > PLACE_WRONG_MS as f64));
                 jumped || (age >= PLACE_SETTLE_MS && o.abs() > PLACE_LEFT_MS as f64)
             });
-        let placed = std::mem::take(&mut self.told.placed) || first || (left && !other && !looped);
+        let placed = std::mem::take(&mut self.told.placed) || first || (left && change.is_none());
         if placed {
             (self.events)(Event::Placed { index: i, ms });
         }
@@ -4663,7 +4635,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         let pace = self.status.lock().pace as f64;
         self.told.said = match self.state() {
             _ if self.dip.is_some() => None,
-            State::Playing if other || looped || placed || positioned || self.told.said.is_none() => Some((i, ms, now, pace)),
+            State::Playing if change.is_some() || placed || positioned || self.told.said.is_none() => Some((i, ms, now, pace)),
             State::Playing => self.told.said,
             _ => None,
         };
@@ -4679,7 +4651,7 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         // held song's place is not the music written's.
         if let (Some(o), false) = (off(self.told.said), self.offloading() || self.p.heard().id.is_some()) {
             let until = self.p.until_next_song_us();
-            if let Some(u) = until.filter(|_| !mixing && self.p.current() == Some(i)) {
+            if let Some(u) = until.filter(|_| !self.p.mixing() && self.p.current() == Some(i)) {
                 self.told.period_end_ms = Some((self.told.heard_seq, (self.p.position_us() + u) / 1000));
             }
             let within = until.map_or(i64::MAX, |u| (u as f64 / self.p.speed().0.max(0.1) as f64) as i64);

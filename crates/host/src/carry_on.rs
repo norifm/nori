@@ -8,11 +8,7 @@ impl Session {
     /// opened here stands on that song, it goes on from there as it was.
     pub fn carry_on(&self, song: &nori_core::ItemKey, position_ms: i64, playing: bool) {
         let Some(at) = self.core.session.playlist(|p| p.current().filter(|&i| p.ids()[i] == *song)) else { return };
-        if playing {
-            self.engine.play_at(at, position_ms);
-        } else {
-            self.engine.go_to(at, position_ms);
-        }
+        self.position_at(at, position_ms, playing);
     }
 }
 

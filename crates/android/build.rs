@@ -32,7 +32,10 @@ fn main() {
     // Only the JVM looks these functions up by name. Rust tests call them directly, so the
     // compiler can leave unused entry points out of the test executable.
     let scaffolding = scaffolding.replace("#[unsafe(no_mangle)]",
-        "#[cfg_attr(not(test), unsafe(no_mangle))]\n#[cfg_attr(test, allow(non_snake_case))]");
+        "#[cfg_attr(not(test), unsafe(no_mangle))]\n#[cfg_attr(test, allow(non_snake_case))]")
+        // UniFFI gives nullable byte arrays a Kotlin class descriptor on return.
+        // ByteArray and ByteArray? both have the JVM descriptor [B.
+        .replace("Lkotlin/ByteArray;", "[B");
     std::fs::write(&path, scaffolding).expect("the scaffolding is writable");
 
     // The scaffolding is generated from these crates' sources, which cargo does not watch for us.

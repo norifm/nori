@@ -4,11 +4,52 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use nori_model::{ItemKey, Keyed, Song};
+use nori_model::{ItemKey, Keyed, PlayQueue, Song};
 use nori_player::gain::{song_gain, stereo_loudness_of_mid, GainMode as PlayerGainMode, GainPrefs, GainTags as PlayerGainTags, SongLoudness};
 use nori_player::transitions::{in_album_order, WindowSong};
 
 use crate::Session;
+
+/// Keep entries by position, including repeated songs. If the current one is gone, start the next
+/// surviving one in play order. Remap the shuffle order and marks in their original buffers.
+pub fn queue_of(mut q: PlayQueue, kept: Vec<bool>) -> PlayQueue {
+    if kept.iter().all(|k| *k) {
+        return q;
+    }
+    let mut next = 0;
+    let places: Vec<_> = kept.iter().map(|&keep| {
+        let place = keep.then_some(next);
+        next += u32::from(keep);
+        place
+    }).collect();
+    let moved = |i: u32| places.get(i as usize).copied().flatten();
+    if moved(q.index).is_none() {
+        q.position_ms = 0;
+    }
+    q.index = match &q.order {
+        Some(order) => {
+            let from = order.iter().position(|&i| i == q.index).unwrap_or(0);
+            order[from..].iter().chain(&order[..from]).find_map(|&i| moved(i))
+        }
+        None => places.iter().skip(q.index as usize).flatten().copied().next(),
+    }.unwrap_or(0);
+    q.arranged = q.order.as_ref().zip(q.arranged).and_then(|(o, last)| settled_to(o, last, moved));
+    for marks in q.order.iter_mut().chain([&mut q.queued, &mut q.auto]) {
+        marks.retain_mut(|i| match moved(*i) {
+            Some(at) => { *i = at; true }
+            None => false,
+        });
+    }
+    let mut kept = kept.into_iter();
+    q.songs.retain(|_| kept.next().unwrap_or(false));
+    q
+}
+
+/// Last surviving song in the settled part of a shuffled queue, at its new position.
+pub fn settled_to(order: &[u32], last: u32, kept: impl Fn(u32) -> Option<u32>) -> Option<u32> {
+    let last = order.iter().position(|&i| i == last)?;
+    order[..=last].iter().rev().find_map(|&i| kept(i))
+}
 
 /// How long a song outside the queue is kept after it was last registered.
 const KEEP_MS: i64 = 60_000;
@@ -101,6 +142,13 @@ impl Session {
         f(&mut self.store.lock())
     }
 
+    /// Move the songs into the store, retaining just their keys for the player.
+    pub fn register_keys(&self, songs: Vec<Song>) -> Vec<ItemKey> {
+        let ids = songs.iter().map(Keyed::key).collect();
+        self.register(songs);
+        ids
+    }
+
     /// The queued songs' records changed here: readers holding them read them again.
     pub fn records_changed(&self) {
         self.queue.lock().list.records_changed();
@@ -133,13 +181,14 @@ impl Session {
 
     fn prune(&self, asked: &[ItemKey], now: i64) {
         // The queue's ids are looked at in place (the playlist's lock, then the store's, as elsewhere).
-        let undo = self.undoable_at(now).map(|u| u.ids).unwrap_or_default();
-        self.playlist(|p| {
-            let kept: std::collections::HashSet<&ItemKey> = asked.iter().chain(p.ids()).chain(&undo).collect();
-            self.store(|s| {
-                s.pruned = now;
-                s.songs.retain(|id, (_, at)| kept.contains(id) || now - *at < KEEP_MS);
-            })
+        let q = self.queue.lock();
+        let mut kept: HashSet<&ItemKey> = asked.iter().chain(q.list.ids()).collect();
+        if q.undo_left_ms(now).is_some() {
+            kept.extend(q.list.undoable());
+        }
+        self.store(|s| {
+            s.pruned = now;
+            s.songs.retain(|id, (_, at)| kept.contains(id) || now - *at < KEEP_MS);
         });
     }
 
@@ -151,11 +200,8 @@ impl Session {
         }).collect())
     }
 
-    /// Hands the planner its window: the previous, current and next songs in play order, and their queue
-    /// entries' sequence numbers.
-    pub(crate) fn hand_window(&self, songs: &[(ItemKey, i64)], seqs: Vec<u64>, shuffling: bool) {
-        let window = self.store(|s| songs.iter().map(|(id, _)| window_song(s, id)).collect());
-        self.planner.transition_window(window, seqs, shuffling);
+    pub(crate) fn copied_songs(&self, ids: &[ItemKey]) -> Vec<Song> {
+        self.shared(ids).into_iter().map(Arc::unwrap_or_clone).collect()
     }
 
     /// The ReplayGain volume for `current` given its neighbours (album gain applies only inside an album
@@ -163,14 +209,15 @@ impl Session {
     /// measured loudness.
     pub fn queue_gain(&self, before: Option<ItemKey>, current: Option<ItemKey>, after: Option<ItemKey>, prefs: &GainPrefs, bit_perfect: bool, shuffling: bool) -> f32 {
         let Some(current) = current.filter(|id| !is_radio(&id.id)) else { return 1.0 };
-        if bit_perfect {
+        if bit_perfect || prefs.mode == PlayerGainMode::Off {
             return 1.0;
         }
         let (run, mut song, channels, duration_ms, untagged) = self.store(|s| {
-            let w = |p: &Option<ItemKey>| p.as_ref().map(|i| window_song(s, i));
-            let (b, c, a) = (w(&before), window_song(s, &current), w(&after));
-            let run = in_album_order(b.as_ref(), &c, a.as_ref(), shuffling);
             let known = s.song(&current);
+            let run = prefs.mode == PlayerGainMode::Auto && !shuffling && known.is_some_and(|song| song.album_id.is_some()) && {
+                let w = |id: &ItemKey| window_song(s, id);
+                in_album_order(before.as_ref().map(w).as_ref(), &w(&current), after.as_ref().map(w).as_ref(), shuffling)
+            };
             let rg = known.and_then(|song| song.replay_gain.as_ref());
             let tags = rg.map(|g| PlayerGainTags {
                 track_gain: g.track_gain,
@@ -179,18 +226,13 @@ impl Session {
                 album_peak: g.album_peak,
             });
             let song = SongLoudness { tags, fallback_db: rg.and_then(|g| g.fallback_gain), measured_lufs: None };
-            (run, song, known.map_or(0, |s| s.channel_count), c.duration_ms, untagged(known.map(|song| &**song)))
+            (run, song, known.map_or(0, |s| s.channel_count), known.map_or(0, |s| s.duration as i64 * 1000), untagged(known.map(|song| &**song)))
         });
-        if untagged && prefs.mode != PlayerGainMode::Off {
+        if untagged {
             // Outside the store's lock: the database's is never taken inside it.
             song.measured_lufs = measured_lufs(&self.db, &current, duration_ms).map(|mid| stereo_loudness_of_mid(mid, channels));
         }
-        let nori = song_gain(prefs, &song, run);
-        // Leveling off stays off.
-        if prefs.mode == PlayerGainMode::Off {
-            return nori;
-        }
-        self.decide_leveling(&current, nori)
+        self.decide_leveling(&current, song_gain(prefs, &song, run))
     }
 
     /// Song `id`'s measured integrated loudness (BS.1770, LUFS), once AutoMix measured it.
@@ -244,7 +286,7 @@ impl Session {
     /// [`Session::shared`], copied.
     #[cfg_attr(feature = "ffi", uniffi::method(name = "queue_songs"))]
     pub fn songs(&self, ids: Vec<ItemKey>) -> Vec<Song> {
-        self.shared(&ids).into_iter().map(Arc::unwrap_or_clone).collect()
+        self.copied_songs(&ids)
     }
 
     /// Whether registered song `id` is starred, as the server said when it was queued; false if unknown.

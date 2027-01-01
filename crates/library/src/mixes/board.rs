@@ -219,15 +219,9 @@ pub struct Board {
 }
 
 impl Board {
-    /// The draws [`Board::stored`] wrote; those of mixes this build no longer has are left out.
-    pub fn from_stored(stored: &str) -> Board {
-        let drawn: HashMap<String, Drawn> = serde_json::from_str(stored).unwrap_or_default();
+    /// Restore only the draws of mixes that this build offers.
+    pub fn from_stored(drawn: HashMap<String, Drawn>) -> Board {
         Board { drawn: drawn.into_iter().filter_map(|(id, d)| Some((spec_of(&id)?.id, d))).collect(), ..Board::default() }
-    }
-
-    /// The draws, as the next run reads them back.
-    pub fn stored(&self) -> String {
-        serde_json::to_string(&self.drawn).unwrap_or_default()
     }
 }
 

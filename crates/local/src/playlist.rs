@@ -13,7 +13,7 @@ pub struct M3u {
 
 /// The id of the playlist in the file at `path`.
 pub fn id(path: &str) -> String {
-    format!("local-pl-{}", crate::Fnv::hex(path))
+    format!("local-pl-{:016x}", crate::Fnv::of(path))
 }
 
 /// The playlist at `path` holding `text`.

@@ -3,25 +3,24 @@
   // order, then a page after another once that is in (albums, or songs as a list); or its playlists, whole. A
   // plugin's shelf (`feed-<place>`), whole.
   import { untrack } from "svelte";
-  import { askShowing } from "../rpc";
+  import { homeFeed, paged, type HomeFeed } from "../rpc";
   import { reading } from "../state/library.svelte";
   import { itemKey, route } from "../state/route.svelte";
-  import type { Album, Artist, Playlist, Song } from "../state/types";
+  import type { Album, Song } from "../state/types";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
   import Empty from "../ui/Empty.svelte";
   import Page from "../ui/Page.svelte";
-  import { homeFeed } from "./Home.svelte";
   import SongList from "../ui/SongList.svelte";
 
-  type RowPage = { albums?: Album[]; playlists?: Playlist[]; songs?: Song[]; artists?: Artist[]; title?: string; more?: boolean } | null;
+  type RowPage = Partial<HomeFeed["shelves"][number]> & { more?: boolean } | null;
   const name = $derived(route.arg);
-  const page = (offset: number, shown: (part: RowPage) => void = () => {}) => askShowing<RowPage>("home_row_page_showing", [route.arg, offset], shown);
+  const page = (offset: number, shown: (part: RowPage) => void = () => {}): Promise<RowPage> => paged("home_row_page_showing", [route.arg, offset], shown);
   /** The plugins' shelf at `place` on Home. */
   const shelf = async (place: number, shown: (part: RowPage) => void): Promise<RowPage> => {
-    const at = (f: Awaited<ReturnType<typeof homeFeed>>) => f.shelves[place] ?? null;
-    return at(await homeFeed((f) => at(f) && shown(at(f))));
+    const feed = await homeFeed(({ shelves }) => shelves[place] && shown(shelves[place]));
+    return feed.shelves[place] ?? null;
   };
   const first = reading("row", () => name, (of, shown: (part: RowPage) => void) => (of.startsWith("feed-") ? shelf(Number(of.slice(5)), shown) : page(0, shown)));
   /** The pages after the first. */

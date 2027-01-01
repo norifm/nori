@@ -1,6 +1,6 @@
 //! The session behind the screen (nori-host's), its reports worded as [`Msg`]s, and the screens' reads.
 
-use crate::i18n_gen::tr;
+use nori_words::tr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -275,7 +275,7 @@ pub enum Req {
     /// The Library's All page: a shelf per section in `sort`'s order, a shuffle by `seed`.
     Library { sort: nori_core::browse::LibrarySort, reversed: bool, seed: u64 },
     /// The songs in a `browse::song_sorts` order, `starred` only the favorites, narrowed by `filter`.
-    Songs { sort: String, starred: bool, filter: nori_core::browse::LibraryFilter, offset: u32 },
+    Songs { sort: nori_core::browse::SongSort, starred: bool, filter: nori_core::browse::LibraryFilter, offset: u32 },
     /// Metadata filter values available in the offline index for Albums (`albums`) or Songs (`!albums`).
     LibraryFacets { albums: bool },
     /// One of the reads above (Albums, Artists, Songs, LibraryFacets) for a genre's or a decade's page, with
@@ -343,7 +343,7 @@ pub enum Data {
     Playlists(nori_core::browse::SplitPlaylists),
     Library(Vec<nori_core::overview::LibraryShelf>),
     Songs(Vec<Song>, bool),
-    LibraryFacets(nori_core::browse::LibraryFacets),
+    LibraryFacets(Vec<nori_core::browse::FilterFacet>),
     History(nori_core::browse::HistoryPage),
     /// The listening stats, and how the server account's plays stood when asked for.
     Stats(Box<nori_core::browse::StatsPage>, Option<nori_core::browse::ServerHistory>),
@@ -480,60 +480,70 @@ impl Session {
         Ok(Session { id, host, tx: o.tx })
     }
 
+    /// Tag every reply, including follow-up messages, with the session that started the work.
+    pub fn replies(&self) -> impl Fn(Msg) + Send + Sync + 'static {
+        let (id, tx) = (self.id, self.tx.clone());
+        move |msg| {
+            let _ = tx.send(Msg::From(id, Box::new(msg)));
+        }
+    }
+
+    pub fn worker(&self, name: &str, work: impl FnOnce(&nori_host::session::Handle, &dyn Fn(Msg)) + Send + 'static) {
+        let (handle, send) = (nori_host::session::Handle::clone(self), self.replies());
+        nori_host::spawn(name, move || work(&handle, &send));
+    }
+
+    pub fn with_remote(&self, run: impl FnOnce(Arc<nori_core::remote::Remote>)) {
+        if let Some(remote) = self.remote() {
+            run(remote);
+        }
+    }
+
     /// Loads a screen's data in the background: the stored copy first, then the server's if different.
     pub fn load(&self, req: Req) {
-        let (id, tx, asked) = (self.id, self.tx.clone(), req.clone());
-        let send = move |r: Result<Data, String>| {
-            let _ = tx.send(Msg::From(id, Box::new(Msg::Data(asked.clone(), r))));
-        };
-        let ask = match req.clone() {
-            Req::Albums { order, favorites, filter, offset } => Some(PageAsk::Albums { order, offset, favorites, filter }),
-            Req::Artists => Some(PageAsk::Artists),
-            Req::Playlists => Some(PageAsk::Playlists),
-            Req::Library { sort, reversed, seed } => Some(PageAsk::LibraryShelves { sort, reversed, seed }),
-            Req::Album(id, source) => Some(PageAsk::Album(id, source)),
-            Req::DownloadedAlbum(id, source) => Some(PageAsk::DownloadedAlbum(id, source)),
-            Req::DownloadedArtist { id, name, source } => Some(PageAsk::DownloadedArtist { id, name, source }),
-            Req::DownloadedPlaylist { id, source, mixed } => Some(PageAsk::DownloadedPlaylist { id, source, mixed }),
-            Req::Artist(id, source) => Some(PageAsk::Artist(id, source)),
-            Req::ArtistAbout(id, source) => Some(PageAsk::ArtistAbout(id, source)),
-            Req::Playlist(id, at) => Some(PageAsk::Playlist(id, at)),
-            Req::Mix(id) => Some(PageAsk::Mix(id)),
-            Req::Favorites => Some(PageAsk::Favorites),
+        let (reply, asked) = (self.replies(), req.clone());
+        let send = move |r| reply(Msg::Data(asked.clone(), r));
+        let ask = match req {
+            Req::Albums { order, favorites, filter, offset } => PageAsk::Albums { order, offset, favorites, filter },
+            Req::Artists => PageAsk::Artists,
+            Req::Playlists => PageAsk::Playlists,
+            Req::Library { sort, reversed, seed } => PageAsk::LibraryShelves { sort, reversed, seed },
+            Req::Album(id, source) => PageAsk::Album(id, source),
+            Req::DownloadedAlbum(id, source) => PageAsk::DownloadedAlbum(id, source),
+            Req::DownloadedArtist { id, name, source } => PageAsk::DownloadedArtist { id, name, source },
+            Req::DownloadedPlaylist { id, source, mixed } => PageAsk::DownloadedPlaylist { id, source, mixed },
+            Req::Artist(id, source) => PageAsk::Artist(id, source),
+            Req::ArtistAbout(id, source) => PageAsk::ArtistAbout(id, source),
+            Req::Playlist(id, at) => PageAsk::Playlist(id, at),
+            Req::Mix(id) => PageAsk::Mix(id),
+            Req::Favorites => PageAsk::Favorites,
             // The index's songs in the order asked for (the server's own for a profile that keeps none).
-            Req::Songs { sort, starred, filter, offset } => Some(PageAsk::Songs { sort, reversed: false, favorites: starred, offset, filter }),
-            Req::LibraryFacets { albums } => Some(PageAsk::LibraryFacets { albums }),
-            Req::Scoped(scope, req) => scoped_ask(scope, *req),
-            Req::History(after) => Some(PageAsk::History(after)),
-            Req::Stats { period, source, sync } => Some(PageAsk::Stats { period, source, sync }),
-            Req::Downloads => Some(PageAsk::Downloads),
-            Req::DownloadProgress { finished } => Some(PageAsk::DownloadProgress { finished }),
-            Req::Genres => Some(PageAsk::Genres),
-            Req::Genre(name) => Some(PageAsk::Genre(name)),
-            Req::Decade(start) => Some(PageAsk::Decade(start)),
-            Req::Folders => Some(PageAsk::Folders),
-            Req::Stations => Some(PageAsk::Stations),
-            Req::Folder(id, source) => Some(PageAsk::Folder(id, source)),
-            Req::Row { .. } | Req::Home | Req::FilteredHome(_) | Req::Browse | Req::DownloadsSize | Req::Work | Req::Sync | Req::Facts | Req::Outputs | Req::PlaylistChoices(_) | Req::PlaylistAlbum(_) => None,
-        };
-        if let Some(ask) = ask {
-            let (client, prefs) = (self.client.clone(), self.core.session.settings.current().unwrap_or_default());
-            let core = self.core.clone();
-            // Whether the profile may change a playlist, as that playlist's source's account.
-            let editable = move |p: &nori_core::Playlist| {
-                let user = nori_core::settings::source_profile(prefs.servers.clone(), prefs.active_server_id.clone(), p.source.clone()).map(|s| s.user).unwrap_or_default();
-                client.playlist_editable_in(p, &user)
-            };
-            return self.host.read_page(ask, move |r| send(r.map(|got| data_of(got, &editable, &core)).map_err(|e| page_failed(&e))));
-        }
-        match req {
+            Req::Songs { sort, starred, filter, offset } => PageAsk::Songs { sort: sort.name().into(), reversed: false, favorites: starred, offset, filter },
+            Req::LibraryFacets { albums } => PageAsk::LibraryFacets { albums },
+            Req::Scoped(scope, req) => match scoped_ask(scope, *req) {
+                Some(ask) => ask,
+                None => return,
+            },
+            Req::History(after) => PageAsk::History(after),
+            Req::Stats { period, source, sync } => PageAsk::Stats { period, source, sync },
+            Req::Downloads => PageAsk::Downloads,
+            Req::DownloadProgress { finished } => PageAsk::DownloadProgress { finished },
+            Req::Genres => PageAsk::Genres,
+            Req::Genre(name) => PageAsk::Genre(name),
+            Req::Decade(start) => PageAsk::Decade(start),
+            Req::Folders => PageAsk::Folders,
+            Req::Stations => PageAsk::Stations,
+            Req::Folder(id, source) => PageAsk::Folder(id, source),
             Req::Row { row, offset } => {
                 use crate::app::Item;
                 let page = nori_core::browse::home_row_page(row, offset);
-                self.host.read_page(PageAsk::HomeRow { row, offset }, move |r| {
+                return self.host.read_page(PageAsk::HomeRow { row, offset }, move |r| {
                     let last = |got: usize| !page.clone().is_some_and(|s| nori_core::browse::home_row_more(s, got as u32));
                     send(match r {
-                        Ok(PageGot::Albums(v)) => Ok(Data::Row(v.iter().cloned().map(Item::Album).collect(), last(v.len()))),
+                        Ok(PageGot::Albums(v)) => {
+                            let done = last(v.len());
+                            Ok(Data::Row(v.into_iter().map(Item::Album).collect(), done))
+                        }
                         Ok(PageGot::Playlists(v)) => Ok(Data::Row(v.into_iter().map(Item::Playlist).collect(), true)),
                         Ok(PageGot::Songs { songs, exhausted }) => Ok(Data::Row(Item::songs(songs).collect(), exhausted)),
                         Ok(_) | Err(PageFailed::Nothing) => Ok(Data::Row(Vec::new(), true)),
@@ -581,10 +591,11 @@ impl Session {
                     // "For you" is lines above the shelves, which would move down as it came: both at once.
                     self.host.read_home(read_rows, true, false, show);
                 }
+                return;
             }
             Req::Browse => {
                 let recent = self.core.search_history().unwrap_or_default();
-                self.host.read_page(PageAsk::Browse, move |r| {
+                return self.host.read_page(PageAsk::Browse, move |r| {
                     send(match r {
                         Ok(PageGot::Browse { genres, decades }) => Ok(Data::Browse(crate::app::SearchBrowse { recent: recent.clone(), genres, decades })),
                         Ok(_) => Ok(Data::Browse(crate::app::SearchBrowse { recent: recent.clone(), ..Default::default() })),
@@ -594,23 +605,23 @@ impl Session {
             }
             Req::PlaylistAlbum(album) => {
                 let client = self.client.clone();
-                nori_host::spawn("nori-read", move || send(block_on(album.songs(&client)).map(|songs| Data::Songs(songs, true)).map_err(|e| crate::text::playlist_load_failed(&e))));
+                return nori_host::spawn("nori-read", move || send(block_on(album.songs(&client)).map(|songs| Data::Songs(songs, true)).map_err(|e| crate::text::playlist_load_failed(&e))));
             }
             Req::PlaylistChoices(songs) => {
                 let client = self.client.clone();
-                nori_host::spawn("nori-read", move || send(block_on(client.playlist_choices(songs)).map(Data::PlaylistChoices).map_err(|e| crate::text::playlist_load_failed(&e))));
+                return nori_host::spawn("nori-read", move || send(block_on(client.playlist_choices(songs)).map(Data::PlaylistChoices).map_err(|e| crate::text::playlist_load_failed(&e))));
             }
             Req::DownloadsSize => {
                 let core = self.core.clone();
-                nori_host::spawn("nori-read", move || send(core.downloaded_bytes().map(Data::DownloadsSize).map_err(|e| e.to_string())));
+                return nori_host::spawn("nori-read", move || send(core.downloaded_bytes().map(Data::DownloadsSize).map_err(|e| e.to_string())));
             }
-            Req::Work => send(Ok(Data::Work(self.host.progress().map(Box::new)))),
-            Req::Sync => send(Ok(Data::Sync(self.host.syncing(), self.host.sync_progress()))),
-            Req::Outputs => nori_host::spawn("nori-outputs", move || send(Ok(Data::Outputs(CpalOutput::devices())))),
+            Req::Work => return send(Ok(Data::Work(self.host.progress().map(Box::new)))),
+            Req::Sync => return send(Ok(Data::Sync(self.host.syncing(), self.host.sync_progress()))),
+            Req::Outputs => return nori_host::spawn("nori-outputs", move || send(Ok(Data::Outputs(CpalOutput::devices())))),
             Req::Facts => {
                 let (core, client, store, db, offline) = (self.core.clone(), self.client.clone(), self.store.clone(), self.db.clone(), self.offline);
                 let covers_bytes = self.covers.as_ref().map_or(0, |l| l.disk_bytes());
-                nori_host::spawn("nori-read", move || {
+                return nori_host::spawn("nori-read", move || {
                     // What this computer knows shows at once; the server's part once it answers.
                     let known = facts(&core, &client, store.as_deref(), &db, covers_bytes);
                     send(Ok(Data::Facts(Box::new(known.clone()))));
@@ -618,35 +629,34 @@ impl Session {
                     send(Ok(Data::Facts(Box::new(Facts { folders, identities, asked: true, ..known }))));
                 });
             }
-            _ => {}
-        }
+        };
+        let (client, prefs) = (self.client.clone(), self.core.session.settings.current().unwrap_or_default());
+        let core = self.core.clone();
+        // Whether the profile may change a playlist, as that playlist's source's account.
+        let editable = move |p: &nori_core::Playlist| {
+            let user = prefs.source_profile(p.source.as_deref()).map_or("", |s| s.user.as_str());
+            client.playlist_editable_in(p, user)
+        };
+        self.host.read_page(ask, move |r| send(r.map(|got| data_of(got, &editable, &core)).map_err(|e| page_failed(&e))));
     }
 
     /// Requests cover `art` at `size` px with its colours; its smaller rendition, when kept, comes first.
     pub fn cover(&self, art: String, size: u32) -> Option<nori_covers::loader::Ticket> {
-        let (tx, me) = (self.tx.clone(), self.id);
+        let send = self.replies();
         self.host.cover(art.clone(), size, true, move |image, colours, _| {
             if let Ok(image) = image {
-                let _ = tx.send(Msg::From(me, Box::new(Msg::Cover { art: art.clone(), image, colours })));
+                send(Msg::Cover { art: art.clone(), image, colours });
             }
         })
-    }
-
-    pub fn search_more(&self, kind: nori_core::search::SearchKind) {
-        self.host.search_more(kind);
-    }
-
-    pub fn search_server(&self, query: String) {
-        self.host.search_server(query, net_error);
     }
 
     /// Starts hosting a jam on the server's relay; [`Msg::Jam`] says whether it opened.
     pub fn jam_open(&self) {
         let Some(r) = self.remote() else { return };
-        let (tx, me) = (self.tx.clone(), self.id);
+        let send = self.replies();
         nori_host::spawn("nori-jam", move || {
             let opened = block_on(r.jam_open_with(true, false)).map(drop);
-            let _ = tx.send(Msg::From(me, Box::new(Msg::Jam(opened))));
+            send(Msg::Jam(opened));
         });
     }
 
@@ -655,7 +665,7 @@ impl Session {
         if let Some(r) = self.remote() {
             r.jam_leave();
         }
-        let _ = self.tx.send(Msg::Left(crate::text::jam_left().into()));
+        let _ = self.tx.send(Msg::Left(tr("You left the Jam").into()));
     }
 }
 
@@ -725,7 +735,7 @@ pub(crate) fn scoped_ask(scope: nori_core::browse::LibraryFilter, req: Req) -> O
     Some(match req {
         Req::Albums { order, favorites, filter, offset } => PageAsk::Albums { order, offset, favorites, filter: scoped(scope, filter) },
         Req::Artists => PageAsk::ScopeArtists(scope),
-        Req::Songs { sort, starred, filter, offset } => PageAsk::Songs { sort, reversed: false, favorites: starred, offset, filter: scoped(scope, filter) },
+        Req::Songs { sort, starred, filter, offset } => PageAsk::Songs { sort: sort.name().into(), reversed: false, favorites: starred, offset, filter: scoped(scope, filter) },
         Req::LibraryFacets { albums } => PageAsk::ScopeFacets { albums, scope },
         _ => return None,
     })

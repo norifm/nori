@@ -4,6 +4,7 @@
   // shows), a click on one offering what may stand in for it or leaving it out; then Create playlist asks its
   // name, the list's to start with, and makes the playlist of those chosen. Opened on the songs a sync of an
   // imported playlist could not find, Done adds those chosen to it.
+  import { pack, unpack } from "../records";
   import { ask } from "../rpc";
   import { imports, importChoose, importClose } from "../state/imports.svelte";
   import { changePlaylist } from "../state/menus";
@@ -20,10 +21,11 @@
 
   const list = $derived(imports.list);
   const picks = $derived(imports.picks);
-  const chosen = $derived(picks.flatMap((p) => (p.kind === "found" ? [p.song] : [])));
-  const looked = $derived(picks.filter((p) => p.kind !== "looking").length);
-  const matching = $derived(looked < picks.length);
-  const ready = $derived(chosen.length > 0 && !matching);
+  const firstPending = $derived(picks.findIndex((p) => p.kind === "looking"));
+  const matching = $derived(firstPending >= 0);
+  const looked = $derived(matching ? firstPending : picks.length);
+  const chosen = $derived(picks.reduce((n, p) => n + Number(p.kind === "found"), 0));
+  const ready = $derived(!matching && chosen > 0);
   const name = $derived(list ? W.importName(list.name) : "");
 
   async function create() {
@@ -40,7 +42,7 @@
   async function done() {
     const answering = imports.answering!;
     if (await changePlaylist({ kind: "importAnswer", playlist: answering.playlist, asked: answering.asked, picks })) {
-      if (chosen.length) ui.say(W.addedTo(answering.playlist.name));
+      if (chosen) ui.say(W.addedTo(answering.playlist.name));
       importClose();
       history.back();
     }
@@ -57,14 +59,14 @@
   async function standInsOpen(i: number) {
     const entry = list!.songs[i];
     standing = i;
-    query = await ask<string>("import_query", JSON.stringify(entry));
+    query = await ask("import_query", pack(entry));
     void search(entry);
   }
   async function search(entry: ImportEntry) {
     standIns = null;
     const asked = query;
     try {
-      const found = JSON.parse(await ask<string>("playlist_import_candidates", JSON.stringify(entry), asked)) as Song[];
+      const found = unpack(await ask("playlist_import_candidates", pack(entry), asked)) as Song[];
       if (asked === query) standIns = found;
     } catch {
       if (asked === query) standIns = [];
@@ -83,7 +85,7 @@
   {/snippet}
   {#if list}
     <p class="line">
-      {matching ? W.importFinding(looked, picks.length, imports.secondsLeft) : W.importFound(chosen.length, picks.length)}{#if imports.cut}{" · "}{W.importCut(picks.length)}{/if}
+      {matching ? W.importFinding(looked, picks.length, imports.secondsLeft) : W.importFound(chosen, picks.length)}{#if imports.cut}{" · "}{W.importCut(picks.length)}{/if}
     </p>
     {#if matching}<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax={picks.length} aria-valuenow={looked}><span style:width="{(looked / picks.length) * 100}%"></span></div>{/if}
     <ol class="rows">

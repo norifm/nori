@@ -7,7 +7,7 @@ fn nullable_song_fields_at_a_nonzero_offset() {
     c.execute(
         "INSERT INTO items(server,kind,id,title,genre,artists,moods,genres,replay_gain)
          VALUES('home',2,'song','夜に駆ける','',?1,?2,?3,X'0000803F')",
-        ["a\u{1f}Björk\u{1e}b\u{1f}山", "\u{1e}calm\u{1e}\u{1e}bright", r#"["R&B / \"Soul\"","電子音楽"]"#],
+        rusqlite::params!["a\u{1f}Björk\u{1e}b\u{1f}山", "\u{1e}calm\u{1e}\u{1e}bright", nori_db::pack(&["R&B / \"Soul\"", "電子音楽"]).unwrap()],
     ).unwrap();
     let sql = format!("SELECT 0, {SONG} FROM items i");
     let song = c.query_row(&sql, [], |r| items::song(r, 1)).unwrap();

@@ -1,7 +1,8 @@
 <script lang="ts">
   // Every playlist, and a new one.
+  import { unpack } from "../records";
   import { ui } from "../state/ui.svelte";
-  import { ask, readShowing } from "../rpc";
+  import { ask } from "../rpc";
   import { found } from "../state/find.svelte";
   import { collections } from "../state/library.svelte";
   import CollectionOrder from "../ui/CollectionOrder.svelte";
@@ -9,7 +10,7 @@
   import { proxyAnswers } from "../plugins/host.svelte";
   import { importOpen } from "../state/imports.svelte";
   import { go } from "../state/route.svelte";
-  import type { ImportList, Playlist } from "../state/types";
+  import type { ImportList } from "../state/types";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
   import Empty from "../ui/Empty.svelte";
@@ -17,9 +18,7 @@
   import Page from "../ui/Page.svelte";
   import SectionTitle from "../ui/SectionTitle.svelte";
 
-  const page = collections<Playlist>("playlists", "playlists", (by, shown) =>
-    readShowing<{ playlists: Playlist[] }>({ kind: "playlists", sort: by.name, reversed: by.reversed }, (p) => shown(p.playlists ?? [])).then((p) => p.playlists ?? []),
-  );
+  const page = collections({ kind: "playlists" });
   // Spotify's page is read through this page's server, which a browser needs for another site's page.
   let linkable = $state(false);
   void proxyAnswers().then((p) => (linkable = p));
@@ -47,7 +46,7 @@
     const file = filePicker?.files?.[0];
     if (!file) return;
     filePicker!.value = "";
-    const lists = JSON.parse(await ask<string>("playlist_file_read", file.name, new Uint8Array(await file.arrayBuffer()))) as ImportList[];
+    const lists = unpack(await ask("playlist_file_read", file.name, new Uint8Array(await file.arrayBuffer()))) as ImportList[];
     if (lists.length === 0) ui.say(W.importFileEmpty);
     else if (lists.length === 1) review(lists[0]);
     else fileLists = lists;
@@ -59,7 +58,7 @@
   }
 
   let find = $state("");
-  const kept = found(() => page.data ?? [], (p) => [p.name], () => find);
+  const kept = found(() => page.data?.playlists ?? [], (p) => [p.name], () => find);
   const mine = $derived(kept.rows.filter((p) => !p.shared));
   const shared = $derived(kept.rows.filter((p) => p.shared));
 </script>
@@ -73,7 +72,7 @@
     </div>
   </CollectionOrder>
   {#if !kept.rows.length}
-    <Empty icon="playlist" title={W.none.Playlists} line={W.noneLine.Playlists} find={page.data?.length ? find : ""} />
+    <Empty icon="playlist" title={W.none.Playlists} line={W.noneLine.Playlists} find={page.data?.playlists?.length ? find : ""} />
   {:else if shared.length}
     {#if mine.length}
       <SectionTitle title={W.myPlaylists} />

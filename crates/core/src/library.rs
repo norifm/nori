@@ -31,13 +31,7 @@ impl Client {
     /// that reads through here reads them again once [`StarWrite::send`] is done, as Android does. The
     /// clients on [`Client::read_each`] read only as the marks move, so theirs asks the server then.
     pub async fn read_cached(&self, read: Read, shown: Arc<dyn PageShown>) -> NetResult<()> {
-        if self.star_on_its_way(&read)? {
-            if let Some(page) = self.read_kept(read.clone())? {
-                shown.show(page);
-                return Ok(());
-            }
-        }
-        self.read_each(read, |p| shown.show(p)).await
+        self.read_cached_each(read, |p| shown.show(p)).await
     }
 
     /// Change a favorite in this client's own source. Notify `marked` whenever its marks move.
@@ -168,27 +162,30 @@ impl Client {
     }
 
     /// The playlists `songs` may be added to, each with the ones it lacks ([`crate::menus::playlist_choices`]):
-    /// newest edit first across sources. Playlists that cannot take the songs come last. No playlist takes a
-    /// song of no library ([`nori_model::song_starrable`]): it is left out.
-    pub async fn playlist_choices(self: Arc<Self>, mut songs: Vec<Song>) -> NetResult<Vec<crate::menus::PlaylistChoice>> {
-        songs.retain(|s| nori_model::song_starrable(&s.id));
+    /// newest edit first across sources. Playlists that cannot take the songs come last.
+    pub async fn playlist_choices(self: Arc<Self>, songs: Vec<Song>) -> NetResult<Vec<crate::menus::PlaylistChoice>> {
+        self.playlist_choices_for(&songs).await
+    }
+}
+
+impl Client {
+    /// Borrow the selection while the native picker keeps it for the user's choice.
+    pub async fn playlist_choices_for(self: &Arc<Self>, songs: &[Song]) -> NetResult<Vec<crate::menus::PlaylistChoice>> {
         let mut held = Vec::new();
-        if !self.core.others().is_empty() {
+        let others = self.core.others();
+        if !others.is_empty() {
             let mine = self.core.mixed_playlists()?;
             held.extend(mine.into_iter().map(|p| {
                 let songs = self.core.mixed_playlist(p.id.clone()).ok().flatten().map(|d| d.songs);
                 (p, songs)
             }));
         }
-        let sources = std::iter::once((None, self.clone())).chain(self.core.others().into_iter().map(|(id, c)| (Some(id), c)));
+        let sources = std::iter::once((None, self.clone())).chain(others.into_iter().map(|(id, c)| (Some(id), c)));
         let mut refused = Vec::new();
-        let asked = sources.map(|(source, c)| {
-            let songs = &songs;
-            async move {
-                let takes = songs.iter().all(|s| s.source == source);
-                let listed = c.own_playlists_held(takes.then_some(songs.as_slice())).await;
-                (source, takes, listed)
-            }
+        let asked = sources.map(|(source, c)| async move {
+            let takes = songs.iter().all(|s| s.source == source || !nori_model::song_starrable(&s.id));
+            let listed = c.own_playlists_held(takes.then_some(songs)).await;
+            (source, takes, listed)
         });
         for (source, takes, listed) in futures_util::future::join_all(asked).await {
             // Those that can't take the songs show only to say so: one that can't be read is left out.
@@ -207,11 +204,9 @@ impl Client {
         // Stable for equal or unknown edit times.
         held.sort_by_key(|(p, _)| std::cmp::Reverse(p.changed_ms));
         held.extend(refused);
-        Ok(crate::menus::playlist_choices(held, &songs))
+        Ok(crate::menus::playlist_choices(held, songs))
     }
-}
 
-impl Client {
     /// [`Client::mix_favourites_stored`], fresh by the page's age alone.
     pub fn mix_favourites_kept(&self) -> NetResult<FavouritesHanded> {
         let stored = match self.others_for(&Read::StarredItems).is_empty() {
@@ -892,6 +887,17 @@ impl Client {
     }
 
     /// [`Client::read_cached`] with a closure.
+    pub(crate) async fn read_cached_each(&self, read: Read, mut each: impl FnMut(Page)) -> NetResult<()> {
+        if self.star_on_its_way(&read)? {
+            if let Some(page) = self.read_kept(read.clone())? {
+                each(page);
+                return Ok(());
+            }
+        }
+        self.read_each(read, each).await
+    }
+
+    /// Read each answer, refreshing even while a star is on its way.
     pub async fn read_each(&self, read: Read, each: impl FnMut(Page)) -> NetResult<()> {
         self.read_each_for(read, &self.core.session, None, each).await
     }
@@ -1138,13 +1144,12 @@ impl Client {
     }
 
     fn queue_place(&self, key: &str) -> Option<QueuePlace> {
-        nori_db::kv_get(&self.core.db.lock(), key).ok().flatten().and_then(|j| serde_json::from_str(&j).ok())
+        nori_db::kv_read(&self.core.db.lock(), key).ok().flatten()
     }
 
     pub(crate) fn remember_queue_place(&self, key: &str, place: Option<QueuePlace>) {
-        let Some(place) = place else { return };
-        if let Ok(json) = serde_json::to_string(&place) {
-            let _ = nori_db::kv_put(&self.core.db.lock(), key, &json);
+        if let Some(place) = place {
+            let _ = nori_db::kv_store(&self.core.db.lock(), key, &place);
         }
     }
 }
@@ -1908,8 +1913,8 @@ pub(crate) mod tests {
         block(c.kept_playlist_written(written.clone())).unwrap();
         assert_eq!(shown(), ["one"]);
         // Applying a queued removal locally recalculates the count and can hide a short reply.
-        let edit = crate::providers::RowEdit::new(&["one".into(), "two".into(), "three".into()], 1, None).unwrap();
-        c.core.pending_add(crate::providers::subsonic::rows::ROW, &[("playlistId".into(), "p1".into()), ("row".into(), serde_json::to_string(&edit).unwrap())]).unwrap();
+        let edit = nori_model::RowEdit::new(&["one", "two", "three"], 1, None, |s| s).unwrap();
+        c.core.pending_row("p1", &edit).unwrap();
         wire.unroute("id=p1");
         wire.answer(r#"{"subsonic-response":{"status":"ok","playlist":{"id":"p1","songCount":3,"entry":[{"id":"two","title":"Two"}]}}}"#);
         assert!(block(c.kept_playlist_written(written.clone())).is_err(), "check the count before applying the removal");
@@ -2157,19 +2162,19 @@ pub(crate) mod tests {
             };
             format!(r#"{{"subsonic-response":{{"status":"ok","playlist":{{"id":"{id}","name":"p","changed":"{changed}","entry":[{}]}}}}}}"#, entry.join(","))
         };
-        let seen = |c: &Arc<Client>| -> Vec<(String, Vec<String>, u32)> {
-            block(c.clone().playlist_choices(vec![Song::only_id("s1".into()), Song::only_id("s2".into())])).unwrap().into_iter().map(|p| (p.playlist.name, p.adds.into_iter().map(|s| s.id).collect(), p.holds)).collect()
+        let seen = |c: &Arc<Client>| -> Vec<(String, Vec<u32>, u32)> {
+            block(c.clone().playlist_choices(vec![Song::only_id("s1".into()), Song::only_id("s2".into())])).unwrap().into_iter().map(|p| (p.playlist.name, p.adds, p.holds)).collect()
         };
         fake.answer(&list(&format!("{road},{theirs},{smart}")));
         fake.answer(&songs("1", &["s1"]));
-        assert_eq!(seen(&c), [("Road".to_string(), vec!["s2".to_string()], 1)]);
+        assert_eq!(seen(&c), [("Road".to_string(), vec![1], 1)]);
         assert_eq!(fake.asked().len(), 2, "only the editable playlist needs its tracks read");
         fake.answer(crate::client::tests::OK);
         block(c.write(Write::CreatePlaylist { name: "Rain".into(), song_ids: vec!["s1".into(), "s2".into()] })).unwrap();
         fake.answer(&list(&format!("{road},{theirs},{smart},{rain}")));
         fake.answer(&songs("3", &["s1", "s2"]));
         let asked = fake.asked().len();
-        assert_eq!(seen(&c), [("Rain".to_string(), vec![], 2), ("Road".to_string(), vec!["s2".to_string()], 1)]);
+        assert_eq!(seen(&c), [("Rain".to_string(), vec![], 2), ("Road".to_string(), vec![1], 1)]);
         assert_eq!(fake.asked().len(), asked + 2, "the list again and the new playlist; Road's songs are still fresh");
         fake.answer(crate::client::tests::OK);
         block(c.write(Write::AddToPlaylist { id: "1".into(), song_ids: vec!["s2".into()] })).unwrap();
@@ -2182,8 +2187,11 @@ pub(crate) mod tests {
         assert_eq!(seen(&c)[0].2, 2);
         assert_eq!(fake.asked().len(), asked + 2, "reopening the picker reads from cache");
         let shared = Song::only_id(nori_model::shared_song("https://music.example/share/x", "s9"));
-        let choices = block(c.clone().playlist_choices(vec![shared, Song::only_id("s3".into())])).unwrap();
-        assert!(!choices.is_empty() && choices.iter().all(|p| p.adds.iter().map(|s| s.id.as_str()).eq(["s3"])), "a public link's song goes into none");
+        let radio = Song { source: Some("other".into()), ..Song::only_id("radio:1".into()) };
+        let selection = vec![shared, radio, Song::only_id("s3".into()), Song::only_id("s3".into())];
+        let choices = block(c.clone().playlist_choices(selection.clone())).unwrap();
+        assert!(!choices.is_empty() && choices.iter().all(|p| p.refused.is_none() && p.adds == [2]));
+        assert_eq!(choices[0].added(selection)[0].id, "s3", "indices refer to the unfiltered selection");
 
         // After the browse window, only the list and playlists changed elsewhere need a request.
         c.core.db.lock().execute("UPDATE cache SET ts=ts-300000 WHERE server=sid()", []).unwrap();
@@ -2191,7 +2199,7 @@ pub(crate) mod tests {
         let newer = rain.replace("10:00", "12:00");
         fake.answer(&list(&format!("{road},{newer}")));
         fake.answer(&songs("3", &["s2"]).replace("10:00", "12:00"));
-        let choices = [("Rain".to_string(), vec!["s1".to_string()], 1), ("Road".to_string(), vec![], 2)];
+        let choices = [("Rain".to_string(), vec![0], 1), ("Road".to_string(), vec![], 2)];
         assert_eq!(seen(&c), choices);
         assert_eq!(fake.asked().len(), asked + 4);
 

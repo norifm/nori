@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { pack, unpack, same } from "../records";
+  import type { ScopeRequest } from "../rpc";
   // A genre's or a decade's page (Genre, Decade), as Android's: under its head (its picture, its name, Play,
   // Shuffle and ⋯, which take all its songs), its views as tabs, each saying how many it holds, the one shown
   // underlined (the core's `SongsView`: one choice for every such page, kept by the core, `songs_view`); then the
@@ -7,7 +9,7 @@
   // artists, it lists its songs alone, as it always did. `kind`, `id`: where its songs play from. With an index it
   // stands so from the start (`scope_opening`): its name and the list it was left on, its picture, counts and
   // songs filling in once read, rather than an album's head until then.
-  import { ask, read } from "../rpc";
+  import { ask, latest, read } from "../rpc";
   import { addToPlaylist } from "../state/menus";
   import { reading } from "../state/library.svelte";
   import { dropParts } from "../state/route.svelte";
@@ -25,44 +27,38 @@
   import Page from "./Page.svelte";
   import SongList from "./SongList.svelte";
 
-  let { top, title, asks, kind, id }: { top: string; title: string; asks: () => Record<string, unknown>; kind: string; id: string } = $props();
+  let { top, title, asks, kind, id }: { top: string; title: string; asks: () => ScopeRequest; kind: string; id: string } = $props();
   // The page's name for a check: it does not change while the page is shown.
   // svelte-ignore state_referenced_locally
-  const page = reading(top, () => asks(), (asked) => read<ScopeRead>(asked));
+  const page = reading(top, () => asks(), (asked) => read(asked));
   const songs = $derived(page.data?.songs ?? []);
   const summary = $derived(page.data?.summary);
-  // By their JSON, so a page read again with the same leaves the list under it as it is.
-  const summaryJson = $derived(summary ? JSON.stringify(summary) : "");
+  type Views = { views: SongsView[]; shown: SongsView };
   /** What its lists are locked to and the view it was left on, before its read; null without an index. */
   let opening = $state.raw<{ scope: LibraryFilter; shown: SongsView } | null>(null);
   // Asked once, as its read is: leaving, the page is handed the next one's address before it goes.
   // svelte-ignore state_referenced_locally
-  void ask<string>("scope_opening", JSON.stringify(asks())).then(
-    (v) => (opening = JSON.parse(v)),
+  void ask("scope_opening", pack(asks())).then(
+    (v) => (opening = unpack(v)),
     () => {},
   );
-  const scopeJson = $derived(page.data ? JSON.stringify(page.data.scope) : opening ? JSON.stringify(opening.scope) : "");
-  const scope = $derived(scopeJson ? (JSON.parse(scopeJson) as LibraryFilter) : undefined);
-
+  const scope = $derived(page.data?.scope ?? opening?.scope);
   /** The views the page's summary offers and the one shown (`of`: that summary), as the core says; asked
    * again with each read, as the view left may have changed meanwhile. */
-  let views = $state.raw<{ of: string; views: SongsView[]; shown: SongsView }>();
+  let views = $state.raw<{ of: ScopeRead["summary"] } & Views>();
   $effect(() => {
-    const [of] = [summaryJson, page.data];
+    const of = summary;
     if (!of) return;
-    let gone = false;
-    void ask<string>("songs_view", of).then((v) => !gone && (views = { of, ...JSON.parse(v) }));
-    return () => {
-      gone = true;
-    };
+    return latest(ask("songs_view", pack(of)), (v) => (views = { of, ...unpack<Views>(v) }));
   });
   async function pick(view: SongsView) {
-    const of = summaryJson;
-    const next = JSON.parse(await ask<string>("songs_view", of, view));
+    const of = summary;
+    if (!of) return;
+    const next = unpack<Views>(await ask("songs_view", pack(of), view));
     if (next.shown !== views?.shown) dropParts("filter", "find", "picked");
     views = { of, ...next };
   }
-  const now = $derived(views?.of === summaryJson ? views : undefined);
+  const now = $derived(same(views?.of, summary) ? views : undefined);
   const alone = $derived(!!page.data && (!summary || now?.views.length === 0));
   /** The view shown: the one its summary picks, and until then the one it was left on. */
   const shown = $derived(now?.shown ?? opening?.shown);
@@ -71,10 +67,10 @@
   const count = $derived(songs.length || (summary?.songs ?? 0));
   const seconds = $derived(songs.length ? songs.reduce((n, s) => n + (s.duration ?? 0), 0) : (summary?.seconds ?? 0));
   const play = (shuffle: boolean) => {
-    const asked = asks() as { kind: "genre" | "decade"; name?: string; start?: number };
-    void (songs.length ? player.play(songs, 0, shuffle, kind, id) : player.playWhole(asked.kind, String(asked.name ?? asked.start), shuffle, { source: null }));
+    const asked = asks();
+    void (songs.length ? player.play(songs, 0, shuffle, kind, id) : player.playWhole(asked.kind, asked.kind === "genre" ? asked.name : String(asked.start), shuffle, { source: null }));
   };
-  const save = async () => void addToPlaylist(songs.length ? songs : (await read<ScopeRead>({ ...asks(), songs: true })).songs);
+  const save = async () => void addToPlaylist(songs.length ? songs : (await read({ ...asks(), songs: true })).songs);
 </script>
 
 <Page libraryPage title={alone ? title : ""} back sketch="Grouped" ready={alone || (!!scope && !!shown)} error={page.error} again={page.again} head={alone ? songsHead : undefined}>
@@ -85,7 +81,7 @@
       {#snippet actions()}{@render more()}{/snippet}
     </Hero>
     <!-- Another genre's lists start over: their filter and Find were this one's. -->
-    {#key scopeJson}
+    {#key id}
       {#if shown === "albums"}<Albums {scope} {top} lead={tabs} />
       {:else if shown === "artists"}<Artists {scope} {top} lead={tabs} />
       {:else}<Songs {scope} {top} lead={tabs} />{/if}

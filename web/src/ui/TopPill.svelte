@@ -1,5 +1,6 @@
 <script lang="ts" module>
-  import { href, startOver } from "../state/route.svelte";
+  import { unpack } from "../records";
+  import { href } from "../state/route.svelte";
 
   /** A library section's page and glyph, by the core's `LibrarySection`. */
   export const sectionPage: Record<string, [string, string]> = {
@@ -30,10 +31,9 @@
   import { remote } from "../state/remote.svelte";
   import { go, route } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
-  import { sources } from "../state/sources.svelte";
+  import { sources, profileName } from "../state/sources.svelte";
   import type { Profile } from "../state/types";
   import { W } from "../words";
-  import { folder } from "../state/folder.svelte";
   import AddProfile from "./AddProfile.svelte";
   import { describedHint } from "./hints";
   import Icon from "./Icon.svelte";
@@ -44,7 +44,7 @@
   $effect(() => {
     void remote.jam?.guest;
     void ui.profilesRev;
-    void ask<string>("library_sections").then((s) => (sections = (JSON.parse(s) as string[]).filter((x) => x in sectionPage)));
+    void ask("library_sections").then((s) => (sections = (unpack(s) as string[]).filter((x) => x in sectionPage)));
   });
   const hasLibrary = $derived(sections.some((s) => s !== "Favourites"));
   const hasFavorites = $derived(sections.includes("Favourites"));
@@ -53,34 +53,26 @@
 
   const profiles = $derived(sources.profiles);
   // A group's member in use is listed in its group: its mark shows all the same.
-  const inUse = $derived(profiles?.saved.find((p) => p.on));
+  const inUse = $derived(sources.active);
   /** A profile being added. */
   let adding = $state(false);
   /** Its name, and under it who signs in, or where when that is its name already (the desktop's). */
-  const named = (p: Profile) => p.label || W.provider(p.kind);
   const line = (p: Profile) => {
     if (p.elsewhere) return W.libraryElsewhere;
     if (ui.signedOut.includes(p.id)) return W.signedOut;
-    const base = p.user && p.user !== named(p) ? p.user : p.host;
+    const base = p.user && p.user !== profileName(p) ? p.user : p.host;
     return p.kind === "group" ? W.membersLine(p.members) : base;
   };
-  /** The library and the player are another profile's now. */
-  function opened() {
-    remote.switched();
-    ui.profilesRev++;
-    void folder.opened();
-    startOver();
-  }
   function open(e: MouseEvent) {
     const list = profiles?.list.filter((p) => p.listed && !p.unavailable) ?? [];
     const switches = list.map((p) => ({
-      label: named(p),
+      label: profileName(p),
       line: line(p),
       mark: { icon: p.icon, letter: p.letter, kind: p.kind, picture: p.picture },
       chosen: p.on,
       run: async () => {
         if (p.on) return;
-        if (await ui.opening(() => ask("profile_open", p.id))) opened();
+        if (await ui.opening(() => ask("profile_open", p.id))) remote.opened();
       },
     }));
     const manage = [
@@ -108,10 +100,10 @@
   {/if}
   <a class="glyph quiet gear" class:on={on("settings", "equalizer", "home-rows")} aria-label={W.settings} data-hint data-top="settings" href={href("settings")}><Icon name="settings" /></a>
   {#if inUse}
-    <button class="profile" id="profile-mark" aria-label={W.profiles} {...describedHint(named(inUse))} aria-haspopup="menu" onclick={open}><ProfileMark icon={inUse.icon} letter={inUse.letter} kind={inUse.kind} picture={inUse.picture} side={28} /></button>
+    <button class="profile" id="profile-mark" aria-label={W.profiles} {...describedHint(profileName(inUse))} aria-haspopup="menu" onclick={open}><ProfileMark icon={inUse.icon} letter={inUse.letter} kind={inUse.kind} picture={inUse.picture} side={28} /></button>
   {/if}
 </header>
-{#if adding}<AddProfile close={() => (adding = false)} added={() => ((adding = false), opened())} grouped={() => ((adding = false), ui.profilesRev++)} />{/if}
+{#if adding}<AddProfile close={() => (adding = false)} added={() => ((adding = false), remote.opened())} grouped={() => ((adding = false), ui.profilesRev++)} />{/if}
 
 <style>
   .top {

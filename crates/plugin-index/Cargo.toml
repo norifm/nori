@@ -6,8 +6,8 @@ license.workspace = true
 description = "A plugin repo's index.json, what stops a plugin running in a browser, and whether a package may install: no plugin host here, so it builds for the web"
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde.workspace = true
+serde_json.workspace = true
 wasmparser = "0.261"
 # A plugin's README.
 pulldown-cmark = { version = "0.13", default-features = false }

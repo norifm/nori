@@ -1,5 +1,6 @@
 <script lang="ts">
   // One ranking at a time. Changing the ranking never re-reads the account.
+  import { unpack } from "../records";
   import { player } from "../state/player.svelte";
   import { href, itemHref } from "../state/route.svelte";
   import type { Song } from "../state/types";
@@ -30,7 +31,7 @@
   };
   type Choices = { periods: string[]; sources: string[]; opened: string };
 
-  const offered = ask<string>("stats_choices").then((c) => JSON.parse(c) as Choices);
+  const offered = ask("stats_choices").then((c) => unpack(c) as Choices);
   let choices = $state<Choices>();
   let period = $state<string>();
   let source = $state<string>();
@@ -48,7 +49,7 @@
     const from = s ?? c.sources[0];
     const [opened, said] = untrack(() => [library.opened, server] as const);
     const sync = from === "ServerAccount" && said === null;
-    const of = async (sync: boolean) => JSON.parse(await ask<string>("stats", p ?? c.opened, from, sync)) as Stats;
+    const of = async (sync: boolean) => unpack(await ask("stats", p ?? c.opened, from, sync)) as Stats;
     // The plays kept from before show while the server is asked for the new ones.
     const kept = sync && (await of(false));
     if (kept && kept.dated && kept.plays) shown(kept);

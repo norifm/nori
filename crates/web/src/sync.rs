@@ -2,6 +2,7 @@
 //! its keep-alive (a browser sends no WebSocket ping). A browser is reached while its tab runs, as a
 //! computer is. What sync tells the page goes out as `{ said: { kind: "sync", … } }`.
 
+use crate::packed;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -114,7 +115,7 @@ struct Told {
 
 impl Told {
     fn say(&self, v: Value) {
-        let _ = self.tell.call1(&JsValue::NULL, &JsValue::from_str(&v.to_string()));
+        crate::send_bytes(&self.tell, &crate::packed(&v));
     }
 }
 
@@ -179,9 +180,9 @@ pub(crate) fn syncing(settings: Arc<Settings>, tell: js_sys::Function) -> Arc<Sy
     syncing
 }
 
-/// The page's words for the kinds of device, from its JSON.
-pub(crate) fn kind_words(json: &str) -> nori_core::remote::KindWords {
-    let k: Kinds = serde_json::from_str(json).unwrap_or_default();
+/// The page's words for the kinds of device, from its record.
+pub(crate) fn kind_words(bytes: &[u8]) -> nori_core::remote::KindWords {
+    let k: Kinds = rmp_serde::from_slice(bytes).unwrap_or_default();
     nori_core::remote::KindWords { phone: k.phone, desktop: k.desktop, terminal: k.terminal, guest: k.guest, tv: k.tv, browser: k.browser }
 }
 
@@ -203,7 +204,7 @@ struct Kinds {
 /// browser in its group, null while sync is off or it is not paired; `chosenName` null for a device called by its own name; `short` the
 /// code to type beside `code`; a refused pairing's `reason` is a `PairingRefused` by name,
 /// `serverRefused` the server's `Refusal` with it, `syncServer` the server a typed code found nobody on.
-pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remote::KindWords) -> String {
+pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remote::KindWords) -> Vec<u8> {
     let prefs = settings.current().unwrap_or_default();
     let paired = nori_core::sync::paired(settings);
     let pairing = sync.pairing();
@@ -291,5 +292,5 @@ pub(crate) fn state(sync: &Syncing, settings: &Settings, kinds: nori_core::remot
         }
         other => v["pairing"] = format!("{other:?}").into(),
     }
-    v.to_string()
+    packed(&v)
 }

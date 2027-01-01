@@ -177,8 +177,8 @@ pub(crate) fn from_lyricsfile(text: &str) -> Lyrics {
     let Some(doc) = docs.first() else { return Lyrics::default() };
     // The spec: an unknown version is not 1.0. Unquoted, `1.0` reads as a number.
     let version = match &doc["version"] {
-        Yaml::String(v) | Yaml::Real(v) => v.trim().to_string(),
-        _ => String::new(),
+        Yaml::String(v) | Yaml::Real(v) => v.trim(),
+        _ => "",
     };
     if version != "1.0" || doc["metadata"]["instrumental"].as_bool() == Some(true) {
         return Lyrics::default();
@@ -309,44 +309,32 @@ pub(crate) fn keep_backing(line: &mut Timed, mut backing: Timed) {
     line.backing = Some(Box::new(backing));
 }
 
-/// Whether an agent id is everyone together: declared a group, or Apple's undeclared `v1000`.
-fn together(id: &str, kinds: &std::collections::HashMap<String, String>) -> bool {
-    match kinds.get(id) {
-        Some(kind) => kind == "group",
-        None => id == "v1000",
-    }
-}
-
 /// Duet sides from each line's agent (`kinds`: each id's declared type; undeclared is a person). The
 /// side flips whenever the singer changes, so three voices still alternate. Everyone together is side 2
 /// and does not flip; a line naming nobody keeps the current side. Under two singers, all is side 0; a
 /// song nearly all on side 1 is flipped.
-pub(crate) fn voices(lines: &mut [Timed], kinds: &std::collections::HashMap<String, String>) {
+pub(crate) fn voices(lines: &mut [Timed], kinds: &std::collections::HashMap<&str, &str>) {
     lines.sort_by_key(|l| l.start);
-    let sides = sides(&lines.iter().map(|l| l.agent.as_deref()).collect::<Vec<_>>(), kinds);
+    let sides = sides(lines.iter().map(|l| l.agent.as_deref()), kinds);
     for (l, side) in lines.iter_mut().zip(sides) {
         l.voice = side;
     }
 }
 
 /// [`voices`] for lines in time order, by the agent of each.
-pub(crate) fn sides(agents: &[Option<&str>], kinds: &std::collections::HashMap<String, String>) -> Vec<u8> {
-    let people: std::collections::HashSet<&str> = agents.iter().flatten().copied().filter(|a| !together(a, kinds)).collect();
-    let duet = people.len() >= 2;
+pub(crate) fn sides<'a>(agents: impl Iterator<Item = Option<&'a str>>, kinds: &std::collections::HashMap<&str, &str>) -> Vec<u8> {
+    let together = |id: &str| kinds.get(id).map_or(id == "v1000", |&kind| kind == "group");
     let mut side = 0u8;
-    let mut last: Option<&str> = None;
+    let mut last = None;
     let mut out: Vec<u8> = agents
-        .iter()
         .map(|agent| match agent {
-            Some(a) if together(a, kinds) => 2,
-            Some(a) if duet => {
-                if last.is_some_and(|p| p != *a) {
+            Some(a) if together(a) => 2,
+            Some(a) => {
+                if last.replace(a).is_some_and(|p| p != a) {
                     side ^= 1;
                 }
-                last = Some(a);
                 side
             }
-            Some(_) => 0,
             None => side,
         })
         .collect();
@@ -368,10 +356,10 @@ pub(crate) fn from_ttml(text: &str) -> Lyrics {
     let mut lines = Vec::new();
     let mut untimed = Vec::new();
     // Each agent's declared type; a line's agent is on the line or its section.
-    let kinds: std::collections::HashMap<String, String> = doc
+    let kinds = doc
         .descendants()
         .filter(|n| n.is_element() && n.tag_name().name() == "agent")
-        .filter_map(|n| Some((attr(n, "id")?.to_string(), attr(n, "type").unwrap_or("person").to_string())))
+        .filter_map(|n| Some((attr(n, "id")?, attr(n, "type").unwrap_or("person"))))
         .collect();
     for p in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "p") {
         let (mut line, mut backing) = (Timed::default(), Timed::default());
@@ -395,46 +383,63 @@ pub(crate) fn from_ttml(text: &str) -> Lyrics {
     finish(lines)
 }
 
-// ---- karaoke lines: NetEase's YRC, KuGou's KRC --------------------------------------------------
+// ---- karaoke lines: NetEase's YRC, KuGou's KRC, QQ Music's QRC ----------------------------------
 
-/// A numeric tag at the start of `s` (`[12,34]`, `(12,34,0)`, `<12,34,0>`): its numbers and byte length.
+/// A numeric tag at the start of `s`: start, duration and the text after it. The optional third
+/// number is validated but unused. QRC word tags have exactly two numbers.
 /// Other bracketed text (`(ooh)`) is not a tag.
-fn tag(s: &str, open: char, close: char) -> Option<(Vec<i64>, usize)> {
-    let body = s.strip_prefix(open)?;
-    let end = body.find(close)?;
-    let nums = body[..end].split(',').map(|n| n.trim().parse::<i64>().ok().filter(|n| (-LONGEST_MS..=LONGEST_MS).contains(n))).collect::<Option<Vec<_>>>()?;
-    (2..=3).contains(&nums.len()).then_some((nums, open.len_utf8() + end + close.len_utf8()))
+fn tag(s: &str, open: char, close: char, allow_third: bool) -> Option<(i64, i64, &str)> {
+    let (body, rest) = s.strip_prefix(open)?.split_once(close)?;
+    let number = |n: &str| n.trim().parse::<i64>().ok().filter(|n| (-LONGEST_MS..=LONGEST_MS).contains(n));
+    let mut fields = body.split(',');
+    let start = number(fields.next()?)?;
+    let duration = number(fields.next()?)?;
+    if let Some(third) = fields.next() {
+        if !allow_third || fields.next().is_some() {
+            return None;
+        }
+        number(third)?;
+    }
+    Some((start.max(0), duration.max(0), rest))
 }
 
-/// One karaoke line: `[start,length]`, then each word led by its tag: `(start,length,0)` from the song's
-/// start in YRC, `<offset,length,0>` from the line's start in KRC.
-fn karaoke_line(raw: &str, open: char, close: char, from_line: bool) -> Option<Timed> {
-    let (head, used) = tag(raw, '[', ']')?;
-    let start = head[0].max(0);
-    let mut line = Timed { start, end: Some(start + head[1].max(0)), ..Default::default() };
-    let mut rest = &raw[used..];
-    let mut time: Option<(i64, Option<i64>)> = None;
-    loop {
-        let next = rest.char_indices().filter(|(_, c)| *c == open).find_map(|(i, _)| tag(&rest[i..], open, close).map(|t| (i, t)));
-        let upto = next.as_ref().map_or(rest.len(), |(i, _)| *i);
-        append(&mut line, &decode_html(&rest[..upto]), time);
-        let Some((i, (nums, len))) = next else { break };
-        let at = nums[0].max(0) + if from_line { start } else { 0 };
-        time = Some((at, Some(at + nums[1].max(0))));
-        rest = &rest[i + len..];
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Karaoke {
+    Yrc, // (start,length,0) before the word
+    Krc, // <offset,length,0> before the word, relative to the line
+    Qrc, // (start,length) after the word
+}
+
+fn karaoke_line(raw: &str, kind: Karaoke) -> Option<Timed> {
+    let (start, duration, mut rest) = tag(raw, '[', ']', true)?;
+    let mut line = Timed { start, end: Some(start + duration), ..Default::default() };
+    let (open, close, base) = match kind {
+        Karaoke::Krc => ('<', '>', start),
+        Karaoke::Yrc | Karaoke::Qrc => ('(', ')', 0),
+    };
+    let mut pending = None;
+    while let Some((piece, time, tail)) = rest.match_indices(open).find_map(|(i, _)| {
+        let (offset, duration, tail) = tag(&rest[i..], open, close, kind != Karaoke::Qrc)?;
+        let at = base + offset;
+        Some((&rest[..i], (at, Some(at + duration)), tail))
+    }) {
+        let time = if kind == Karaoke::Qrc { Some(time) } else { pending.replace(time) };
+        append(&mut line, &decode_html(piece), time);
+        rest = tail;
     }
+    append(&mut line, &decode_html(rest), pending);
     Some(line)
 }
 
-/// Every line `line` reads, shifted by the file's `[offset:]` (positive is sooner, as in LRC).
-fn karaoke(text: &str, line: impl Fn(&str) -> Option<Timed>) -> Vec<Timed> {
+/// Karaoke lines shifted by the file's `[offset:]` (positive is sooner, as in LRC), without credits.
+fn karaoke(text: &str, kind: Karaoke, title: &str) -> Lyrics {
     let mut offset = 0i64;
     let mut lines = Vec::new();
     for raw in text.lines() {
         let raw = raw.trim_start_matches('\u{feff}').trim();
         if let Some(v) = raw.strip_prefix("[offset:").and_then(|r| r.strip_suffix(']')) {
             offset = offset_ms(v);
-        } else if let Some(l) = line(raw) {
+        } else if let Some(l) = karaoke_line(raw, kind) {
             lines.push(l);
         }
     }
@@ -448,11 +453,6 @@ fn karaoke(text: &str, line: impl Fn(&str) -> Option<Timed>) -> Vec<Timed> {
             }
         }
     }
-    lines
-}
-
-/// Karaoke lines without the credits at their ends (`title` spots a header naming the song).
-fn finish_karaoke(mut lines: Vec<Timed>, title: &str) -> Lyrics {
     crate::credits::strip_lines(&mut lines, |l| l.text.as_str(), title, "");
     finish(lines)
 }
@@ -470,7 +470,7 @@ fn lrc_without_credits(text: &str, title: &str) -> Lyrics {
 /// NetEase's lyrics: its YRC (word-timed, from the song's start) when it times words, with its LRC's times around
 /// words that go wrong in it, else its LRC without the JSON credit lines (`{"t":0,"c":[…]}`).
 pub(crate) fn from_netease(yrc: &str, lrc: &str, title: &str) -> Lyrics {
-    let mut yrc = finish_karaoke(karaoke(yrc, |l| karaoke_line(l, '(', ')', false)), title);
+    let mut yrc = karaoke(yrc, Karaoke::Yrc, title);
     if yrc.word_timed && !crate::stretched::misplaced(&yrc) {
         return yrc;
     }
@@ -519,7 +519,7 @@ pub(crate) fn from_krc(content: &str, title: &str) -> Result<Lyrics, String> {
     let packed: Vec<u8> = body.iter().enumerate().map(|(i, b)| b ^ KRC_KEY[i % KRC_KEY.len()]).collect();
     // The limit stops a hostile stream inflating without bound.
     let text = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&packed, 4 << 20).map_err(|e| format!("inflate: {e}"))?;
-    Ok(finish_karaoke(karaoke(&String::from_utf8_lossy(&text), |l| karaoke_line(l, '<', '>', true)), title))
+    Ok(karaoke(&String::from_utf8_lossy(&text), Karaoke::Krc, title))
 }
 
 // ---- QQ Music's QRC ------------------------------------------------------------------------------
@@ -590,36 +590,13 @@ fn qrc_body(text: &str) -> String {
     }
 }
 
-/// One QRC line: `[start,length]`, then each word followed (unlike YRC) by its `(start,length)` from the
-/// song's start; text after the last tag is untimed.
-fn qrc_line(raw: &str) -> Option<Timed> {
-    let (head, used) = tag(raw, '[', ']')?;
-    let start = head[0].max(0);
-    let mut line = Timed { start, end: Some(start + head[1].max(0)), ..Default::default() };
-    let mut rest = &raw[used..];
-    loop {
-        let next = rest
-            .char_indices()
-            .filter(|(_, c)| *c == '(')
-            .find_map(|(i, _)| tag(&rest[i..], '(', ')').filter(|(n, _)| n.len() == 2).map(|t| (i, t)));
-        let Some((i, (nums, len))) = next else {
-            append(&mut line, &decode_html(rest), None);
-            break;
-        };
-        let at = nums[0].max(0);
-        append(&mut line, &decode_html(&rest[..i]), Some((at, Some(at + nums[1].max(0)))));
-        rest = &rest[i + len..];
-    }
-    Some(line)
-}
-
 /// QQ Music's QRC (decrypted, bare or wrapped); a song without QRC comes as LRC.
 pub(crate) fn from_qrc(text: &str, title: &str) -> Lyrics {
     if text.len() > 4 << 20 {
         return Lyrics::default();
     }
     let body = qrc_body(text);
-    let qrc = finish_karaoke(karaoke(&body, qrc_line), title);
+    let qrc = karaoke(&body, Karaoke::Qrc, title);
     if !qrc.lines.is_empty() {
         return qrc;
     }
@@ -628,18 +605,20 @@ pub(crate) fn from_qrc(text: &str, title: &str) -> Lyrics {
 
 // ---- the cache ------------------------------------------------------------------------------------
 
-/// Marks a cache entry as this crate's JSON; older entries without it are LRC.
-const CACHE_MARK: &str = "nori-lyrics-1\n";
-
-/// Lyrics as the response cache keeps them, every word timing included.
-pub fn to_cache(lyrics: &Lyrics) -> String {
-    format!("{CACHE_MARK}{}", serde_json::to_string(lyrics).unwrap_or_default())
+/// Compact MessagePack. Lyrics, lines and words keep their field order and append new fields.
+pub fn to_cache(lyrics: &Lyrics) -> Result<Vec<u8>, rmp_serde::encode::Error> {
+    rmp_serde::to_vec(lyrics)
 }
 
-pub fn from_cache(text: &str) -> Lyrics {
-    match text.strip_prefix(CACHE_MARK) {
-        Some(json) => serde_json::from_str(json).unwrap_or_default(),
-        None => crate::lyrics::from_lrc(text),
+pub fn from_cache(body: &[u8]) -> Result<Lyrics, rmp_serde::decode::Error> {
+    rmp_serde::from_slice(body)
+}
+
+/// Before service answers included metadata, they held just the lyrics, originally as LRC.
+pub(crate) fn legacy_lyrics(text: &str) -> Option<Lyrics> {
+    match text.strip_prefix("nori-lyrics-1\n") {
+        Some(json) => serde_json::from_str(json).ok(),
+        None => Some(crate::lyrics::from_lrc(text)),
     }
 }
 
@@ -734,7 +713,7 @@ mod tests {
     }
 
     fn sides(lines: &mut [Timed], kinds: &[(&str, &str)]) -> Vec<u8> {
-        let kinds = kinds.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let kinds = kinds.iter().copied().collect();
         voices(lines, &kinds);
         lines.iter().map(|l| l.voice).collect()
     }
@@ -895,15 +874,15 @@ mod tests {
     fn cache_keeps_words_reads_old_lrc() {
         for l in [from_lyricsfile(LYRICSFILE), from_ttml(TTML)] {
             assert!(l.word_timed);
-            assert_eq!(from_cache(&to_cache(&l)), l);
+            assert_eq!(from_cache(&to_cache(&l).unwrap()).unwrap(), l);
         }
         // A v1 entry from before backing vocals and duet voices.
-        let saved = from_cache(r#"nori-lyrics-1
-{"synced":true,"word_timed":true,"lines":[{"text":"hi","start_ms":300,"end_ms":600,"words":[{"start_ms":300,"end_ms":600,"start":0,"end":2}]}]}"#);
+        let saved = legacy_lyrics(r#"nori-lyrics-1
+{"synced":true,"word_timed":true,"lines":[{"text":"hi","start_ms":300,"end_ms":600,"words":[{"start_ms":300,"end_ms":600,"start":0,"end":2}]}]}"#).unwrap();
         assert!(saved.synced && saved.word_timed);
         assert_eq!(saved.lines[0].words, [LyricWord { start_ms: 300, end_ms: 600, start: 0, end: 2 }]);
         assert_eq!((saved.lines[0].voice, saved.lines[0].backing.as_str()), (0, ""));
-        let old = from_cache("[00:01.00]from an older version");
+        let old = legacy_lyrics("[00:01.00]from an older version").unwrap();
         assert!(old.synced && !old.word_timed);
         assert_eq!((old.lines[0].start_ms, old.lines[0].text.as_str()), (1000, "from an older version"));
     }

@@ -1,6 +1,6 @@
 //! Hosting a jam: starting and ending it, who is in it, what its guests may do and ask for.
 
-use nori_core::remote::wire::{Op, Role};
+use nori_core::remote::wire::Op;
 use nori_core::remote::{JamCall, JamError, JamNote, JamStart, Remote};
 use nori_core::transport::block_on;
 use serde::Deserialize;
@@ -41,23 +41,21 @@ pub(super) fn hosted() -> Answer {
     // Whether the server has providers' songs to allow, asked as a jam is about to start; None until it answers.
     let offered = r.clone().jam_remote_songs_offered();
     let jam = r.jam_view().filter(|_| start == JamStart::Hosting).filter(|v| v.hosting).map(|v| {
-        let role = |r: Role| match r {
-            Role::Host => "host",
-            Role::Admin => "admin",
-            _ => "guest",
-        };
         // The line under it, and who waits for an answer first.
         let note = v.note().map(|n| match n {
             JamNote::HostGone => "HostGone".to_string(),
             JamNote::Unreachable { why } => format!("{why:?}"),
-            other => format!("{other:?}").split([' ', '{']).next().unwrap_or_default().to_string(),
+            JamNote::RequestsOnly => "RequestsOnly".into(),
+            JamNote::Waiting => "Waiting".into(),
+            JamNote::Paused { .. } => "Paused".into(),
+            JamNote::NeedsPlugin { .. } => "NeedsPlugin".into(),
         });
         let call = v.call().map(|c| called(&c));
         json!({
             "peerPrompt": v.peer_prompt, "device": v.device, "link": v.link, "along": v.along, "askFirst": v.ask_first, "autoAccept": v.auto_accept, "nearby": v.nearby,
             "remoteSongs": v.remote_songs, "remoteSongsOffered": v.remote_songs_offered, "note": note, "call": call,
             "calls": v.asked.iter().map(called).collect::<Vec<_>>(),
-            "members": v.members.iter().map(|m| json!({ "id": m.id, "name": m.name, "role": role(m.role), "you": m.id == v.you })).collect::<Vec<_>>(),
+            "members": v.members.iter().map(|m| json!({ "id": m.id, "name": m.name, "role": m.role, "you": m.id == v.you })).collect::<Vec<_>>(),
             "knocking": v.knocking.iter().map(|m| json!({ "id": m.id, "name": m.name })).collect::<Vec<_>>(),
             "asks": v.asks().map(|p| json!({ "request": p.request, "from": p.from_name, "t": p.song.title, "s": p.song.artist, "c": p.song.cover_art.as_deref().unwrap_or(""), "provider": p.provider })).collect::<Vec<_>>(),
         })
@@ -93,16 +91,26 @@ pub(super) fn end() -> Answer {
     Ok(Value::Null)
 }
 
-pub(super) fn set(what: &str, on: bool) -> Answer {
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Setting {
+    Along,
+    PeerAnswer,
+    AskFirst,
+    AutoAccept,
+    Nearby,
+    RemoteSongs,
+}
+
+pub(super) fn set(what: Setting, on: bool) -> Answer {
     let r = remote()?;
     match what {
-        "along" => r.jam_along(on),
-        "peerAnswer" => r.jam_peer_answer(on),
-        "askFirst" => r.jam_ask_first(on),
-        "autoAccept" => r.jam_auto_accept(on),
-        "nearby" => r.jam_nearby(on),
-        "remoteSongs" => r.jam_remote_songs(on),
-        _ => return Err(Failed::Refused("unknown".into(), Some(what.into()))),
+        Setting::Along => r.jam_along(on),
+        Setting::PeerAnswer => r.jam_peer_answer(on),
+        Setting::AskFirst => r.jam_ask_first(on),
+        Setting::AutoAccept => r.jam_auto_accept(on),
+        Setting::Nearby => r.jam_nearby(on),
+        Setting::RemoteSongs => r.jam_remote_songs(on),
     }
     Ok(Value::Null)
 }

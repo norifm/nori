@@ -1,7 +1,4 @@
-//! The settings as a model for a client's settings screen: each setting's spec by name, current values
-//! in the options' form, and derived state. Layout and wording are the client's.
-
-use std::collections::HashMap;
+//! Controls for the settings screens. The clients supply the words.
 
 use nori_player::automix::beats;
 
@@ -9,74 +6,85 @@ use crate::lyrics_sources;
 use crate::codec::K;
 pub use nori_model::QueueModes;
 use crate::settings_store::Settings;
-use crate::settings::{row, value_of_special, SettingChange, StoredPrefs, ROWS, SPECIAL_SPECS};
+use crate::settings::{row, Offered, SettingChange, StoredPrefs, ROWS, SPECIAL_SPECS};
 
-/// What a setting holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The value and choices for a single control. A switch has no option list, and only a slider has a range.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
-pub enum SettingKind {
-    /// "true" or "false".
-    Switch,
-    /// One of [`SettingSpec::options`] (for the music folder: the server's folder ids, "" for all).
-    Choice,
-    /// Any of [`SettingSpec::options`], independent of each other: the value names those on, comma
-    /// separated in the options' order ("" for none).
-    Flags,
-    /// A number from [`SettingSpec::min`] to [`SettingSpec::max`].
-    Level,
-}
-
-/// One setting: its name for [`setting_set`], kind, offered values, range and default. Values are in
-/// the form [`SettingsState::values`] uses, so they compare as strings.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct SettingSpec {
-    pub name: String,
-    pub kind: SettingKind,
-    pub options: Vec<String>,
-    pub min: f32,
-    pub max: f32,
-    pub default: String,
-}
-
-fn spec(name: &str, k: &K, defaults: &StoredPrefs) -> SettingSpec {
-    let (kind, options, (min, max)): (SettingKind, Vec<String>, (f32, f32)) = match k {
-        K::Switch => (SettingKind::Switch, vec!["false".into(), "true".into()], (0.0, 0.0)),
-        K::Choice(o) => (SettingKind::Choice, o.iter().map(|s| s.to_string()).collect(), (0.0, 0.0)),
-        K::Flags(o) => (SettingKind::Flags, o.iter().map(|s| s.to_string()).collect(), (0.0, 0.0)),
-        K::Level(lo, hi) => (SettingKind::Level, Vec::new(), (*lo, *hi)),
-    };
-    let default = value_of(defaults, name).unwrap_or_default();
-    SettingSpec { name: name.into(), kind, options, min, max, default }
+#[serde(tag = "type")]
+pub enum SettingControl {
+    Switch { value: bool },
+    Choice { value: String, options: Vec<String>, chips: bool },
+    Flags { value: String, options: Vec<String> },
+    Level { value: f32, min: f32, max: f32 },
 }
 
 /// Every offered setting, in a stable order: the table's, then [`SPECIAL_SPECS`].
-pub fn specs() -> Vec<SettingSpec> {
-    let defaults = StoredPrefs::default();
-    let table = ROWS.iter().filter_map(|r| Some(spec(r.name?, r.spec.as_ref()?, &defaults)));
-    table.chain(SPECIAL_SPECS.iter().map(|(n, k)| spec(n, k, &defaults))).collect()
+fn offered() -> impl Iterator<Item = Offered> {
+    ROWS.iter().filter_map(|r| Some((r.name?, r.spec?, r.show))).chain(SPECIAL_SPECS.iter().copied())
+}
+
+/// Values available to clients. Hidden settings, including credentials, stay out of this iterator.
+pub fn values(p: &StoredPrefs) -> impl Iterator<Item = (&'static str, String)> + '_ {
+    offered().map(move |(name, _, show)| (name, show(p)))
+}
+
+pub fn differences<'a>(before: &'a StoredPrefs, after: &'a StoredPrefs) -> impl Iterator<Item = (&'static str, String)> + 'a {
+    offered().filter_map(move |(name, _, show)| {
+        let now = show(after);
+        (now != show(before)).then_some((name, now))
+    })
+}
+
+/// The choice names for the desktop picker, in display order.
+pub fn options(name: &str) -> &'static [&'static str] {
+    match offered().find(|(n, ..)| *n == name) {
+        Some((_, K::Choice(o) | K::Flags(o), _)) => o,
+        Some((_, K::Switch(_), _)) => &["false", "true"],
+        _ => &[],
+    }
+}
+
+fn strings(names: &[&str]) -> Vec<String> {
+    names.iter().map(|&s| s.to_owned()).collect()
+}
+
+fn control((_, k, show): Offered, p: &StoredPrefs, chips: bool) -> SettingControl {
+    match k {
+        K::Switch(read) => SettingControl::Switch { value: read(p) },
+        K::Choice(o) => SettingControl::Choice { value: show(p), options: strings(o), chips },
+        K::Flags(o) => SettingControl::Flags { value: show(p), options: strings(o) },
+        K::Level(min, max, read) => SettingControl::Level { value: read(p), min, max },
+    }
+}
+
+pub(crate) fn setting(name: &str, p: &StoredPrefs, chips: bool) -> SettingControl {
+    let field = offered().find(|(n, ..)| *n == name).unwrap_or_else(|| panic!("{name} is a setting"));
+    control(field, p, chips)
+}
+
+/// All controls, for the settings reference.
+pub fn controls(p: &StoredPrefs) -> impl Iterator<Item = (&'static str, SettingControl)> + '_ {
+    offered().map(move |field| (field.0, control(field, p, false)))
 }
 
 /// A setting's value in its options' form ("1", "0.75"). Lookup switches read off while the master
 /// lookups switch is off.
 pub fn value_of(p: &StoredPrefs, name: &str) -> Option<String> {
-    if let Some(v) = value_of_special(p, name) {
-        return Some(v);
-    }
-    let r = row(name)?;
-    Some(if r.lookups && !p.third_party_lookups { false.to_string() } else { (r.show)(p) })
+    let show = row(name).map(|r| r.show).or_else(|| SPECIAL_SPECS.iter().find(|(n, ..)| *n == name).map(|&(_, _, show)| show))?;
+    Some(show(p))
 }
 
 const AUTO_MIX: &str = "autoMix";
 const AUTO_FILL: &str = "autoFill";
 const OFF: &str = "OFF";
 
-/// A setting the queue offers beside its list: the choice Settings has for it, and whether it is on.
-#[derive(Debug, Clone, PartialEq)]
+/// A choice in the queue, with its current value and whether to light it up.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct QueueSetting {
-    pub spec: SettingSpec,
-    /// One of `spec.options`.
+    pub name: String,
+    pub options: Vec<String>,
     pub value: String,
     pub on: bool,
 }
@@ -94,20 +102,17 @@ pub fn queue_modes(prefs: &StoredPrefs) -> QueueModes {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn queue_settings(modes: Option<QueueModes>) -> Vec<QueueSetting> {
     let Some(modes) = modes else { return Vec::new() };
-    let specs = specs();
     // Older remotes can still advertise their retired setting.
     let mix = if modes.auto_mix == "SMOOTH" { "DJ".into() } else { modes.auto_mix };
     [(AUTO_MIX, mix), (AUTO_FILL, modes.auto_fill)]
-        .into_iter()
-        .filter_map(|(name, value)| Some(QueueSetting { spec: specs.iter().find(|s| s.name == name)?.clone(), on: value != OFF, value }))
-        .collect()
+        .map(|(name, value)| QueueSetting { name: name.into(), options: strings(options(name)), on: value != OFF, value })
+        .into()
 }
 
 /// Whether another of the user's devices may set `name` to `value` here ([`queue_settings`]).
 pub fn is_queue_mode(name: &str, value: &str) -> bool {
     // Older controllers send this name. AutoMixPick maps it to DJ.
-    (name == AUTO_MIX && value == "SMOOTH")
-        || ([AUTO_MIX, AUTO_FILL].contains(&name) && specs().iter().any(|s| s.name == name && s.options.iter().any(|o| o == value)))
+    (name == AUTO_MIX && value == "SMOOTH") || ([AUTO_MIX, AUTO_FILL].contains(&name) && options(name).contains(&value))
 }
 
 /// One lyrics service in rank order. Changed by name with `lyricsService:<id>`, `lyricsKey:<id>` (its
@@ -151,11 +156,8 @@ fn lyrics_source(s: lyrics_sources::LyricsService, on: bool, p: &StoredPrefs) ->
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SettingsState {
-    /// Every setting's value ([`value_of`]), by name.
-    pub values: HashMap<String, String>,
-    /// Bit-perfect DAC output: transitions and the sound chain are out of the path.
-    pub untouched: bool,
-    pub sound_chain_on: bool,
+    /// Online lyrics also require permission for third-party lookups.
+    pub lyrics_online: bool,
     pub eq_status: EqStatus,
     /// Offload is wanted but off because the sound chain is needed.
     pub offload_paused: bool,
@@ -217,9 +219,7 @@ pub fn state(p: &StoredPrefs, out: Output) -> SettingsState {
         .map(|s| lyrics_source(s, on.contains(&s), p))
         .collect();
     SettingsState {
-        values: specs().into_iter().filter_map(|s| Some((s.name.clone(), value_of(p, &s.name)?))).collect(),
-        untouched: out.dac_bit_perfect,
-        sound_chain_on: dsp,
+        lyrics_online: p.online_lyrics(),
         eq_status: eq_status(p, out.dac_bit_perfect),
         offload_paused: !out.usb && p.offload && !policy.offload,
         lyrics_sources,
@@ -229,22 +229,10 @@ pub fn state(p: &StoredPrefs, out: Output) -> SettingsState {
 
 /// The settings that differ from their defaults, one `name = value` per line, for a problem report.
 pub fn changed(p: &StoredPrefs) -> String {
-    specs()
-        .into_iter()
-        .filter_map(|s| {
-            let v = value_of(p, &s.name)?;
-            (v != s.default).then(|| format!("{} = {v}\n", s.name))
-        })
-        .collect()
+    differences(&StoredPrefs::default(), p).map(|(name, value)| format!("{name} = {value}\n")).collect()
 }
 
-
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn setting_specs() -> Vec<SettingSpec> {
-    specs()
-}
-
-/// A [`SettingKind::Flags`] value with `flag` switched: on when it was off, off when on.
+/// A [`SettingControl::Flags`] value with `flag` switched: on when it was off, off when on.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn flag_toggled(value: String, flag: String) -> String {
     let mut on: Vec<&str> = value.split(',').filter(|f| !f.is_empty()).collect();
@@ -257,7 +245,7 @@ pub fn flag_toggled(value: String, flag: String) -> String {
     on.join(",")
 }
 
-/// Whether `flag` is on in a [`SettingKind::Flags`] value.
+/// Whether `flag` is on in a [`SettingControl::Flags`] value.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn flag_on(value: String, flag: String) -> bool {
     value.split(',').any(|f| f == flag)
@@ -267,12 +255,7 @@ pub fn flag_on(value: String, flag: String) -> bool {
 impl Settings {
     /// [`changed`] for the live settings.
     pub fn settings_changed(&self) -> String {
-        changed(&self.current().unwrap_or_default())
-    }
-
-    /// [`SettingsState`] for the live settings and the platform's output.
-    pub fn settings_state(&self, dac_bit_perfect: bool, usb: bool) -> SettingsState {
-        state(&self.current().unwrap_or_default(), Output { dac_bit_perfect, usb })
+        self.prefs(changed)
     }
 
     /// A change by name kept in the live settings (`Settings::edit_by_name`).
@@ -389,7 +372,7 @@ mod tests {
         let off = set_by_name(&set_by_name(&StoredPrefs::default(), "autoMix", "OFF").unwrap().prefs, "autoFill", "OFF").unwrap().prefs;
         let dj = set_by_name(&off, "autoMix", "DJ").unwrap().prefs;
         let albums = set_by_name(&off, "autoFill", "ALBUMS").unwrap().prefs;
-        let shown = |p: &StoredPrefs| queue_settings(Some(queue_modes(p))).into_iter().map(|s| (s.spec.name, s.value, s.on)).collect::<Vec<_>>();
+        let shown = |p: &StoredPrefs| queue_settings(Some(queue_modes(p))).into_iter().map(|s| (s.name, s.value, s.on)).collect::<Vec<_>>();
         let row = |name: &str, value: &str, on| (name.to_string(), value.to_string(), on);
         assert_eq!(shown(&off), [row("autoMix", "OFF", false), row("autoFill", "OFF", false)]);
         assert_eq!(shown(&dj), [row("autoMix", "DJ", true), row("autoFill", "OFF", false)]);
@@ -397,7 +380,7 @@ mod tests {
         let mut legacy = queue_modes(&off);
         legacy.auto_mix = "SMOOTH".into();
         let mix = queue_settings(Some(legacy)).remove(0);
-        assert_eq!(mix.spec.options, ["OFF", "DJ"]);
+        assert_eq!(mix.options, ["OFF", "DJ"]);
         assert!(mix.on && mix.value == "DJ");
         for input in ["smooth", "SMOOTH", "1", "2", "dj"] {
             let from_old = set_by_name(&off, "autoMix", input).unwrap().prefs;
@@ -418,13 +401,16 @@ mod tests {
     fn changed_report_skips_keys() {
         let p = StoredPrefs::default();
         assert_eq!(changed(&p), "");
-        let switch = specs().into_iter().find(|s| s.kind == SettingKind::Switch).unwrap();
-        let other = if switch.default == "true" { "false" } else { "true" };
-        let p = set_by_name(&p, &switch.name, other).unwrap().prefs;
+        let (name, value) = controls(&p).find_map(|(name, c)| match c {
+            SettingControl::Switch { value } => Some((name, value)),
+            _ => None,
+        }).unwrap();
+        let other = (!value).to_string();
+        let p = set_by_name(&p, name, &other).unwrap().prefs;
         let p = set_by_name(&p, "lyricsKey:BETTER_LYRICS", "secret-key").unwrap().prefs;
         let p = set_by_name(&p, "lyricsKey:PAXSENIX_SPOTIFY", "secret-key").unwrap().prefs;
         let said = changed(&p);
-        assert!(said.lines().any(|l| l == format!("{} = {other}", switch.name)), "{said}");
+        assert!(said.lines().any(|l| l == format!("{name} = {other}")), "{said}");
         assert!(!said.contains("secret-key"), "{said}");
     }
 
@@ -497,31 +483,29 @@ mod tests {
             active_server_id: "a".into(),
             ..StoredPrefs::default()
         };
-        let all = specs();
+        let defaults = StoredPrefs::default();
+        let all: Vec<_> = controls(&defaults).collect();
         assert!(all.len() > 60, "{}", all.len());
-        let mut names: Vec<&str> = all.iter().map(|s| s.name.as_str()).collect();
+        let mut names: Vec<_> = all.iter().map(|(name, _)| name).collect();
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), all.len(), "each once");
-        for s in &all {
-            assert!(value_of(&p, &s.name).is_some(), "{} has no value", s.name);
+        for (name, c) in all {
+            assert!(value_of(&p, name).is_some(), "{name} has no value");
             // Each value offered is taken by name, and reads back as itself.
-            for o in &s.options {
-                let after = set_by_name(&p, &s.name, o).unwrap_or_else(|| panic!("{} does not take {o}", s.name)).prefs;
-                assert_eq!(value_of(&after, &s.name).as_deref(), Some(o.as_str()), "{} = {o}", s.name);
+            for o in options(name) {
+                let after = set_by_name(&p, name, o).unwrap_or_else(|| panic!("{name} does not take {o}")).prefs;
+                assert_eq!(value_of(&after, name).as_deref(), Some(*o), "{name} = {o}");
             }
-            // Out of the box, a choice's value is one it offers.
-            if s.kind == SettingKind::Choice && !s.options.is_empty() {
-                assert!(s.options.contains(&s.default), "{}: {} is not offered", s.name, s.default);
+            if let SettingControl::Choice { options, value, .. } = &c {
+                assert!(options.is_empty() || options.contains(value), "{name}: {value} is not offered");
             }
-            if s.kind == SettingKind::Level {
-                assert!(s.min < s.max, "{}", s.name);
-                let mid = ((s.min + s.max) / 2.0).to_string();
-                assert!(set_by_name(&p, &s.name, &mid).is_some(), "{}", s.name);
-                // Asked past its ends, a level is held at them.
-                for (asked, end) in [(s.min - 100.0, s.min), (s.max + 100.0, s.max)] {
-                    let held = set_by_name(&p, &s.name, &asked.to_string()).unwrap().prefs;
-                    assert_eq!(value_of(&held, &s.name).and_then(|v| v.parse::<f32>().ok()), Some(end), "{} = {asked}", s.name);
+            if let SettingControl::Level { min, max, .. } = c {
+                assert!(min < max, "{name}");
+                assert!(set_by_name(&p, name, &((min + max) / 2.0).to_string()).is_some(), "{name}");
+                for (asked, end) in [(min - 100.0, min), (max + 100.0, max)] {
+                    let held = set_by_name(&p, name, &asked.to_string()).unwrap().prefs;
+                    assert_eq!(value_of(&held, name).and_then(|v| v.parse::<f32>().ok()), Some(end), "{name} = {asked}");
                 }
             }
         }
@@ -575,18 +559,18 @@ mod tests {
     fn state_rules() {
         let d = StoredPrefs::default();
         let s = state(&d, Output::default());
-        assert!(!s.untouched && !s.sound_chain_on && !s.offload_paused);
-        assert_eq!(s.values["crossfadeSec"], d.crossfade_sec.to_string());
-        assert!(!state(&StoredPrefs { hi_res: true, ..d.clone() }, Output::default()).untouched, "high quality output keeps the chain");
-        assert!(state(&d, Output { dac_bit_perfect: true, usb: true }).untouched);
-        assert!(state(&StoredPrefs { mono: true, ..d.clone() }, Output::default()).sound_chain_on);
+        assert!(s.eq_status == EqStatus::Off && !s.offload_paused);
+        assert_eq!(values(&d).find(|(name, _)| *name == "crossfadeSec").unwrap().1, d.crossfade_sec.to_string());
+        assert!(state(&StoredPrefs { hi_res: true, ..d.clone() }, Output::default()).eq_status != EqStatus::BitPerfect, "high quality output keeps the chain");
+        assert_eq!(state(&d, Output { dac_bit_perfect: true, usb: true }).eq_status, EqStatus::BitPerfect);
+        assert_eq!(state(&StoredPrefs { mono: true, ..d.clone() }, Output::default()).eq_status, EqStatus::On);
         // The battery saver stands down while an effect is on, but not over USB, where it is not offered.
         let eq = StoredPrefs { eq_enabled: true, offload: true, ..d.clone() };
         assert!(state(&eq, Output::default()).offload_paused);
         assert!(!state(&eq, Output { dac_bit_perfect: false, usb: true }).offload_paused);
         // No processing on this output: the effects are kept but out of the path, so offload comes back.
         let none = state(&StoredPrefs { sound_bypass: true, ..eq.clone() }, Output::default());
-        assert!(!none.sound_chain_on && !none.offload_paused);
+        assert!(none.eq_status == EqStatus::NoProcessing && !none.offload_paused);
         // Every lyrics service, in the order they are asked, each on or off where it stands.
         let order: Vec<&str> = d.lyrics_order.iter().map(|s| s.name()).collect();
         assert_eq!(s.lyrics_sources.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), order);

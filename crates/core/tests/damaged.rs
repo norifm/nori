@@ -75,6 +75,28 @@ fn a_call_meeting_damage_fails_and_the_next_start_repairs_it() {
 }
 
 #[test]
+fn repair_does_not_resume_a_queue_with_a_missing_page() {
+    let dir = nori_testdir::TempDir::new("core-damaged-queue");
+    let path = fixture(&dir);
+    {
+        let core = Core::new(path.clone(), "a".into(), Default::default()).unwrap();
+        let songs = (0..500).map(|i| nori_core::model::Song { id: format!("a{i}"), ..Default::default() }).collect();
+        core.save_queue(nori_core::model::PlayQueue { songs, ..Default::default() }).unwrap();
+    }
+    scribble(&path, leaf(&path, "queue_songs"));
+    let session = session(&path);
+    let core = Core::new(path.clone(), "a".into(), session.clone()).unwrap();
+    assert!(!core.queue_saved().unwrap());
+    assert!(core.load_queue().unwrap().songs.is_empty());
+    let c = nori_core::db::open(&path, "a").unwrap();
+    let rows: i64 = c.query_row("SELECT count(*) FROM queue_songs WHERE server='a'", [], |r| r.get(0)).unwrap();
+    assert!((1..500).contains(&rows), "{rows} songs survived");
+    let intact = Core::new(path, "s".into(), session).unwrap();
+    assert!(intact.queue_saved().unwrap());
+    assert_eq!(intact.load_queue().unwrap().songs.len(), 2);
+}
+
+#[test]
 fn a_core_meeting_damage_as_it_opens_repairs_it_then() {
     let dir = nori_testdir::TempDir::new("core-damaged-open");
     let path = fixture(&dir);

@@ -33,10 +33,11 @@ impl Letters {
         self.song = None;
     }
 
-    /// `lyrics` (the core's `Wanted::text`) with each word where it is sung in the song fed, empty when they are not what
+    /// `lyrics` (the core's `Wanted::encoded`) with each word where it is sung in the song fed, empty when they are not what
     /// is sung.
-    pub fn place(&mut self, lyrics: &str) -> String {
-        let Some(song) = self.song.take() else { return String::new() };
-        nori_lyrics::place::placed(&from_cache(lyrics), &song.finish()).as_ref().map(to_cache).unwrap_or_default()
+    pub fn place(&mut self, lyrics: &[u8]) -> Result<Vec<u8>, JsError> {
+        let Some(song) = self.song.take() else { return Ok(Vec::new()) };
+        let placed = nori_lyrics::place::placed(&from_cache(lyrics)?, &song.finish());
+        Ok(placed.as_ref().map(to_cache).transpose()?.unwrap_or_default())
     }
 }

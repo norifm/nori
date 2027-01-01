@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import puppeteer from "puppeteer-core";
 import { chrome } from "./chrome.mjs";
-import { albumList, fixture } from "./fixtures.mjs";
+import { albumList, fixture, callWorker } from "./fixtures.mjs";
 import { signIn } from "./signin.mjs";
 
 const url = process.argv[2] ?? "http://localhost:8080/";
@@ -44,11 +44,11 @@ page.on("console", (m) => m.type() === "error" && !m.text().includes("404") && l
 page.on("workercreated", (w) => w.on("console", (m) => m.type() !== "log" && logs.push(`worker ${m.type()}: ${m.text()}`)));
 // What the page keeps, and what the sound card heard (null before there is one).
 const facts = () => page.evaluate(async () => ({ ...JSON.parse(JSON.stringify(window.nori)), heard: (await window.nori.heard?.()) ?? null }));
-const ask = (call, ...args) => page.evaluate((c, a) => window.ask(c, ...a), call, args);
-const now = async () => JSON.parse(await ask("now"));
-const read = async (q) => JSON.parse(await ask("read", JSON.stringify(q)));
+const ask = callWorker.bind(null, page);
+const now = () => page.evaluate(() => window.now());
+const read = (q) => page.evaluate((query) => window.read(query), q);
 /** The offline index fills after a sign-in: its artists come last. */
-const indexed = () => page.waitForFunction(async () => JSON.parse(await window.ask("read", JSON.stringify({ kind: "genre", name: "Test" }))).summary?.artists > 0, { timeout: 60000, polling: 500 }).catch(() => {});
+const indexed = () => page.waitForFunction(async () => (await window.read({ kind: "genre", name: "Test" })).summary?.artists > 0, { timeout: 60000, polling: 500 }).catch(() => {});
 const report = {};
 const failures = [];
 const expect = (ok, what) => ok || failures.push(what);
@@ -57,7 +57,7 @@ const expect = (ok, what) => ok || failures.push(what);
  * most; the time is the music's, not the clock's. */
 const heardFor = (s, from, p = page) => p.waitForFunction(async (x, f) => ((await window.nori.heard?.())?.seconds ?? 0) >= f + x, { timeout: 60000, polling: 100 }, s, from?.seconds ?? 0);
 /** Until the queue's index is `i`, 10 s at most. */
-const atIndex = (i) => page.waitForFunction(async (x) => JSON.parse(await window.ask("now"))?.index === x, { timeout: 10000, polling: 100 }, i).catch(() => {});
+const atIndex = (i) => page.waitForFunction(async (x) => (await window.now())?.index === x, { timeout: 10000, polling: 100 }, i).catch(() => {});
 
 /** Opens `h` and waits for its page (`top`) to be drawn. */
 async function hash(h, top) {
@@ -88,7 +88,7 @@ async function watchCalls() {
     Worker.prototype.postMessage = function (m, ...rest) {
       const send = () => post.call(this, m, ...rest);
       if (m?.call) window.sent.push({ call: m.call, args: m.args });
-      if (window.holding && (m?.call === "read" || m?.call === "read_showing") && JSON.parse(m.args[0]).source === window.holding) window.held.push(send);
+      if (window.holding && (m?.call === "read" || m?.call === "read_showing") && window.unpack(m.args[0]).source === window.holding) window.held.push(send);
       else send();
     };
   });
@@ -112,7 +112,7 @@ async function crashPlayer() {
 const subsonic = (name, id) => fetch(new URL(`rest/${name}.view?u=admin&p=admin&v=1.16.1&c=check&f=json&id=${encodeURIComponent(id)}`, url));
 
 // The saved profiles, on Settings › Servers.
-const profiles = async () => JSON.parse(await ask("profiles"));
+const profiles = () => ask("profiles");
 const openProfile = async () => (await profiles()).list.find((p) => p.on);
 const profileRow = (id) => `#profiles [data-profile="${id}"]`;
 /** The server again at another address: a profile of its own. */
@@ -123,7 +123,7 @@ const secondAddress = `${new URL(url).origin}/.`;
 async function profilesListed(n, on) {
   await page.waitForFunction(
     async (n_, on_) => {
-      const p = JSON.parse(await window.ask("profiles"));
+      const p = window.unpack(await window.ask("profiles"));
       return p.list.length === n_ && p.list.find((x) => x.on)?.id === on_;
     },
     { timeout: 30000, polling: 200 },
@@ -171,7 +171,7 @@ async function addProfile() {
   await page.type("#add-profile [data-field=user]", "admin");
   await page.type("#add-profile [data-field=password]", "admin");
   await page.click("#add-profile-add");
-  await page.waitForFunction(async (f) => JSON.parse(await window.ask("profiles")).list.some((x) => x.on && x.id !== f), { timeout: 30000, polling: 200 }, was.list.find((p) => p.on).id);
+  await page.waitForFunction(async (f) => window.unpack(await window.ask("profiles")).list.some((x) => x.on && x.id !== f), { timeout: 30000, polling: 200 }, was.list.find((p) => p.on).id);
   const added = await openProfile();
   await profilesListed(was.list.length + 1, added.id);
   return added;
@@ -194,7 +194,7 @@ const membersOf = (id) => profiles().then((p) => p.list.filter((r) => r.group ==
 
 /** Until the members of group `id` are `ids`; then they are. */
 async function membersAre(id, ids) {
-  await page.waitForFunction(async (g, want) => JSON.parse(await window.ask("profiles")).list.filter((r) => r.group === g).map((r) => r.id).join() === want, { timeout: 10000, polling: 200 }, id, ids.join()).catch(() => {});
+  await page.waitForFunction(async (g, want) => window.unpack(await window.ask("profiles")).list.filter((r) => r.group === g).map((r) => r.id).join() === want, { timeout: 10000, polling: 200 }, id, ids.join()).catch(() => {});
   return membersOf(id);
 }
 
@@ -206,7 +206,7 @@ async function makeGroup(name, ids) {
   await page.waitForSelector('dialog input[data-field="group-name"]');
   await page.type('dialog input[data-field="group-name"]', name);
   await page.keyboard.press("Enter");
-  const made = await (await page.waitForFunction(async (n) => JSON.parse(await window.ask("profiles")).list.find((p) => p.kind === "group" && p.label === n), { timeout: 10000, polling: 200 }, name)).jsonValue();
+  const made = await (await page.waitForFunction(async (n) => window.unpack(await window.ask("profiles")).list.find((p) => p.kind === "group" && p.label === n), { timeout: 10000, polling: 200 }, name)).jsonValue();
   for (const [n, id] of ids.entries()) {
     await page.waitForSelector(profileRow(id));
     await page.waitForSelector(profileRow(made.id));
@@ -400,10 +400,10 @@ if (!only || only.includes("lists")) {
   const byTitle = await titles();
   await pickOrder("Artist");
   const byArtist = await artists();
-  const kept = JSON.parse(await ask("song_sort"));
+  const kept = await ask("collection_order", "songs");
   await pickOrder("Artist");
   const reversed = await artists();
-  const turned = JSON.parse(await ask("song_sort"));
+  const turned = await ask("collection_order", "songs");
   await pickOrder("Title");
   // Favorites is a switch in the Filter's sheet; on, its chip beside Filter turns it off again.
   await page.click(".bar .chip.filter");
@@ -457,7 +457,7 @@ if (!only || only.includes("grouped")) {
   // Library's; the Songs view, its songs, a year from its Filter (which offers no genre) narrowing them and
   // Find too. The view left is kept for a decade's page, whose Albums pill counts its grid. The Library's own
   // lists still read whole.
-  const SUMMARY = JSON.stringify({ albums: 1, artists: 1, songs: 1 });
+  const SUMMARY = { albums: 1, artists: 1, songs: 1 };
   /** Whether the elements `sel` picks come to number from `lo` to `hi` within 10 s. */
   const comes = (sel, lo, hi = lo) => page.waitForFunction((s, l, h) => (n => n >= l && n <= h)(document.querySelectorAll(s).length), { timeout: 10000, polling: 50 }, sel, lo, hi).then(() => true, () => false);
   const texts = (sel) => page.$$eval(sel, (t) => t.map((x) => x.textContent.trim()));
@@ -497,17 +497,17 @@ if (!only || only.includes("grouped")) {
   await page.click(".bar .chip.on");
   await pickInMenu("Year");
   await page.waitForFunction(() => document.querySelector(".bar .chip.on")?.textContent.trim().startsWith("Year"), { timeout: 10000 }).catch(() => {});
-  const albumOrder = JSON.parse(await ask("album_order", "")).name;
+  const albumOrder = (await ask("album_order", "")).name;
   const genreHash = await page.evaluate(() => location.hash);
   // Artists: the genre's, in the Library's artist order; one picked here is the Library's.
   await page.click('.views .chip[data-view="artists"]');
   const artistRows = (await comes(".names .name", count("artists"))) ? count("artists") : (await texts(".names .name")).length;
-  const artistsBefore = JSON.parse(await ask("artist_sort"));
+  const artistsBefore = await ask("collection_order", "artists");
   const artistTarget = artistsBefore.name === "name" ? "Most played" : "Name";
   await page.click(".sort-chip");
   await pickInMenu(artistTarget);
   await page.waitForFunction((t) => document.querySelector(".sort-chip")?.textContent.trim().startsWith(t), { timeout: 10000 }, artistTarget).catch(() => {});
-  const artistsKept = JSON.parse(await ask("artist_sort"));
+  const artistsKept = await ask("collection_order", "artists");
   await page.click(".sort-chip");
   await pickInMenu("Name");
   // Songs: every one of the genre's; a year from the Filter narrows them, its chip takes it off; Find too.
@@ -532,7 +532,7 @@ if (!only || only.includes("grouped")) {
   const song = (await texts(".songs li .title"))[0];
   await find(song);
   const songsFound = (await comes(".songs li", 1, rows - 1)) ? await texts(".songs li .title") : [];
-  const view = JSON.parse(await ask("songs_view", SUMMARY)).shown;
+  const view = (await ask("songs_view", SUMMARY)).shown;
   // A decade's page opens in the view left; its Albums pill counts its grid.
   const decade = 2000;
   await hash(`#/decade/${decade}`, "decade");
@@ -605,13 +605,13 @@ if (!only || only.includes("profile")) {
   const form = await page.$$eval("#profile-form [data-field], [form=profile-form][data-field]", (f) => Object.fromEntries(f.map((x) => [x.dataset.field, x.value])));
   await page.$eval("#profile-form [data-field=name]", (f) => { f.value = "Second Door"; f.dispatchEvent(new Event("input", { bubbles: true })); });
   expect((await openProfile()).id === first.id, "editing another profile leaves the active library alone");
-  const itself = async (id) => JSON.parse(await ask("scrobblers", id)).itself?.on;
+  const itself = async (id) => (await ask("scrobblers", id)).itself?.on;
   const was = await itself(second.id);
   await page.click("#scrobble-itself input");
-  await page.waitForFunction(async (id, w) => JSON.parse(await window.ask("scrobblers", id)).itself?.on === !w, { timeout: 10000 }, second.id, was);
+  await page.waitForFunction(async (id, w) => window.unpack(await window.ask("scrobblers", id)).itself?.on === !w, { timeout: 10000 }, second.id, was);
   const firstKept = await itself(first.id);
   await page.click("#scrobble-itself input");
-  await page.waitForFunction(async (id, w) => JSON.parse(await window.ask("scrobblers", id)).itself?.on === w, { timeout: 10000 }, second.id, was);
+  await page.waitForFunction(async (id, w) => window.unpack(await window.ask("scrobblers", id)).itself?.on === w, { timeout: 10000 }, second.id, was);
   await page.click("#add-scrobbler-row");
   await page.waitForSelector("#add-scrobbler [data-kind]");
   const services = await page.$$eval("#add-scrobbler [data-kind]", (b) => b.map((x) => x.dataset.kind));
@@ -727,9 +727,9 @@ async function playAlbum(id, at = 0) {
   const t0 = Date.now();
   await (await page.$$(".songs li .play"))[at].click();
   // The player module answers once the first Play has started it.
-  await page.waitForFunction(async (a, i) => { const n = JSON.parse(await window.ask("now")); return window.nori.playerSwitchMs !== undefined && n?.song?.albumId === a && n.index === i && ((await window.nori.heard?.())?.seconds ?? 0) > 0; }, { timeout: 60000, polling: 50 }, id, at).catch(async (e) => {
+  await page.waitForFunction(async (a, i) => { const n = await window.now(); return window.nori.playerSwitchMs !== undefined && n?.song?.albumId === a && n.index === i && ((await window.nori.heard?.())?.seconds ?? 0) > 0; }, { timeout: 60000, polling: 50 }, id, at).catch(async (e) => {
     console.error(`album ${id} from song ${at} not heard`, await page.evaluate(async () => {
-      const n = JSON.parse(await window.ask("now"));
+      const n = await window.now();
       return JSON.stringify({ state: n.state, index: n.index, album: n.song?.albumId, song: n.song?.title, positionMs: n.positionMs, device: n.device, queue: n.queue.length, switchMs: window.nori.playerSwitchMs, heard: await window.nori.heard?.(), error: window.nori.error });
     }), logs);
     throw e;
@@ -765,15 +765,15 @@ async function early(at) {
   await (await p.$$(".songs li .play"))[0].click();
   await p.waitForFunction(async () => ((await window.nori.heard?.())?.seconds ?? 0) > 2, { timeout: 120000, polling: 50 }).catch(async (e) => {
     console.error("early playback", await p.evaluate(async () => {
-      const n = JSON.parse(await window.ask("now"));
+      const n = await window.now();
       const f = window.nori;
       return { playerReadyAt: f.playerReadyAt, heard: await f.heard?.(), error: f.error, crashes: f.crashes, state: n.state, positionMs: n.positionMs, queue: n.queue.length, song: n.song?.title };
     }), logs);
     throw e;
   });
   const f = await p.evaluate(() => JSON.parse(JSON.stringify(window.nori)));
-  const n = JSON.parse(await p.evaluate(() => window.ask("now")));
-  const songs = (await p.evaluate(async (x) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "album", id: x }))).songs.length, id));
+  const n = await p.evaluate(() => window.now());
+  const songs = (await p.evaluate(async (x) => (await window.read({ kind: "album", id: x })).songs.length, id));
   await p.close();
   return { playerLoadMs: Math.round(f.playerReadyAt - shown), playedDuringLoad: before === undefined, clickToReadyMs: Math.round(f.playerReadyAt - clicked), queue: n.queue.length, albumSongs: songs, index: n.index, state: n.state };
 }
@@ -790,7 +790,7 @@ if (!only || only.includes("play")) {
   // The album's Play is Pause while the queue it started sounds: a press pauses there, the next goes on.
   const pressed = async (state, label) => {
     await page.click(".hero [data-key-play]");
-    await page.waitForFunction(async (s, l) => JSON.parse(await window.ask("now"))?.state === s && document.querySelector(".hero [data-key-play]").textContent.trim() === l, { timeout: 10000, polling: 100 }, state, label).catch(() => {});
+    await page.waitForFunction(async (s, l) => (await window.now())?.state === s && document.querySelector(".hero [data-key-play]").textContent.trim() === l, { timeout: 10000, polling: 100 }, state, label).catch(() => {});
     const { state: is, id, positionMs } = await now();
     return { is, id, positionMs, label: await page.$eval(".hero [data-key-play]", (b) => b.textContent.trim()) };
   };
@@ -962,7 +962,7 @@ if (!only || only.includes("lyrics")) {
   await page.waitForFunction(async (t) => ((await window.nori.heard?.())?.freshAt ?? 0) > t, { timeout: 5000, polling: 20 }, tapped.t).catch(() => {});
   const tapHeard = (await facts()).heard.freshAt;
   await new Promise((r) => setTimeout(r, 1000));
-  const [landed, at, sought] = await page.evaluate(async () => [JSON.parse(await window.ask("now")).positionMs, window.nori.audioTime, window.nori.tapped?.ms]);
+  const [landed, at, sought] = await page.evaluate(async () => [(await window.now()).positionMs, window.nori.audioTime, window.nori.tapped?.ms]);
   const enter = later + 1;
   await page.focus(`.lyrics .line[data-i="${enter}"]`);
   await page.keyboard.press("Enter");
@@ -1001,11 +1001,11 @@ if (!only || only.includes("end")) {
   // and it plays them and the player ends. Track 2 is FLAC, its length exact.
   await ask("setting", "autoFill", "OFF");
   const song = (await read({ kind: "album", id: album("Second Wind", "Alpha Waves") })).songs[1];
-  await ask("play", JSON.stringify([song]), 0, false, "", "");
-  await page.waitForFunction(async () => ((await window.nori.heard?.())?.seconds ?? 0) > 0 && JSON.parse(await window.ask("now"))?.state === "Playing", { timeout: 30000, polling: 100 });
+  await page.evaluate((songs) => window.ask("play", window.pack(songs), 0, false, "", ""), [song]);
+  await page.waitForFunction(async () => ((await window.nori.heard?.())?.seconds ?? 0) > 0 && (await window.now())?.state === "Playing", { timeout: 30000, polling: 100 });
   const sought = await page.evaluate(() => window.nori.audioTime);
   await ask("seek", song.duration * 1000 - 60);
-  const ended = await page.waitForFunction(async () => JSON.parse(await window.ask("now"))?.state === "Ended", { timeout: 10000, polling: 100 }).then(() => true, () => false);
+  const ended = await page.waitForFunction(async () => (await window.now())?.state === "Ended", { timeout: 10000, polling: 100 }).then(() => true, () => false);
   const heard = (await facts()).heard;
   report.end = { ended, state: (await now()).state, freshAt: heard?.freshAt, sought };
   await ask("setting", "autoFill", "SONGS");
@@ -1045,8 +1045,8 @@ if (!only || only.includes("queue")) {
   const snapshot = await page.evaluate(async () => {
     // Give the test requests their own range above the page's sequence.
     const request = 1_000_000;
-    const full = JSON.parse(await window.ask("now", request));
-    const status = JSON.parse(await window.ask("now", request + 1, request));
+    const full = window.unpack(await window.ask("now", request));
+    const status = window.unpack(await window.ask("now", request + 1, request));
     return { rows: full.queue.length, unchanged: status.queue === null };
   });
   expect(snapshot.rows > 1 && snapshot.unchanged, "status leaves the queue on the page");
@@ -1065,7 +1065,7 @@ if (!only || only.includes("queue")) {
   const title = await page.$eval(`${later} .title`, (e) => e.textContent);
   await page.hover(later);
   await page.click(`${later} button[aria-label='Remove']`);
-  await page.waitForFunction(async (n) => JSON.parse(await window.ask("now")).queue.length === n, { timeout: 10000, polling: 100 }, before.length - 1).catch(() => {});
+  await page.waitForFunction(async (n) => (await window.now()).queue.length === n, { timeout: 10000, polling: 100 }, before.length - 1).catch(() => {});
   const after = (await now()).queue;
   // Under the header, autoplay and AutoMix, then shuffle and repeat; the shuffle pill shuffles, and the +
   // glyph and repeat line up over the row buttons.
@@ -1191,7 +1191,7 @@ if (!only || only.includes("queue")) {
     expect((await (await page.$("#queue")).boundingBox()).y === list.y, "the current song shortcut keeps the queue edge in place");
     expect((await now()).queue[source].id === original[first], "the held song stays in its queue slot until release");
     await page.mouse.up();
-    await page.waitForFunction(async (d, id) => JSON.parse(await window.ask("now")).queue[d].id === id, { timeout: 5000 }, dest, original[first]);
+    await page.waitForFunction(async (d, id) => (await window.now()).queue[d].id === id, { timeout: 5000 }, dest, original[first]);
     await page.waitForSelector("#queue .held", { hidden: true });
   }
   expect((await now()).queue.map((song) => song.id).join() === original.join(), "dragging back to the first upcoming slot restores the queue");
@@ -1259,7 +1259,7 @@ if (!only || only.includes("topmark")) {
   await manage.click();
   await page.waitForFunction(() => window.nori.page === "settings" && location.hash.includes("Servers"), { timeout: 10000 });
   report.topmark = { mark, lines };
-  const { list } = JSON.parse(await ask("profiles"));
+  const { list } = await ask("profiles");
   expect(!!mark && lines.filter((l) => l.mark).length === list.filter((p) => p.listed && !p.unavailable).length, "the top bar lists available libraries");
   expect(lines.filter((l) => l.on).length === 1, "the profile in use is the one marked");
   expect(lines.at(-1).text === "Manage profiles", "the profiles end with Manage profiles");
@@ -1336,7 +1336,7 @@ if (!only || only.includes("language")) {
   await page.click("[data-setting=language]");
   await pickInMenu("Polski");
   const polish = await page.waitForFunction(() => document.documentElement.lang === "pl", { timeout: 10000 }).then(() => true, () => false);
-  const spoken = JSON.parse(await ask("language", "en-US"));
+  const spoken = await ask("language", "en-US");
   await page.waitForFunction(() => document.querySelector(".tab[data-page=Look]")?.textContent === "Wygląd", { timeout: 10000 });
   const find = ".page-head .find input";
   const left = await page.$eval(find, (el) => el.getBoundingClientRect().left);
@@ -1721,7 +1721,7 @@ if (!only || only.includes("keys")) {
   const queued = (await now())?.queue?.length ?? 0;
   await key("j");
   await key("a");
-  await page.waitForFunction((n) => window.ask("now").then((x) => (JSON.parse(x)?.queue?.length ?? 0) > n), { timeout: 10000, polling: 200 }, queued).catch(() => {});
+  await page.waitForFunction((n) => window.now().then((x) => (x?.queue?.length ?? 0) > n), { timeout: 10000, polling: 200 }, queued).catch(() => {});
   const queuedAfter = (await now())?.queue?.length ?? 0;
   expect(queuedAfter > queued, `a on a song adds it to the queue (${queued} → ${queuedAfter})`);
 
@@ -1783,7 +1783,7 @@ if (!only || only.includes("instant")) {
   const offset = async () => {
     const all = [];
     for (let i = 0; i < 5; i++) {
-      const [n, f] = await page.evaluate(async () => [JSON.parse(await window.ask("now")).positionMs, (await window.nori.heard()).seconds]);
+      const [n, f] = await page.evaluate(async () => [(await window.now()).positionMs, (await window.nori.heard()).seconds]);
       all.push(n - f * 1000);
       await settle(120);
     }
@@ -1792,7 +1792,7 @@ if (!only || only.includes("instant")) {
   const ms = (s) => Math.round(s * 1000);
   // The seek bar and its times as shown, and the core's place.
   const shown = async (after = 0) => (await page.waitForFunction(async (after) => {
-    const n = JSON.parse(await window.ask("now"));
+    const n = await window.now();
     // Read a moving label away from the second at which the CSS transform rounds over.
     if (after && (n.positionMs < after || Math.abs(n.positionMs % 1000 - 500) > 150)) return false;
     const run = document.querySelector("#bar .run");
@@ -1837,7 +1837,7 @@ if (!only || only.includes("instant")) {
   await page.waitForFunction(async (t) => ((await window.nori.heard?.())?.freshAt ?? 0) > t, { timeout: 5000, polling: 20 }, sought).catch(() => {});
   const seekHeard = (await facts()).heard.freshAt;
   await settle(1000);
-  const [landed, at] = await page.evaluate(async () => [JSON.parse(await window.ask("now")).positionMs, window.nori.audioTime]);
+  const [landed, at] = await page.evaluate(async () => [(await window.now()).positionMs, window.nori.audioTime]);
   const seekPlaceMs = Math.round(landed - (seekTo + (at - seekHeard) * 1000));
   const skipped = await press("#bar [aria-label=Next]");
   await page.waitForFunction(async (t) => ((await window.nori.heard?.())?.freshAt ?? 0) > t, { timeout: 5000, polling: 20 }, skipped).catch(() => {});
@@ -1859,13 +1859,13 @@ async function transition(name, settings, measured = false) {
   const a = (await read({ kind: "album", id: album("First Light", "Alpha Waves") })).songs;
   const b = (await read({ kind: "album", id: album("Second Wind", "Beta Band") })).songs;
   const songs = [a[a.length - 1], b[0]];
-  await ask("play", JSON.stringify(songs), 0, false, "", "");
-  await page.waitForFunction(async (id) => JSON.parse(await window.ask("now"))?.song?.id === id, { timeout: 30000, polling: 250 }, songs[0].id);
+  await page.evaluate((songs) => window.ask("play", window.pack(songs), 0, false, "", ""), songs);
+  await page.waitForFunction(async (id) => (await window.now())?.song?.id === id, { timeout: 30000, polling: 250 }, songs[0].id);
   const t0 = Date.now();
   // The plan out of the first song; measured, one made from both songs' measurements.
   const unmeasured = measured ? ["Gapless", "EqualPowerFade"] : [];
   await page.waitForFunction(async (u) => {
-    const t = JSON.parse(await window.ask("now"))?.transition;
+    const t = (await window.now())?.transition;
     return t && !u.includes(t.kind);
   }, { timeout: 30000, polling: 250 }, unmeasured).catch(() => {});
   const first = await now();
@@ -1879,7 +1879,7 @@ async function transition(name, settings, measured = false) {
   // Listened to until the second song plays on its own: how long the two mixed, and when it took over.
   await page.waitForFunction(async () => {
     const s = (window.through ??= { mixedMs: 0, last: performance.now(), moved: false });
-    const n = JSON.parse(await window.ask("now"));
+    const n = await window.now();
     const t = performance.now();
     if (n.mixing) s.mixedMs += t - s.last;
     s.last = t;
@@ -1919,7 +1919,7 @@ const bar = (p = page) =>
     return 1 + m.m41 / e.getBoundingClientRect().width;
   });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const stateIs = (s) => page.waitForFunction(async (x) => JSON.parse(await window.ask("now")).state === x, { timeout: 10000, polling: 50 }, s);
+const stateIs = (s) => page.waitForFunction(async (x) => (await window.now()).state === x, { timeout: 10000, polling: 50 }, s);
 
 if (!only || only.includes("seekbar")) {
   // The bar runs on by itself while the song plays, holds while it is paused, and no timer runs while
@@ -1940,11 +1940,11 @@ if (!only || only.includes("seekbar")) {
   const { positionMs, volume } = await now();
   await page.hover("#bar .seek .bar");
   await page.mouse.wheel({ deltaY: -100 });
-  await page.waitForFunction(async (ms) => Math.abs(JSON.parse(await window.ask("now")).positionMs - ms) < 100, {}, positionMs + 5000);
+  await page.waitForFunction(async (ms) => Math.abs((await window.now()).positionMs - ms) < 100, {}, positionMs + 5000);
   await page.hover("#bar .vol input");
   const direction = volume >= 0.5 ? 1 : -1;
   await page.mouse.wheel({ deltaY: direction * 120 });
-  await page.waitForFunction(async (v) => Math.abs(JSON.parse(await window.ask("now")).volume - v) < 0.001, {}, volume - direction * 0.05);
+  await page.waitForFunction(async (v) => Math.abs((await window.now()).volume - v) < 0.001, {}, volume - direction * 0.05);
   await ask("volume", volume);
   expect(Math.abs((await now()).positionMs - positionMs - 5000) < 100, "scrolling over volume leaves the new seek position alone");
   await page.click("#bar [aria-label=Play]");
@@ -1984,7 +1984,7 @@ if (!only || only.includes("edit")) {
   await hash("#/playlists", "playlists");
   await page.click("#new-playlist");
   await named(name);
-  await page.waitForFunction(async (n) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlists" }))).playlists.some((p) => p.name === n), { timeout: 30000, polling: 250 }, name);
+  await page.waitForFunction(async (n) => (await window.read({ kind: "playlists" })).playlists.some((p) => p.name === n), { timeout: 30000, polling: 250 }, name);
   const made = await playlistNamed(name);
   // Three songs of an album, added from each one's menu.
   const far = album("Far Side", "Nori E2E Two");
@@ -1997,7 +1997,7 @@ if (!only || only.includes("edit")) {
     await page.type("#playlist-picker input", name);
     await page.waitForFunction((n) => [...document.querySelectorAll("#playlist-picker .row:not(.new) .text .clip:first-child")].some((t) => t.textContent.trim() === n), { timeout: 30000, polling: 100 }, name);
     await page.$$eval("#playlist-picker .row:not(.new)", (rows, n) => rows.find((r) => r.querySelector(".text .clip")?.textContent.trim() === n).click(), name);
-    await page.waitForFunction(async ([id, n]) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id }))).songs.length === n, { timeout: 30000, polling: 250 }, [made.id, i + 1]);
+    await page.waitForFunction(async ([id, n]) => (await window.read({ kind: "playlist", id })).songs.length === n, { timeout: 30000, polling: 250 }, [made.id, i + 1]);
   }
   // A song the playlist has: the picker says so and offers it nothing to add.
   await (await page.$$(".songs li button[aria-label='More']"))[0].click();
@@ -2028,17 +2028,17 @@ if (!only || only.includes("edit")) {
   await file.uploadFile(fileURLToPath(new URL("../../crates/covers/testdata/photo.jpg", import.meta.url)));
   await page.waitForFunction(() => document.querySelector("dialog.menu .preview img")?.src.startsWith("blob:"));
   await named(`${name} renamed`);
-  await page.waitForFunction(async (n) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlists" }))).playlists.some((p) => p.name === n), { timeout: 30000, polling: 250 }, `${name} renamed`);
+  await page.waitForFunction(async (n) => (await window.read({ kind: "playlists" })).playlists.some((p) => p.name === n), { timeout: 30000, polling: 250 }, `${name} renamed`);
   // The page is drawn again with the new name: its rows before that are gone.
   await page.waitForFunction((n) => document.querySelector(".hero h1")?.textContent === n, { timeout: 30000, polling: 100 }, `${name} renamed`);
   await page.waitForSelector(".songs li");
   await drag(".songs li:first-child [data-handle]", ".songs li:nth-child(2) [data-handle]");
-  await page.waitForFunction(async ([id, t]) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id }))).songs[1]?.title === t, { timeout: 30000, polling: 250 }, [made.id, added[0]]);
+  await page.waitForFunction(async ([id, t]) => (await window.read({ kind: "playlist", id })).songs[1]?.title === t, { timeout: 30000, polling: 250 }, [made.id, added[0]]);
   const reordered = await songsOf();
   await page.waitForSelector(".songs li");
   await (await page.$$(".songs li button[aria-label='More']"))[2].click();
   await pickInMenu("Remove from playlist");
-  await page.waitForFunction(async (id) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id }))).songs.length === 2, { timeout: 30000, polling: 250 }, made.id);
+  await page.waitForFunction(async (id) => (await window.read({ kind: "playlist", id })).songs.length === 2, { timeout: 30000, polling: 250 }, made.id);
   const removed = await songsOf();
   await hash(`#/search/${encodeURIComponent(name)}`, "search");
   await page.waitForSelector(`#search-top[data-title="${name} renamed"]`);
@@ -2058,7 +2058,7 @@ if (!only || only.includes("edit")) {
     const open = await page.waitForSelector(`dialog.menu .glyph[aria-label='${turned}'], .popover .glyph[aria-label='${turned}']`, { timeout: 5000 }).then(() => true, () => false);
     stayed &&= open;
     await page.waitForFunction(async (id, on) => {
-      const songs = JSON.parse(await window.ask("read", JSON.stringify({ kind: "starred" }))).songs;
+      const songs = (await window.read({ kind: "starred" })).songs;
       return songs.some((s) => s.id === id) === on;
     }, { timeout: 30000, polling: 250 }, first.id, on);
     if (on) {
@@ -2076,7 +2076,7 @@ if (!only || only.includes("edit")) {
   // Asked first, in the page's own dialog.
   await page.waitForSelector("#confirm-yes");
   await page.click("#confirm-yes");
-  await page.waitForFunction(async (id) => !JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlists" }))).playlists.some((p) => p.id === id), { timeout: 30000, polling: 250 }, made.id);
+  await page.waitForFunction(async (id) => !(await window.read({ kind: "playlists" })).playlists.some((p) => p.id === id), { timeout: 30000, polling: 250 }, made.id);
   report.edit = { added, reordered, removed, favorited, stayed, deleted: true };
   expect(added.length === 3 && reordered[1] === added[0] && reordered[0] === added[1] && removed.length === 2 && favorited && stayed, "playlists are made, filled, renamed, reordered, emptied and deleted, and hearts show on Favorites with the menu left open");
 }
@@ -2089,8 +2089,8 @@ if (!only || only.includes("stale")) {
   await noPane();
   const blue = album("First Light", "Beta Band");
   const name = `Stale ${Date.now() % 100000}`;
-  await ask("change", JSON.stringify({ kind: "createPlaylist", name, songs: (await read({ kind: "album", id: blue })).songs.slice(0, 2) }));
-  const made = await (await page.waitForFunction(async (n) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlists" }))).playlists.find((p) => p.name === n), { timeout: 30000, polling: 250 }, name)).jsonValue();
+  await ask("change", { kind: "createPlaylist", name, songs: (await read({ kind: "album", id: blue })).songs.slice(0, 2) });
+  const made = await (await page.waitForFunction(async (n) => (await window.read({ kind: "playlists" })).playlists.find((p) => p.name === n), { timeout: 30000, polling: 250 }, name)).jsonValue();
   await hash("#/settings/Servers", "settings");
   const first = await openProfile();
   const second = await addProfile();
@@ -2134,8 +2134,8 @@ if (!only || only.includes("stale")) {
   const moveFirstDown = async () => {
     const titles = await page.$$eval("#main .songs li .title", (t) => t.map((x) => x.textContent));
     await drag(".songs li:first-child [data-handle]", ".songs li:nth-child(2) [data-handle]");
-    const change = await (await page.waitForFunction(() => window.sent.map((c) => c.call === "change" && JSON.parse(c.args[0])).find((c) => c?.kind === "movePlaylistSong"), { timeout: 10000 })).jsonValue();
-    const moved = await page.waitForFunction(async (id, source, t) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id, source }))).songs[1]?.title === t, { timeout: 30000, polling: 250 }, made.id, second.id, titles[0]).then(() => true, () => false);
+    const change = await (await page.waitForFunction(() => window.sent.map((c) => c.call === "change" && window.unpack(c.args[0])).find((c) => c?.kind === "movePlaylistSong"), { timeout: 10000 })).jsonValue();
+    const moved = await page.waitForFunction(async (id, source, t) => (await window.read({ kind: "playlist", id, source })).songs[1]?.title === t, { timeout: 30000, polling: 250 }, made.id, second.id, titles[0]).then(() => true, () => false);
     return { to: change.playlist, moved };
   };
   const playlistSwap = await swap("playlist", made.id);
@@ -2144,7 +2144,7 @@ if (!only || only.includes("stale")) {
   const albumSwap = await swap("album", blue);
   // Left as found: the playlist deleted, the group and the second profile removed, the first open.
   await unwatch();
-  await ask("change", JSON.stringify({ kind: "deletePlaylist", playlist: { id: made.id, source: first.id } }));
+  await ask("change", { kind: "deletePlaylist", playlist: { id: made.id, source: first.id } });
   await hash("#/settings/Servers", "settings");
   await removeProfile(group.id);
   // The group in use gone, the first opens and the list is drawn again over it.
@@ -2176,7 +2176,7 @@ if (!only || only.includes("historyswitch")) {
     const post = Worker.prototype.postMessage;
     Object.assign(window, { firstPages: [], nextPages: [], unfake: () => (Worker.prototype.postMessage = post) });
     Worker.prototype.postMessage = function (m, ...rest) {
-      const q = m?.call === "read" ? JSON.parse(m.args[0]) : null;
+      const q = m?.call === "read" ? window.unpack(m.args[0]) : null;
       if (q?.kind !== "history") return post.call(this, m, ...rest);
       const answer = (value, error) => this.onmessage({ data: error === undefined ? { id: m.id, value: JSON.stringify(value) } : { id: m.id, error } });
       if (q.after) window.nextPages.push(answer);
@@ -2224,8 +2224,8 @@ if (!only || only.includes("switch")) {
   const first = await openProfile();
   const name = `Switch ${Date.now() % 100000}`;
   const far = album("Far Side", "Nori E2E Two");
-  await ask("change", JSON.stringify({ kind: "createPlaylist", name, songs: (await read({ kind: "album", id: far })).songs.slice(0, 2) }));
-  const made = await (await page.waitForFunction(async (n) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlists" }))).playlists.find((p) => p.name === n), { timeout: 30000, polling: 250 }, name)).jsonValue();
+  await ask("change", { kind: "createPlaylist", name, songs: (await read({ kind: "album", id: far })).songs.slice(0, 2) });
+  const made = await (await page.waitForFunction(async (n) => (await window.read({ kind: "playlists" })).playlists.find((p) => p.name === n), { timeout: 30000, polling: 250 }, name)).jsonValue();
   const second = await addProfile();
   await switchTo(first.id);
   await profilesListed(2, first.id);
@@ -2246,9 +2246,9 @@ if (!only || only.includes("switch")) {
   await page.$eval("dialog input.field", (f) => (f.value = ""));
   await page.type("dialog input.field", `${name} again`);
   await page.keyboard.press("Enter");
-  const renamedAfter = await page.waitForFunction(async (id, n) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "playlist", id }))).playlist?.name === n, { timeout: 30000, polling: 250 }, made.id, `${name} again`).then(() => true, () => false);
+  const renamedAfter = await page.waitForFunction(async (id, n) => (await window.read({ kind: "playlist", id })).playlist?.name === n, { timeout: 30000, polling: 250 }, made.id, `${name} again`).then(() => true, () => false);
   await hash("#/settings/Servers", "settings");
-  await ask("change", JSON.stringify({ kind: "deletePlaylist", playlist: { id: made.id } }));
+  await ask("change", { kind: "deletePlaylist", playlist: { id: made.id } });
   await switchTo(first.id);
   await profilesListed(2, first.id);
   await removeProfile(second.id);
@@ -2344,7 +2344,7 @@ if (!only || only.includes("crash")) {
   await heardFor(3, (await facts()).heard);
   const was = await now();
   await crashPlayer();
-  await page.waitForFunction(async () => JSON.parse(await window.ask("now")).positionMs > window.nori.restartedAt.ms + 1500, { timeout: 30000, polling: 250 });
+  await page.waitForFunction(async () => (await window.now()).positionMs > window.nori.restartedAt.ms + 1500, { timeout: 30000, polling: 250 });
   const back = await now();
   report.crash = { song: [was.song?.title, back.song?.title], ms: [was.positionMs, back.positionMs], state: back.state, said: (await facts()).restartedAt };
   expect(back.song?.id === was.song?.id && back.positionMs >= was.positionMs && back.state === "Playing", "after a crash the player plays on at the song and place it was");
@@ -2376,12 +2376,12 @@ if (!only || only.includes("reopen")) {
   // A page closed while it plays comes back with its queue, paused at the song and place it left.
   await playAlbum(album("Second Wind", "Alpha Waves"), 1);
   await ask("seek", 20000);
-  await page.waitForFunction(async () => JSON.parse(await window.ask("now")).positionMs > 23000, { timeout: 30000, polling: 100 });
+  await page.waitForFunction(async () => (await window.now()).positionMs > 23000, { timeout: 30000, polling: 100 });
   const previousVolume = (await now()).volume;
   await ask("volume", 0.27);
   const was = await now();
   await page.reload({ waitUntil: "load" });
-  await page.waitForFunction(async () => window.nori?.playerReadyAt !== undefined && JSON.parse(await window.ask("now"))?.song, { timeout: 60000, polling: 250 });
+  await page.waitForFunction(async () => window.nori?.playerReadyAt !== undefined && (await window.now())?.song, { timeout: 60000, polling: 250 });
   const back = await now();
   expect(Math.abs(back.volume - 0.27) < 0.001, "the browser restores its volume before playback resumes");
   await ask("volume", previousVolume);
@@ -2474,7 +2474,7 @@ if (!only || only.includes("visitor")) {
     const firstSoundMs = Date.now() - t0;
     await heardFor(3, await guest.evaluate(() => window.nori.heard()), guest);
     const heard = await guest.evaluate(() => window.nori.heard());
-    const playing = JSON.parse(await guest.evaluate(() => window.ask("now")));
+    const playing = await guest.evaluate(() => window.now());
     const hasArt = (selector) => guest.waitForFunction((s) => document.querySelector(s)?.naturalWidth > 0, { timeout: 5000 }, selector).then(() => true, () => false);
     expect(await hasArt(".hero .art img") && await hasArt("#bar .art img"), "a share shows the playlist and playing song's pictures");
     const offers = [];
@@ -2491,7 +2491,7 @@ if (!only || only.includes("visitor")) {
     for (const [field, words] of [["url", new URL(url).origin], ["user", "admin"], ["password", "admin"]]) await (await guest.waitForSelector(`#add-profile [data-field="${field}"]`)).type(words);
     await guest.click("#add-profile-add");
     await guest.waitForFunction(() => window.nori.page === "home" && window.nori.albums > 0 && !document.querySelector("#wait-add-profile"), { timeout: 30000, polling: 200 }).catch(() => {});
-    const saved = JSON.parse(await guest.evaluate(() => window.ask("profiles"))).saved;
+    const saved = (await callWorker(guest, "profiles")).saved;
     report.visitor = { ...shown, firstSoundMs, dry: heard.dry, state: playing.state, offers, saved: saved.map((p) => p.label) };
     expect(shown.title === "Second Wind" && shown.songs > 1, "a public link opens on a page of nori's own without a profile");
     expect(playing.state === "Playing" && heard.dry === 0, "its songs play from the link alone");
@@ -2587,7 +2587,7 @@ async function slowStart(at) {
   const before = await p.evaluate(() => window.nori.heard());
   await heardFor(20, before, p);
   const after = await p.evaluate(() => window.nori.heard());
-  const n = JSON.parse(await p.evaluate(() => window.ask("now")));
+  const n = await p.evaluate(() => window.now());
   await p.close();
   return { firstSoundMs, song: n.song?.title, heardS: Math.round(after.seconds - before.seconds), dry: after.dry - before.dry, underruns: n.underruns };
 }

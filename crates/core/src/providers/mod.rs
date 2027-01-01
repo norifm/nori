@@ -25,12 +25,11 @@ use std::sync::Arc;
 
 pub use subsonic::lockout::Login;
 pub use subsonic::login_check;
-pub(crate) use subsonic::rows::RowEdit;
 
 use crate::browse::ProfileRules;
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
-use crate::settings::{ProfilePlace, SavedServer, ServerKind, ServerList};
+use crate::settings::{ProfilePlace, ProfileRow, SavedServer, ServerKind, ServerList};
 pub use nori_sync::SignInCopy;
 pub use nori_remote::wire::GuestStreams;
 use crate::stream::{Stream, StreamQuality};
@@ -152,7 +151,7 @@ pub trait Provider: Send + Sync {
     }
 
     /// Sends a queued change in this provider's format. Subsonic handles its own native requests.
-    async fn send_pending(&self, _client: &Client, _endpoint: &str, _params: &mut Vec<(String, String)>) -> NetResult<()> {
+    async fn send_pending(&self, _client: &Client, _endpoint: &str, _params: &mut subsonic::server::PendingParams) -> NetResult<()> {
         Err(nowhere("queued write"))
     }
 
@@ -903,6 +902,26 @@ impl Kinds {
         self.companions.clone()
     }
 
+    /// [`Kinds::waits`] for a profile already held by the client.
+    pub fn profile_wait(&self, profile: &SavedServer) -> Option<ProfileWait> {
+        let ServerKind::Plugin { id } = &profile.kind else { return None };
+        if nori_remote::lan::guest_secret(&profile.api_key).is_some() {
+            return None;
+        }
+        #[cfg(feature = "plugins")]
+        if let Some(p) = &self.plugins {
+            return match p.installed().into_iter().find(|i| i.manifest.id == *id) {
+                None => Some(ProfileWait::Install),
+                Some(i) if !i.runs_here() => Some(if p.asks_before_updates() { ProfileWait::UpdateByUser } else { ProfileWait::Update }),
+                Some(_) if p.runs(id) => None,
+                Some(_) if p.all_off() => Some(ProfileWait::PluginsOn),
+                Some(_) => Some(ProfileWait::TurnOn),
+            };
+        }
+        let _ = id;
+        Some(ProfileWait::NoPlugins)
+    }
+
     /// The system's language, as a tag.
     pub(crate) fn system_locale(&self) -> String {
         self.locale.read().clone().unwrap_or_else(crate::settings::system_locale_from_env)
@@ -1066,23 +1085,7 @@ impl Kinds {
     /// What saved `profile` waits for before it opens here; None for one that opens. A LAN jam's guest
     /// profile opens through its host, whatever its kind.
     pub fn waits(&self, profile: SavedServer) -> Option<ProfileWait> {
-        let ServerKind::Plugin { id } = profile.kind else { return None };
-        if nori_remote::lan::guest_secret(&profile.api_key).is_some() {
-            return None;
-        }
-        #[cfg(feature = "plugins")]
-        if let Some(p) = &self.plugins {
-            let has = |list: Vec<nori_plugins::Installed>| list.iter().any(|i| i.manifest.id == id);
-            return match p.installed().into_iter().find(|i| i.manifest.id == id) {
-                None => Some(ProfileWait::Install),
-                Some(i) if !i.runs_here() => Some(if p.asks_before_updates() { ProfileWait::UpdateByUser } else { ProfileWait::Update }),
-                Some(_) if has(p.running()) => None,
-                Some(_) if p.all_off() => Some(ProfileWait::PluginsOn),
-                Some(_) => Some(ProfileWait::TurnOn),
-            };
-        }
-        let _ = id;
-        Some(ProfileWait::NoPlugins)
+        self.profile_wait(&profile)
     }
 
     /// Whether the add form can be sent.
@@ -1148,38 +1151,26 @@ impl Kinds {
 
     /// The profile a login saves ([`server_for_login`]).
     pub fn login_profile(&self, list: ServerList, profile: SavedServer) -> SavedServer {
-        server_for_login(&self.or_subsonic(&profile.kind).info(), list, profile)
+        server_for_login(&self.or_subsonic(&profile.kind).info(), &list.servers, profile)
     }
 
     /// Logging in with `profile` adds one to `list`, rather than logging in to one saved.
     pub fn adds_profile(&self, list: ServerList, profile: SavedServer) -> bool {
-        let id = self.login_profile(list.clone(), profile).id;
-        !list.servers.iter().any(|s| s.id == id)
+        saved_for_login(&self.or_subsonic(&profile.kind).info(), &list.servers, &profile).is_none()
     }
 }
 
-/// The profile a login saves. A login saves what its form holds over the saved profile it is
-/// ([`over_saved`]): the saved one with its id, else the saved one of its kind with the same address and
-/// user, which a new profile for that account takes over, keeping the saved one's name if the form's is
-/// empty. A kind whose form asks no address has nothing to tell its profiles apart by, so each new
-/// profile is one more (an account each).
-fn server_for_login(info: &ProviderInfo, list: ServerList, profile: SavedServer) -> SavedServer {
-    if let Some(saved) = list.servers.iter().find(|s| s.id == profile.id) {
-        return over_saved(info, saved, profile);
+/// An edit matches by id first. A new login can take over an account only on a provider
+/// whose form asks for its address.
+fn saved_for_login<'a>(info: &ProviderInfo, servers: &'a [SavedServer], form: &SavedServer) -> Option<&'a SavedServer> {
+    let saved = servers.iter().find(|s| s.id == form.id);
+    // A Quick Connect code has no username until approval. Several synced
+    // profiles at this address may be waiting for different accounts.
+    let unnamed = form.kind == ServerKind::Jellyfin && form.user.trim().is_empty();
+    if saved.is_some() || unnamed || !info.asks(FormField::Address) {
+        return saved;
     }
-    let same = |s: &&SavedServer| {
-        // A Quick Connect code has no username until approval. Several synced
-        // profiles at this address may be waiting for different accounts.
-        s.kind == profile.kind && !(profile.kind == ServerKind::Jellyfin && profile.user.trim().is_empty())
-            && info.asks(FormField::Address) && address(&s.url) == address(&profile.url) && s.user.trim().eq_ignore_ascii_case(profile.user.trim())
-    };
-    match list.servers.iter().find(same) {
-        Some(saved) => {
-            let name = if profile.name.trim().is_empty() { saved.name.clone() } else { profile.name.clone() };
-            SavedServer { name, own_address: saved.own_address, ..over_saved(info, saved, profile) }
-        }
-        None => profile,
-    }
+    servers.iter().find(|s| s.kind == form.kind && same_address(&s.url, &form.url) && s.user.trim().eq_ignore_ascii_case(form.user.trim()))
 }
 
 /// Key on a member's media requests, used to select its network policy when two
@@ -1194,34 +1185,31 @@ pub fn profile_media_key(profile: &SavedServer) -> String {
 }
 
 /// An address as two forms may write it.
-fn address(url: &str) -> String {
-    url.trim().trim_end_matches('/').to_ascii_lowercase()
+fn same_address(a: &str, b: &str) -> bool {
+    a.trim().trim_end_matches('/').eq_ignore_ascii_case(b.trim().trim_end_matches('/'))
 }
 
-/// `form` saved over profile `saved`. What the profile keeps besides its form stays as saved, as other
-/// pages may have changed it while the form was open: its id (and so its library and downloads), music
-/// folders, bitrate cap, icon and the picture the user picked, account (its user, when the form does not
-/// ask it, and picture), scrobbling, Sync this profile, and whether its address is this device's own, unless
-/// the form gives it another one.
-fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> SavedServer {
-    let moved = address(&form.url) != address(&saved.url) || address(&form.alt_url) != address(&saved.alt_url);
+/// Keep the profile's id and settings changed elsewhere while the form was open.
+/// A new login to the same account also keeps its name when the form leaves it blank.
+fn server_for_login(info: &ProviderInfo, servers: &[SavedServer], mut form: SavedServer) -> SavedServer {
+    let Some(saved) = saved_for_login(info, servers, &form) else { return form };
+    let editing = form.id == saved.id;
+    if !editing && form.name.trim().is_empty() {
+        form.name.clone_from(&saved.name);
+    }
+    let moved = !same_address(&form.url, &saved.url) || !same_address(&form.alt_url, &saved.alt_url);
     // A changed server must not silently receive the previous server's guest credentials.
-    let mut form = form;
     if moved && form.jam_password == saved.jam_password {
         form.jam_user.clear();
         form.jam_password.clear();
     }
-    let api_key = if form.kind == ServerKind::Jellyfin && form.api_key.is_empty() && form.password.is_empty()
-        && !moved && form.user == saved.user {
-        saved.api_key.clone()
-    } else {
-        form.api_key
-    };
+    if !moved && form.kind == ServerKind::Jellyfin && form.api_key.is_empty() && form.password.is_empty() && form.user == saved.user {
+        form.api_key.clone_from(&saved.api_key);
+    }
     SavedServer {
-        api_key,
         id: saved.id.clone(),
         sync_off: saved.sync_off,
-        own_address: if moved { form.own_address } else { saved.own_address },
+        own_address: if editing && moved { form.own_address } else { saved.own_address },
         user: if info.asks(FormField::User) { form.user } else { saved.user.clone() },
         music_folder_ids: saved.music_folder_ids.clone(),
         alt_max_bit_rate: saved.alt_max_bit_rate,
@@ -1239,7 +1227,7 @@ fn over_saved(info: &ProviderInfo, saved: &SavedServer, form: SavedServer) -> Sa
 /// the profile saved already for it takes it in ([`server_for_login`]), and its provider checks it
 /// ([`Kinds::check_login`]). The profile kept.
 pub async fn log_in(kinds: &Kinds, transport: Arc<dyn Transport>, settings: &Arc<crate::settings_store::Settings>, form: SavedServer, how: crate::settings::SignIn) -> NetResult<SavedServer> {
-    let draft = settings.prefs(|p| kinds.login_profile(ServerList { servers: p.servers.clone(), active_server_id: p.active_server_id.clone() }, form));
+    let draft = settings.prefs(|p| server_for_login(&kinds.or_subsonic(&form.kind).info(), &p.servers, form));
     let profile = kinds.check_login(transport, settings.clone(), draft).await?;
     let kept = settings.update(|prefs| {
         let checked = crate::settings::checked_profile_looks(prefs.servers.clone(), profile.clone());
@@ -1332,15 +1320,20 @@ pub enum ProfileDrop {
 /// on a guest, or, itself in a group, on a profile.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_drop(servers: Vec<SavedServer>, id: String, onto: String) -> Option<ProfileDrop> {
+    profile_drop_in(&servers, &id, &onto)
+}
+
+/// [`profile_drop`] for clients checking several targets against the same list.
+pub fn profile_drop_in(servers: &[SavedServer], id: &str, onto: &str) -> Option<ProfileDrop> {
     let target = servers.iter().find(|s| s.id == onto)?;
-    if id == onto || !groupable(&servers, &id) {
+    if id == onto || !groupable(servers, id) {
         return None;
     }
-    let lone = |p: &str| crate::settings::profile_group(servers.clone(), p.to_string()).is_none();
-    match target.is_group() {
-        true => (!target.members.contains(&id)).then_some(ProfileDrop::Into),
-        false => (groupable(&servers, &onto) && lone(&onto) && lone(&id)).then_some(ProfileDrop::NewGroup),
+    if target.is_group() {
+        return (!target.members.iter().any(|m| m == id)).then_some(ProfileDrop::Into);
     }
+    let lone = |p| crate::settings::groups_of(servers, p).next().is_none();
+    (groupable(servers, onto) && lone(onto) && lone(id)).then_some(ProfileDrop::NewGroup)
 }
 
 /// Where saved profile `id`'s Move to group offers to put it: each group it is not in, after its
@@ -1348,14 +1341,18 @@ pub fn profile_drop(servers: Vec<SavedServer>, id: String, onto: String) -> Opti
 /// jam's guest: a group never goes into a group.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_places(servers: Vec<SavedServer>, id: String) -> Vec<ProfilePlace> {
-    if !groupable(&servers, &id) {
+    profile_places_in(&servers, &id)
+}
+
+/// [`profile_places`] for clients that already hold the profile list.
+pub fn profile_places_in(servers: &[SavedServer], id: &str) -> Vec<ProfilePlace> {
+    if !groupable(servers, id) {
         return Vec::new();
     }
-    let groups = servers.iter().filter(|g| g.is_group() && !g.members.contains(&id)).map(|g| ProfilePlace::Group { group: g.id.clone(), before: None });
-    let alone = crate::settings::profile_group(servers.clone(), id.clone()).map(|left| {
-        let listed = crate::settings::profiles_listed(servers.clone());
-        let after = listed.iter().position(|s| s.id == left.id).map_or(listed.len(), |at| at + 1);
-        ProfilePlace::Alone { before: listed.get(after).map(|s| s.id.clone()) }
+    let groups = servers.iter().filter(|g| g.is_group() && !g.members.iter().any(|m| m == id)).map(|g| ProfilePlace::Group { group: g.id.clone(), before: None });
+    let alone = crate::settings::groups_of(servers, id).next().map(|left| {
+        let next = crate::settings::listed(servers).skip_while(|s| s.id != left.id).nth(1);
+        ProfilePlace::Alone { before: next.map(|s| s.id.clone()) }
     });
     groups.chain(alone).collect()
 }
@@ -1379,22 +1376,31 @@ pub struct ProfileSlot {
 /// goes only among the listed, past the members of a group it is held over. None for one not saved.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_slot(servers: Vec<SavedServer>, folded: Vec<String>, id: String, above: u32, under: bool) -> Option<ProfileSlot> {
+    profile_slot_in(&servers, &folded, &id, above, under)
+}
+
+/// [`profile_slot`] while dragging a row over the same list of saved profiles.
+pub fn profile_slot_in(servers: &[SavedServer], folded: &[String], id: &str, above: u32, under: bool) -> Option<ProfileSlot> {
     servers.iter().find(|s| s.id == id)?;
-    let all = crate::settings::profile_rows(&servers, &folded);
-    let moves = |r: &&crate::settings::ProfileRow| r.id != id && r.group.as_deref() != Some(id.as_str());
-    let rows: Vec<&crate::settings::ProfileRow> = all.iter().filter(moves).collect();
-    let above = (above as usize).min(rows.len());
+    let all = crate::settings::profile_rows(servers, folded);
+    Some(slot_in(servers, folded, &all, id, above as usize, under))
+}
+
+fn slot_in(servers: &[SavedServer], folded: &[String], all: &[ProfileRow], id: &str, above: usize, under: bool) -> ProfileSlot {
+    let moves = |r: &&ProfileRow| r.id != id && r.group.as_deref() != Some(id);
+    let rows: Vec<&ProfileRow> = all.iter().filter(moves).collect();
+    let above = above.min(rows.len());
     let (over, below) = (above.checked_sub(1).map(|at| rows[at]), rows.get(above).copied());
     let out = under && below.is_none();
-    let slot = |to, at: usize| Some(ProfileSlot { to, at: at as u32 });
+    let slot = |to, at: usize| ProfileSlot { to, at: at as u32 };
     // Where it is: its group's row, or its own among the listed, whatever the rows around it would say.
     let home = all.iter().take_while(|r| r.id != id).filter(moves).count();
     let here = all.iter().find(|r| r.id == id).filter(|_| above == home && !out);
     // The folder a row is in or opens: a member's group, or an open group's own row.
-    let folder = |r: &crate::settings::ProfileRow| r.group.clone().or_else(|| servers.iter().any(|g| g.id == r.id && g.is_group() && !folded.contains(&g.id)).then(|| r.id.clone()));
+    let folder = |r: &ProfileRow| r.group.clone().or_else(|| servers.iter().any(|g| g.id == r.id && g.is_group() && !folded.contains(&g.id)).then(|| r.id.clone()));
     let inside = match here {
         Some(row) => row.group.clone(),
-        None if !groupable(&servers, &id) || out => None,
+        None if !groupable(servers, id) || out => None,
         None => below.and_then(|b| b.group.clone()).or_else(|| over.and_then(folder)),
     };
     if let Some(group) = inside {
@@ -1407,17 +1413,18 @@ pub fn profile_slot(servers: Vec<SavedServer>, folded: Vec<String>, id: String, 
 /// Where saved profile `id`, dragged `by` rows (down +) on the profiles page with the folders `folded` shut,
 /// or moved `by` rows with keys, goes ([`profile_slot`]): past the last row, out of the last folder. None
 /// where that is where it stands.
-pub fn profile_moved_by(servers: &[SavedServer], folded: &[String], id: &str, by: i32) -> Option<crate::settings::ProfilePlace> {
+pub fn profile_moved_by(servers: &[SavedServer], folded: &[String], id: &str, by: i32) -> Option<ProfilePlace> {
     let rows = crate::settings::profile_rows(servers, folded);
     let home = rows.iter().position(|r| r.id == id)?;
     let to = (home as i32 + by).clamp(0, rows.len() as i32 - 1) as usize;
     // The rows over it there, which a group held carries its members past.
-    let others = |rows: &[crate::settings::ProfileRow]| rows.iter().filter(|r| r.id != id && r.group.as_deref() != Some(id)).count() as u32;
+    let others = |rows: &[ProfileRow]| rows.iter().filter(|r| r.id != id && r.group.as_deref() != Some(id)).count();
     let above = if by > 0 { others(&rows[..=to]) } else { others(&rows[..to]) };
     // Only a move past the last row goes under the list, out of the last folder.
     let under = by > 0 && home as i32 + by >= rows.len() as i32;
-    let slot = |above, under| profile_slot(servers.to_vec(), folded.to_vec(), id.to_string(), above, under).map(|s| s.to);
-    slot(above, under).filter(|to| slot(others(&rows[..home]), false).as_ref() != Some(to))
+    let slot = |above, under| slot_in(servers, folded, &rows, id, above, under).to;
+    let to = slot(above, under);
+    (to != slot(others(&rows[..home]), false)).then_some(to)
 }
 
 /// Every request a profile's provider has nowhere to send: not an I/O failure, so a write is dropped,
@@ -1501,7 +1508,7 @@ impl Core {
     /// Subsonic server ([`Provider::subsonic_api`]), or it plays from several sources, which no one
     /// server has.
     pub(crate) fn lan_only(&self) -> bool {
-        !self.provider().subsonic_api() || !self.others().is_empty()
+        !self.provider().subsonic_api() || !self.sources.read().is_empty()
     }
 
     /// The provider of the profile in use.
@@ -1527,12 +1534,15 @@ impl Core {
     /// Makes `kind`'s provider the profile's, unless it is already: its state (a session, streams
     /// resolved) lasts as long as the profile. A jam host's answering for `kind` is not it.
     pub(crate) fn install_kind(&self, kind: ServerKind) -> nori_model::Result<Arc<dyn Provider>> {
-        let installed = self.provider.read().kind == kind && !self.provider.read().hosted;
-        if !installed {
-            let p = self.kinds.read().provider(&kind).ok_or_else(|| crate::CoreError::NoProvider { kind: kind.id().to_string() })?;
-            self.install(kind, p);
+        {
+            let installed = self.provider.read();
+            if installed.kind == kind && !installed.hosted {
+                return Ok(installed.provider.clone());
+            }
         }
-        Ok(self.provider())
+        let provider = self.kinds.read().provider(&kind).ok_or_else(|| crate::CoreError::NoProvider { kind: kind.id().to_string() })?;
+        self.install(kind, provider.clone());
+        Ok(provider)
     }
 }
 
@@ -1648,13 +1658,7 @@ impl Client {
 
     /// The file song `id`'s source plays it from.
     pub(crate) fn source_file(&self, id: &crate::ItemKey) -> Option<local::SongFile> {
-        match &id.source {
-            None => self.core.provider().file(self, &id.id),
-            Some(source) => {
-                let c = self.core.source(source)?;
-                c.core.provider().file(&c, &id.id)
-            }
-        }
+        self.in_song_source(id, |c| c.core.provider().file(c, &id.id)).flatten()
     }
 
     /// What opens the profile's stream addresses at the URLs they are served at; None when they are
@@ -1929,8 +1933,9 @@ impl Client {
 
     /// The music folders the profile reads, the same for the same ones in any order.
     fn folders_named(&self) -> String {
-        let mut ids = self.profile.read().music_folder_ids.clone();
-        ids.sort();
+        let profile = self.profile.read();
+        let mut ids: Vec<_> = profile.music_folder_ids.iter().map(String::as_str).collect();
+        ids.sort_unstable();
         ids.join("\n")
     }
 
@@ -2404,10 +2409,12 @@ mod tests {
         let list = ServerList { servers: vec![kept.clone()], active_server_id: "a1".into() };
         let form = saved("new", ServerKind::Subsonic, "HTTPS://music.example.com/ ", "Ann");
         let k = Kinds::builtin();
+        assert!(!k.adds_profile(list.clone(), form.clone()));
         let login = k.login_profile(list.clone(), form.clone());
         assert_eq!((login.id.as_str(), login.name.as_str(), login.music_folder_ids.as_slice(), login.alt_max_bit_rate, login.user.as_str(), login.icon), ("a1", "Home", &["3".to_string()][..], 96, "Ann", icon));
         assert_eq!(login.scrobblers, scrobblers);
         let stranger = saved("s", ServerKind::Subsonic, "https://music.example.com", "bob");
+        assert!(k.adds_profile(list.clone(), stranger.clone()));
         assert_eq!(k.login_profile(list.clone(), stranger.clone()), stranger);
         let elsewhere = saved("e", ServerKind::Subsonic, "https://other.example.com", "ann");
         assert_eq!(k.login_profile(list.clone(), elsewhere.clone()), elsewhere);
@@ -2446,7 +2453,7 @@ mod tests {
         let signed_in = saved("p1", signs_in.kind.clone(), "", "ann");
         let list = ServerList { servers: vec![signed_in], active_server_id: "p1".into() };
         let opened_signed_out = SavedServer { name: "Mine".into(), ..saved("p1", signs_in.kind.clone(), "", "") };
-        assert_eq!(server_for_login(&signs_in, list, opened_signed_out).user, "ann");
+        assert_eq!(server_for_login(&signs_in, &list.servers, opened_signed_out).user, "ann");
     }
 
     /// A kind that asks no address (a service's account) takes a profile per login.
@@ -2456,8 +2463,8 @@ mod tests {
         let first = saved("a1", info.kind.clone(), "", "");
         let list = ServerList { servers: vec![first.clone()], active_server_id: "a1".into() };
         let second = saved("a2", info.kind.clone(), "", "");
-        assert_eq!(server_for_login(&info, list.clone(), second.clone()), second);
-        assert_eq!(server_for_login(&info, list, first.clone()), first);
+        assert_eq!(server_for_login(&info, &list.servers, second.clone()), second);
+        assert_eq!(server_for_login(&info, &list.servers, first.clone()), first);
     }
 
     /// A login to a saved server keeps that profile's library, music folder, bitrate cap and place in the

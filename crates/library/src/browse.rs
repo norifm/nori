@@ -39,7 +39,7 @@ pub enum HomeShelf {
     Songs { sort: String, descending: bool, limit: u32 },
 }
 
-fn shelf(row: HomeRow) -> HomeShelf {
+pub fn shelf(row: HomeRow) -> HomeShelf {
     let albums = |sort, follows_stars| HomeShelf::Albums { sort, size: SHELF, follows_stars };
     match row {
         HomeRow::Recent => albums(AlbumSort::Recent, false),
@@ -79,10 +79,9 @@ pub fn home_shapes(rows: Vec<HomeRow>) -> Vec<HomeShape> {
     let mut last = HomeShape::Cards;
     rows.into_iter()
         .map(|row| {
-            last = match shelf(row) {
-                _ if last != HomeShape::Cards => HomeShape::Cards,
-                HomeShelf::Songs { .. } => HomeShape::Songs,
-                _ if row == HomeRow::Recent => HomeShape::Tiles,
+            last = match (last, row) {
+                (HomeShape::Cards, HomeRow::TopSongs) => HomeShape::Songs,
+                (HomeShape::Cards, HomeRow::Recent) => HomeShape::Tiles,
                 _ => HomeShape::Cards,
             };
             last
@@ -152,15 +151,8 @@ pub fn playlist_is_shared(playlist: &Playlist, user: Option<String>) -> bool {
 /// Separates `playlists` into the account's own and those `shared` says are another's, preserving each
 /// group's order.
 pub fn split_playlists(playlists: Vec<Playlist>, shared: impl Fn(&Playlist) -> bool) -> SplitPlaylists {
-    let mut out = SplitPlaylists::default();
-    for p in playlists {
-        if shared(&p) {
-            out.shared.push(p);
-        } else {
-            out.mine.push(p);
-        }
-    }
-    out
+    let (shared, mine) = playlists.into_iter().partition(shared);
+    SplitPlaylists { mine, shared }
 }
 
 /// The Library page's sections: All where the profile keeps favorites or playlists, then every one it
@@ -174,7 +166,7 @@ pub fn library_sections_shown(offered: Vec<LibrarySection>) -> Vec<LibrarySectio
 /// The cached answers a manual refresh drops, so it reaches the server.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn home_refresh_drops() -> Vec<String> {
-    ["page:albums/", "page:playlists", "page:starred", "page:home"].map(String::from).to_vec()
+    ["page:albums/", "page:playlists", "page:starred", "page:home"].into_iter().map(String::from).collect()
 }
 
 // ---- long lists ---------------------------------------------------------------
@@ -212,7 +204,29 @@ pub fn song_page_repeats(listed: &[Song], page: &[Song]) -> bool {
     !page.is_empty() && page.iter().all(|s| listed.contains(&(&s.source, &s.id)))
 }
 
-// ---- album orders -------------------------------------------------------------
+// ---- list orders -------------------------------------------------------------
+
+// UniFFI reads the enums and exported functions from source. Keep just the Rust lookups together.
+macro_rules! sort_orders {
+    ($sort:ident { $($variant:ident => $name:literal, $way:ident;)+ }) => {
+        impl $sort {
+            const ALL: &'static [Self] = &[$(Self::$variant,)+];
+            pub const ORDERS: &'static [(&'static str, SortDirection)] = &[$(($name, SortDirection::$way),)+];
+
+            pub fn name(self) -> &'static str {
+                match self { $(Self::$variant => $name,)+ }
+            }
+
+            pub fn of_name(name: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|s| s.name() == name)
+            }
+
+            fn direction(self) -> SortDirection {
+                match self { $(Self::$variant => SortDirection::$way,)+ }
+            }
+        }
+    };
+}
 
 /// The album grid's orders: those `getAlbumList2` knows, and ByArtist drawn as a row per artist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -233,40 +247,37 @@ pub enum AlbumSort {
     NewReleases,
 }
 
-impl AlbumSort {
-    const ALL: [AlbumSort; 11] = [
-        AlbumSort::Newest, AlbumSort::Recent, AlbumSort::Frequent, AlbumSort::Random, AlbumSort::ByName, AlbumSort::ByArtist,
-        AlbumSort::ArtistRows, AlbumSort::Starred, AlbumSort::ByGenre, AlbumSort::ByYear, AlbumSort::NewReleases,
-    ];
+sort_orders! {
+    AlbumSort {
+        Newest => "newest", Descending;
+        Recent => "recent", Descending;
+        Frequent => "frequent", Descending;
+        Random => "random", Shuffled;
+        ByName => "alphabeticalByName", Ascending;
+        ByArtist => "alphabeticalByArtist", Ascending;
+        ArtistRows => "artistRows", Ascending;
+        Starred => "starred", Descending;
+        ByGenre => "byGenre", Ascending;
+        ByYear => "byYear", Descending;
+        NewReleases => "newReleases", Descending;
+    }
+}
 
-    /// The `type` the server is asked for.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn album_sort_direction(sort: AlbumSort) -> SortDirection {
+    sort.direction()
+}
+
+impl AlbumSort {
+    const OFFERED: [Self; 7] = [Self::ByName, Self::ArtistRows, Self::ByYear, Self::Newest, Self::Recent, Self::Frequent, Self::Random];
+
+    /// The two client-side orders share a server `type` with the order they build on.
     pub fn api(self) -> &'static str {
         match self {
-            AlbumSort::Newest => "newest",
-            AlbumSort::Recent => "recent",
-            AlbumSort::Frequent => "frequent",
-            AlbumSort::Random => "random",
-            AlbumSort::ByName => "alphabeticalByName",
-            AlbumSort::ByArtist | AlbumSort::ArtistRows => "alphabeticalByArtist",
-            AlbumSort::Starred => "starred",
-            AlbumSort::ByGenre => "byGenre",
-            AlbumSort::ByYear | AlbumSort::NewReleases => "byYear",
+            Self::ArtistRows => Self::ByArtist.name(),
+            Self::NewReleases => Self::ByYear.name(),
+            _ => self.name(),
         }
-    }
-
-    /// The name it is kept and offered under: the server's `type`, except for orders the server
-    /// has no `type` of their own for.
-    pub fn name(self) -> &'static str {
-        match self {
-            AlbumSort::ArtistRows => "artistRows",
-            AlbumSort::NewReleases => "newReleases",
-            s => s.api(),
-        }
-    }
-
-    /// The order called `name` (a stored, car folder's or client's name for it).
-    pub fn of_name(name: &str) -> Option<AlbumSort> {
-        AlbumSort::ALL.into_iter().find(|s| s.name() == name)
     }
 }
 
@@ -276,15 +287,7 @@ impl AlbumSort {
 /// any of these, as on the songs list.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn album_sorts() -> Vec<AlbumSort> {
-    vec![
-        AlbumSort::ByName,
-        AlbumSort::ArtistRows,
-        AlbumSort::ByYear,
-        AlbumSort::Newest,
-        AlbumSort::Recent,
-        AlbumSort::Frequent,
-        AlbumSort::Random,
-    ]
+    AlbumSort::OFFERED.to_vec()
 }
 
 /// The artists list's orders: alphabetical, last listened, most played, or the favorites first (the
@@ -298,36 +301,23 @@ pub enum ArtistSort {
     Favorite,
 }
 
-impl ArtistSort {
-    const ALL: [ArtistSort; 4] = [ArtistSort::ByName, ArtistSort::Recent, ArtistSort::Frequent, ArtistSort::Favorite];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            ArtistSort::ByName => "name",
-            ArtistSort::Recent => "recent",
-            ArtistSort::Frequent => "frequent",
-            ArtistSort::Favorite => "favorite",
-        }
-    }
-
-    pub fn of_name(name: &str) -> Option<ArtistSort> {
-        ArtistSort::ALL.into_iter().find(|s| s.name() == name)
+sort_orders! {
+    ArtistSort {
+        ByName => "name", Ascending;
+        Recent => "recent", Descending;
+        Frequent => "frequent", Descending;
+        Favorite => "favorite", Descending;
     }
 }
 
-/// The artists list's orders offered, in their order; the client names each.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn artist_sort_direction(sort: ArtistSort) -> SortDirection {
+    sort.direction()
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn artist_sorts() -> Vec<ArtistSort> {
     ArtistSort::ALL.to_vec()
-}
-
-/// The way the artists list runs in `sort`: names from A, recency and plays from the most.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn artist_sort_direction(sort: ArtistSort) -> SortDirection {
-    match sort {
-        ArtistSort::ByName => SortDirection::Ascending,
-        ArtistSort::Recent | ArtistSort::Frequent | ArtistSort::Favorite => SortDirection::Descending,
-    }
 }
 
 /// The playlists list's orders: alphabetical, last listened, or the favorites first (the sealed, the
@@ -340,35 +330,22 @@ pub enum PlaylistSort {
     Favorite,
 }
 
-impl PlaylistSort {
-    const ALL: [PlaylistSort; 3] = [PlaylistSort::ByName, PlaylistSort::Recent, PlaylistSort::Favorite];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            PlaylistSort::ByName => "name",
-            PlaylistSort::Recent => "recent",
-            PlaylistSort::Favorite => "favorite",
-        }
-    }
-
-    pub fn of_name(name: &str) -> Option<PlaylistSort> {
-        PlaylistSort::ALL.into_iter().find(|s| s.name() == name)
+sort_orders! {
+    PlaylistSort {
+        ByName => "name", Ascending;
+        Recent => "recent", Descending;
+        Favorite => "favorite", Descending;
     }
 }
 
-/// The playlists list's orders offered, in their order; the client names each.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_sort_direction(sort: PlaylistSort) -> SortDirection {
+    sort.direction()
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn playlist_sorts() -> Vec<PlaylistSort> {
     PlaylistSort::ALL.to_vec()
-}
-
-/// The way the playlists list runs in `sort`: names from A, last listened from the newest.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn playlist_sort_direction(sort: PlaylistSort) -> SortDirection {
-    match sort {
-        PlaylistSort::ByName => SortDirection::Ascending,
-        PlaylistSort::Recent | PlaylistSort::Favorite => SortDirection::Descending,
-    }
 }
 
 // ---- a playlist's own songs -------------------------------------------------
@@ -390,32 +367,21 @@ pub enum PlaylistSongSort {
     Length,
 }
 
-impl PlaylistSongSort {
-    const ALL: [PlaylistSongSort; 7] = [
-        PlaylistSongSort::Custom,
-        PlaylistSongSort::Title,
-        PlaylistSongSort::Artist,
-        PlaylistSongSort::Album,
-        PlaylistSongSort::Added,
-        PlaylistSongSort::Favorite,
-        PlaylistSongSort::Length,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            PlaylistSongSort::Custom => "custom",
-            PlaylistSongSort::Title => "title",
-            PlaylistSongSort::Artist => "artist",
-            PlaylistSongSort::Album => "album",
-            PlaylistSongSort::Added => "added",
-            PlaylistSongSort::Favorite => "favorite",
-            PlaylistSongSort::Length => "length",
-        }
+sort_orders! {
+    PlaylistSongSort {
+        Custom => "custom", Ascending;
+        Title => "title", Ascending;
+        Artist => "artist", Ascending;
+        Album => "album", Ascending;
+        Added => "added", Descending;
+        Favorite => "favorite", Descending;
+        Length => "length", Descending;
     }
+}
 
-    pub fn of_name(name: &str) -> Option<PlaylistSongSort> {
-        PlaylistSongSort::ALL.into_iter().find(|s| s.name() == name)
-    }
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn playlist_song_sort_direction(sort: PlaylistSongSort) -> SortDirection {
+    sort.direction()
 }
 
 /// How a playlist's songs are shown and played. Each playlist keeps its own.
@@ -452,21 +418,11 @@ pub fn playlist_song_order_own(order: PlaylistSongOrder) -> bool {
     order.is_own()
 }
 
-/// The way a playlist's songs run in `sort`: the playlist's own order and names from the start, dates
-/// from the newest and lengths from the longest.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn playlist_song_sort_direction(sort: PlaylistSongSort) -> SortDirection {
-    match sort {
-        PlaylistSongSort::Custom | PlaylistSongSort::Title | PlaylistSongSort::Artist | PlaylistSongSort::Album => SortDirection::Ascending,
-        PlaylistSongSort::Added | PlaylistSongSort::Favorite | PlaylistSongSort::Length => SortDirection::Descending,
-    }
-}
-
 /// What a tap on `picked` does to a playlist's songs in `now` ([`sort_picked`]): the order already
 /// chosen turns around, and another starts its own way. Every order can turn around.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn playlist_song_order_picked(now: PlaylistSongOrder, picked: PlaylistSongSort) -> PlaylistSongOrder {
-    if picked == now.sort { PlaylistSongOrder { sort: picked, reversed: !now.reversed } } else { PlaylistSongOrder { sort: picked, reversed: false } }
+    PlaylistSongOrder { sort: picked, reversed: picked == now.sort && !now.reversed }
 }
 
 /// The order `playlist`'s songs were left in, its own order the first time or after a stored value is
@@ -522,7 +478,7 @@ fn playlist_song_sorts(count: usize, dated: bool, order: PlaylistSongOrder) -> V
     if count < 2 && order.is_own() {
         return Vec::new();
     }
-    PlaylistSongSort::ALL.into_iter().filter(|&s| s != PlaylistSongSort::Favorite || dated || order.sort == s).collect()
+    PlaylistSongSort::ALL.iter().copied().filter(|&s| s != PlaylistSongSort::Favorite || dated || order.sort == s).collect()
 }
 
 fn playlist_places(songs: &[Song], order: PlaylistSongOrder) -> Vec<u32> {
@@ -580,34 +536,21 @@ pub enum GenreSort {
     ByName,
 }
 
-impl GenreSort {
-    const ALL: [GenreSort; 2] = [GenreSort::Songs, GenreSort::ByName];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            GenreSort::Songs => "songs",
-            GenreSort::ByName => "name",
-        }
-    }
-
-    pub fn of_name(name: &str) -> Option<GenreSort> {
-        GenreSort::ALL.into_iter().find(|s| s.name() == name)
+sort_orders! {
+    GenreSort {
+        Songs => "songs", Descending;
+        ByName => "name", Ascending;
     }
 }
 
-/// The genres list's orders offered, in their order; the client names each.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn genre_sort_direction(sort: GenreSort) -> SortDirection {
+    sort.direction()
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn genre_sorts() -> Vec<GenreSort> {
     GenreSort::ALL.to_vec()
-}
-
-/// The way the genres list runs in `sort`: song counts from the most, names from A.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn genre_sort_direction(sort: GenreSort) -> SortDirection {
-    match sort {
-        GenreSort::Songs => SortDirection::Descending,
-        GenreSort::ByName => SortDirection::Ascending,
-    }
 }
 
 fn cmp_genre(name_a: &str, songs_a: u32, name_b: &str, songs_b: u32, sort: GenreSort, reversed: bool) -> std::cmp::Ordering {
@@ -643,32 +586,20 @@ pub enum DecadeSort {
     Decade,
 }
 
-impl DecadeSort {
-    const ALL: [DecadeSort; 1] = [DecadeSort::Decade];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            DecadeSort::Decade => "decade",
-        }
-    }
-
-    pub fn of_name(name: &str) -> Option<DecadeSort> {
-        DecadeSort::ALL.into_iter().find(|s| s.name() == name)
+sort_orders! {
+    DecadeSort {
+        Decade => "decade", Descending;
     }
 }
 
-/// The decades list's orders offered, in their order; the client names each ("Decade").
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn decade_sort_direction(sort: DecadeSort) -> SortDirection {
+    sort.direction()
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn decade_sorts() -> Vec<DecadeSort> {
     DecadeSort::ALL.to_vec()
-}
-
-/// The way the decades list runs in `sort`: the newest first.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn decade_sort_direction(sort: DecadeSort) -> SortDirection {
-    match sort {
-        DecadeSort::Decade => SortDirection::Descending,
-    }
 }
 
 /// Orders the whole of `decades` by `sort`: the newest first, the oldest first while `reversed`.
@@ -691,16 +622,6 @@ pub enum SortDirection {
     Shuffled,
 }
 
-/// The way the album grid runs in `sort`: names from A, counts and dates from the most.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn album_sort_direction(sort: AlbumSort) -> SortDirection {
-    match sort {
-        AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::ByGenre => SortDirection::Ascending,
-        AlbumSort::Newest | AlbumSort::Recent | AlbumSort::Frequent | AlbumSort::Starred | AlbumSort::ByYear | AlbumSort::NewReleases => SortDirection::Descending,
-        AlbumSort::Random => SortDirection::Shuffled,
-    }
-}
-
 /// One entry of the list settings (`listPrefs`): which order a long list was left in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -716,12 +637,6 @@ const PLAYLISTS_SORT_KEY: &str = "playlists.sort";
 const GENRES_SORT_KEY: &str = "genres.sort";
 const LIBRARY_SORT_KEY: &str = "library.sort";
 const SONGS_VIEW_KEY: &str = "songs.view";
-const LIBRARY_REVERSED_KEY: &str = "library.reversed";
-const ALBUMS_REVERSED_KEY: &str = "albums.reversed";
-const SONGS_REVERSED_KEY: &str = "songs.reversed";
-const ARTISTS_REVERSED_KEY: &str = "artists.reversed";
-const PLAYLISTS_REVERSED_KEY: &str = "playlists.reversed";
-const GENRES_REVERSED_KEY: &str = "genres.reversed";
 
 /// A long list whose order can be chosen and turned around.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -748,11 +663,7 @@ pub struct SortPick {
 /// name says (titles from A, the newest first).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn sort_picked(now: SortPick, picked: u32, reversible: bool) -> SortPick {
-    if picked == now.order {
-        SortPick { order: picked, reversed: now.reversed != reversible }
-    } else {
-        SortPick { order: picked, reversed: false }
-    }
+    SortPick { order: picked, reversed: picked == now.order && now.reversed != reversible }
 }
 
 /// The way a list runs: its order's own (`natural`), turned around while `reversed`.
@@ -783,12 +694,44 @@ pub fn sort_reversed_kept(list: SortedList, reversed: bool) -> ListPref {
 
 fn reversed_key(list: SortedList) -> &'static str {
     match list {
-        SortedList::Albums => ALBUMS_REVERSED_KEY,
-        SortedList::Songs => SONGS_REVERSED_KEY,
-        SortedList::Artists => ARTISTS_REVERSED_KEY,
-        SortedList::Playlists => PLAYLISTS_REVERSED_KEY,
-        SortedList::Genres => GENRES_REVERSED_KEY,
-        SortedList::Library => LIBRARY_REVERSED_KEY,
+        SortedList::Albums => "albums.reversed",
+        SortedList::Songs => "songs.reversed",
+        SortedList::Artists => "artists.reversed",
+        SortedList::Playlists => "playlists.reversed",
+        SortedList::Genres => "genres.reversed",
+        SortedList::Library => "library.reversed",
+    }
+}
+
+/// The lists whose first menu entry is their default. Album grids follow the separate
+/// indexed and server rules in [`AlbumOrder`].
+#[derive(Clone, Copy)]
+pub struct SortMenu {
+    list: SortedList,
+    key: &'static str,
+    pub all: &'static [(&'static str, SortDirection)],
+}
+
+impl SortMenu {
+    pub const SONGS: Self = Self { list: SortedList::Songs, key: SONGS_SORT_KEY, all: SongSort::ORDERS };
+    pub const ARTISTS: Self = Self { list: SortedList::Artists, key: ARTISTS_SORT_KEY, all: ArtistSort::ORDERS };
+    pub const PLAYLISTS: Self = Self { list: SortedList::Playlists, key: PLAYLISTS_SORT_KEY, all: PlaylistSort::ORDERS };
+    pub const GENRES: Self = Self { list: SortedList::Genres, key: GENRES_SORT_KEY, all: GenreSort::ORDERS };
+    pub const LIBRARY: Self = Self { list: SortedList::Library, key: LIBRARY_SORT_KEY, all: LibrarySort::ORDERS };
+
+    pub fn saved(self, prefs: &std::collections::HashMap<String, String>) -> SortPick {
+        let order = prefs.get(self.key).and_then(|name| self.all.iter().position(|s| s.0 == name)).unwrap_or(0);
+        SortPick { order: order as u32, reversed: reversed_saved(prefs, self.list) }
+    }
+
+    /// Reject a name outside the menu before changing either preference.
+    pub fn pick(self, prefs: &mut std::collections::HashMap<String, String>, name: &str) -> Option<SortPick> {
+        let at = self.all.iter().position(|s| s.0 == name)?;
+        let pick = sort_picked(self.saved(prefs), at as u32, self.all[at].1 != SortDirection::Shuffled);
+        let direction = sort_reversed_kept(self.list, pick.reversed);
+        prefs.insert(self.key.into(), name.into());
+        prefs.insert(direction.key, direction.value);
+        Some(pick)
     }
 }
 
@@ -843,38 +786,24 @@ pub enum LibrarySort {
     Random,
 }
 
-impl LibrarySort {
-    const ALL: [LibrarySort; 5] = [LibrarySort::Favorite, LibrarySort::Recent, LibrarySort::Frequent, LibrarySort::ByName, LibrarySort::Random];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            LibrarySort::Favorite => "favorite",
-            LibrarySort::Recent => "recent",
-            LibrarySort::Frequent => "frequent",
-            LibrarySort::ByName => "name",
-            LibrarySort::Random => "random",
-        }
-    }
-
-    pub fn of_name(name: &str) -> Option<LibrarySort> {
-        LibrarySort::ALL.into_iter().find(|s| s.name() == name)
+sort_orders! {
+    LibrarySort {
+        Favorite => "favorite", Descending;
+        Recent => "recent", Descending;
+        Frequent => "frequent", Descending;
+        ByName => "name", Ascending;
+        Random => "random", Shuffled;
     }
 }
 
-/// The All page's orders offered, in their order; the client names each.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn library_sort_direction(sort: LibrarySort) -> SortDirection {
+    sort.direction()
+}
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn library_sorts() -> Vec<LibrarySort> {
     LibrarySort::ALL.to_vec()
-}
-
-/// The way the All page runs in `sort`: names from A, the rest from the most.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn library_sort_direction(sort: LibrarySort) -> SortDirection {
-    match sort {
-        LibrarySort::ByName => SortDirection::Ascending,
-        LibrarySort::Favorite | LibrarySort::Recent | LibrarySort::Frequent => SortDirection::Descending,
-        LibrarySort::Random => SortDirection::Shuffled,
-    }
 }
 
 /// The All page's order as it was left (Favorite the first time). Played and A–Z, kept from when it was
@@ -901,6 +830,14 @@ pub enum SongsView {
 
 impl SongsView {
     const ALL: [SongsView; 3] = [SongsView::Albums, SongsView::Artists, SongsView::Songs];
+
+    fn offered(self, summary: &ScopeSummary) -> bool {
+        match self {
+            Self::Albums => summary.albums > 0,
+            Self::Artists => summary.artists > 0,
+            Self::Songs => summary.albums > 0 || summary.artists > 0,
+        }
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -955,17 +892,7 @@ pub fn scoped(scope: LibraryFilter, filter: LibraryFilter) -> LibraryFilter {
 /// and its songs; none without either (or without an offline index), the songs then being all it shows.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn songs_views(summary: &ScopeSummary) -> Vec<SongsView> {
-    let mut views: Vec<SongsView> = Vec::new();
-    if summary.albums > 0 {
-        views.push(SongsView::Albums);
-    }
-    if summary.artists > 0 {
-        views.push(SongsView::Artists);
-    }
-    if !views.is_empty() {
-        views.push(SongsView::Songs);
-    }
-    views
+    SongsView::ALL.into_iter().filter(|v| v.offered(summary)).collect()
 }
 
 /// The view pages of songs were left in, Albums the first time: what one sketches while it reads.
@@ -977,7 +904,7 @@ pub fn songs_view_saved(prefs: std::collections::HashMap<String, String>) -> Son
 /// The view a page holding `summary` shows: `saved` ([`songs_view_saved`]) where it offers that, else its songs.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn songs_view_shown(saved: SongsView, summary: &ScopeSummary) -> SongsView {
-    if songs_views(summary).contains(&saved) { saved } else { SongsView::Songs }
+    if saved.offered(summary) { saved } else { SongsView::Songs }
 }
 
 /// The list setting that remembers the view a page of songs was left in.
@@ -992,7 +919,7 @@ pub fn songs_view_kept(view: SongsView) -> ListPref {
 pub fn album_sort_saved(prefs: std::collections::HashMap<String, String>) -> AlbumSort {
     match prefs.get(ALBUMS_SORT_KEY).and_then(|n| AlbumSort::of_name(n)) {
         Some(AlbumSort::ByArtist) => AlbumSort::ArtistRows,
-        Some(kept) if album_sorts().contains(&kept) => kept,
+        Some(kept) if AlbumSort::OFFERED.contains(&kept) => kept,
         _ => AlbumSort::ByName,
     }
 }
@@ -1062,6 +989,54 @@ pub struct LibraryFilter {
     pub find: String,
 }
 
+/// A single pick in the Albums or Songs filter. Choosing a year sets both ends of the range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+#[serde(rename_all = "camelCase")]
+pub enum FilterField {
+    Genre,
+    Year,
+    Grouping,
+    Mood,
+    ReleaseType,
+    Compilation,
+}
+
+impl FilterField {
+    pub const ALL: [Self; 6] = [Self::Genre, Self::Year, Self::Grouping, Self::Mood, Self::ReleaseType, Self::Compilation];
+
+    pub fn current(self, filter: &LibraryFilter) -> Option<std::borrow::Cow<'_, str>> {
+        use std::borrow::Cow;
+        match self {
+            Self::Genre => filter.genre.as_deref().map(Cow::Borrowed),
+            Self::Year => (filter.year_from > 0).then(|| Cow::Owned(filter.year_from.to_string())),
+            Self::Grouping => filter.grouping.as_deref().map(Cow::Borrowed),
+            Self::Mood => filter.mood.as_deref().map(Cow::Borrowed),
+            Self::ReleaseType => filter.release_type.as_deref().map(Cow::Borrowed),
+            Self::Compilation => filter.compilation.map(|yes| Cow::Borrowed(if yes { "1" } else { "0" })),
+        }
+    }
+
+    pub fn set(self, filter: &mut LibraryFilter, value: &str) {
+        let text = || (!value.is_empty()).then(|| value.to_owned());
+        match self {
+            Self::Genre => filter.genre = text(),
+            Self::Year => {
+                let y = value.parse::<u32>().unwrap_or(0);
+                (filter.year_from, filter.year_to) = (y, y);
+            }
+            Self::Grouping => filter.grouping = text(),
+            Self::Mood => filter.mood = text(),
+            Self::ReleaseType => filter.release_type = text(),
+            Self::Compilation => filter.compilation = match value {
+                "1" => Some(true),
+                "0" => Some(false),
+                _ => None,
+            },
+        }
+    }
+}
+
 impl LibraryFilter {
     /// Whether Find holds words.
     pub fn finds(&self) -> bool {
@@ -1070,12 +1045,7 @@ impl LibraryFilter {
 
     /// Whether nothing is picked in the Filter; Find's words are no part of it.
     pub fn is_empty(&self) -> bool {
-        self.genre.is_none()
-            && self.year_to == 0
-            && self.grouping.is_none()
-            && self.mood.is_none()
-            && self.compilation.is_none()
-            && self.release_type.is_none()
+        self.count() == 0
     }
 
     pub fn count(&self) -> u32 {
@@ -1098,10 +1068,8 @@ pub fn library_filter_count(filter: LibraryFilter) -> u32 {
     filter.count()
 }
 
-/// Distinct metadata values present in the offline index, offered by the library filter UI.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-#[serde(default, rename_all = "camelCase")]
+/// Distinct tags in the index, before preparing the filter menu.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LibraryFacets {
     pub genres: Vec<String>,
     pub years: Vec<u32>,
@@ -1111,20 +1079,40 @@ pub struct LibraryFacets {
     pub has_compilations: bool,
 }
 
+/// Values for one picker. The client supplies the translated Any and compilation labels.
+/// An empty list still has a row when its active value disappeared during a sync.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct FilterFacet {
+    pub field: FilterField,
+    pub values: Vec<String>,
+    pub searchable: bool,
+}
+
 impl LibraryFacets {
-    pub fn is_empty(&self) -> bool {
-        self.genres.is_empty()
-            && self.years.is_empty()
-            && self.groupings.is_empty()
-            && self.moods.is_empty()
-            && self.release_types.is_empty()
-            && !self.has_compilations
+    pub fn into_choices(self, albums: bool) -> Vec<FilterFacet> {
+        use FilterField::*;
+        let mut choices = Vec::with_capacity(if albums { 6 } else { 4 });
+        let mut add = |field, values: Vec<String>| {
+            let searchable = filter_search_offered(values.len() as u32 + 1);
+            choices.push(FilterFacet { field, values, searchable });
+        };
+        add(Genre, self.genres);
+        add(Year, self.years.into_iter().map(|year| year.to_string()).collect());
+        add(Grouping, self.groupings);
+        add(Mood, self.moods);
+        if albums {
+            add(ReleaseType, self.release_types);
+            add(Compilation, if self.has_compilations { vec!["1".into(), "0".into()] } else { vec![] });
+        }
+        choices
     }
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn library_facets_empty(facets: LibraryFacets) -> bool {
-    facets.is_empty()
+pub fn filter_picked(mut filter: LibraryFilter, field: FilterField, value: Option<String>) -> LibraryFilter {
+    field.set(&mut filter, value.as_deref().unwrap_or_default());
+    filter
 }
 
 /// Minimum number of choices in a picker before showing a search field.
@@ -1142,10 +1130,35 @@ pub fn filter_value_matches(label: &str, query: &str) -> bool {
     choice_matcher(query)(label)
 }
 
-fn choice_matcher(query: &str) -> impl Fn(&str) -> bool {
-    let plain = |t: &str| crate::search::folded(&crate::merged::plain(t));
-    let q = plain(query);
-    move |label| q.is_empty() || plain(label).contains(&q)
+/// Normalize the query once when searching many choices.
+pub fn choice_matcher(query: &str) -> impl Fn(&str) -> bool {
+    let q = choice_key(query);
+    move |label| q.is_empty() || choice_key(label).contains(&q)
+}
+
+pub fn choice_key(text: &str) -> String {
+    let plain = crate::merged::plain(text);
+    if plain.is_ascii() { plain } else { crate::search::folded(&plain) }
+}
+
+/// Hold a long picker's normalized labels while it is open. Only the query and matching
+/// positions cross the binding as the listener types.
+#[cfg_attr(feature = "ffi", derive(uniffi::Object))]
+pub struct ChoiceIndex {
+    keys: Vec<String>,
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl ChoiceIndex {
+    #[cfg_attr(feature = "ffi", uniffi::constructor)]
+    pub fn new(labels: Vec<String>) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self { keys: labels.iter().map(|s| choice_key(s)).collect() })
+    }
+
+    pub fn matching(&self, query: String) -> Vec<u32> {
+        let q = choice_key(&query);
+        self.keys.iter().enumerate().filter(|(_, key)| key.contains(&q)).map(|(i, _)| i as u32).collect()
+    }
 }
 
 /// Original indices of the choices visible after a search.
@@ -1157,14 +1170,14 @@ pub fn matching_choices(labels: Vec<String>, query: &str) -> Vec<u32> {
 
 /// The songs list's order as it was left (by title the first time), by [`song_sorts`] name.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn song_sort_saved(prefs: std::collections::HashMap<String, String>) -> String {
-    prefs.get(SONGS_SORT_KEY).filter(|n| SONG_SORTS.iter().any(|s| s.0 == n.as_str())).cloned().unwrap_or_else(|| SONG_SORTS[0].0.into())
+pub fn song_sort_saved(prefs: std::collections::HashMap<String, String>) -> SongSort {
+    prefs.get(SONGS_SORT_KEY).and_then(|n| SongSort::of_name(n)).unwrap_or(SongSort::Title)
 }
 
 /// The list setting that remembers the songs list's order.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn song_sort_kept(name: String) -> ListPref {
-    ListPref { key: SONGS_SORT_KEY.into(), value: name }
+pub fn song_sort_kept(sort: SongSort) -> ListPref {
+    ListPref { key: SONGS_SORT_KEY.into(), value: sort.name().into() }
 }
 
 // ---- the library ----------------------------------------------------------------
@@ -1381,38 +1394,45 @@ pub fn browse_paging() -> Paging {
     Paging { albums: ALBUM_PAGE, songs: SONG_PAGE, history: HISTORY_PAGE }
 }
 
-/// An order of the "all songs" list: `name` is stored and passed back, `key` is the field sorted on.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct SongSortOption {
-    pub name: String,
-    pub key: String,
-    pub descending: bool,
+/// The library's song orders, in menu order. Names are also used in saved preferences and requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum SongSort {
+    Title,
+    Artist,
+    Album,
+    Year,
+    Added,
+    Recent,
+    Plays,
+    Longest,
 }
 
-/// Newest, recently played, longest and most played read from the top, the rest from A.
-pub const SONG_SORTS: [(&str, &str, bool); 8] = [
-    ("TITLE", "title", false),
-    ("ARTIST", "artist", false),
-    ("ALBUM", "album", false),
-    ("YEAR", "year", true),
-    ("ADDED", "created", true),
-    ("RECENT", "played", true),
-    ("PLAYS", "playCount", true),
-    ("LONGEST", "duration", true),
-];
-
-pub fn song_sorts() -> Vec<SongSortOption> {
-    SONG_SORTS.iter().map(|(name, key, descending)| SongSortOption { name: (*name).into(), key: (*key).into(), descending: *descending }).collect()
-}
-
-/// The way the songs list runs in the order kept as `name`; an order it does not know runs from A.
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn song_sort_direction(name: String) -> SortDirection {
-    match SONG_SORTS.iter().find(|(n, _, _)| *n == name) {
-        Some((_, _, true)) => SortDirection::Descending,
-        _ => SortDirection::Ascending,
+sort_orders! {
+    SongSort {
+        Title => "TITLE", Ascending;
+        Artist => "ARTIST", Ascending;
+        Album => "ALBUM", Ascending;
+        Year => "YEAR", Descending;
+        Added => "ADDED", Descending;
+        Recent => "RECENT", Descending;
+        Plays => "PLAYS", Descending;
+        Longest => "LONGEST", Descending;
     }
+}
+
+pub fn song_sorts() -> &'static [SongSort] {
+    SongSort::ALL
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn song_sort_direction(sort: SongSort) -> SortDirection {
+    sort.direction()
+}
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn folder_sort_direction(sort: crate::pages::FolderSort) -> SortDirection {
+    if sort == crate::pages::FolderSort::Longest { SortDirection::Descending } else { SortDirection::Ascending }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1711,7 +1731,7 @@ mod tests {
     #[test]
     fn album_orders_run_the_way_the_songs_list_does() {
         for (album, song) in [(AlbumSort::ByName, "TITLE"), (AlbumSort::ArtistRows, "ARTIST"), (AlbumSort::ByYear, "YEAR"), (AlbumSort::Newest, "ADDED"), (AlbumSort::Recent, "RECENT"), (AlbumSort::Frequent, "PLAYS")] {
-            assert_eq!(album_sort_direction(album), song_sort_direction(song.into()), "{album:?}");
+            assert_eq!(album_sort_direction(album), song_sort_direction(SongSort::of_name(song).unwrap()), "{album:?}");
         }
         assert_eq!(artist_sort_direction(ArtistSort::ByName), SortDirection::Ascending);
         assert_eq!(artist_sort_direction(ArtistSort::Recent), SortDirection::Descending);
@@ -1924,10 +1944,10 @@ mod tests {
         let favorites = album_sort_kept(AlbumSort::Starred);
         assert_eq!(album_sort_saved(HashMap::from([(favorites.key, favorites.value)])), AlbumSort::ByName, "favorites are a filter now");
         assert_eq!(AlbumSort::ArtistRows.api(), "alphabeticalByArtist");
-        assert_eq!(song_sort_saved(HashMap::new()), "TITLE");
-        assert_eq!(song_sort_saved(HashMap::from([("songs.sort".to_string(), "PLAYS".to_string())])), "PLAYS");
-        assert_eq!(song_sort_saved(HashMap::from([("songs.sort".to_string(), "GONE".to_string())])), "TITLE");
-        assert_eq!(song_sort_kept("YEAR".into()), ListPref { key: "songs.sort".into(), value: "YEAR".into() });
+        assert_eq!(song_sort_saved(HashMap::new()), SongSort::Title);
+        assert_eq!(song_sort_saved(HashMap::from([("songs.sort".to_string(), "PLAYS".to_string())])), SongSort::Plays);
+        assert_eq!(song_sort_saved(HashMap::from([("songs.sort".to_string(), "GONE".to_string())])), SongSort::Title);
+        assert_eq!(song_sort_kept(SongSort::Year), ListPref { key: "songs.sort".into(), value: "YEAR".into() });
     }
 
     #[test]
@@ -1985,6 +2005,38 @@ mod tests {
     }
 
     #[test]
+    fn sort_menus_restore_typed_orders_and_reject_unknown_picks() {
+        let mut prefs = std::collections::HashMap::new();
+        for menu in [SortMenu::SONGS, SortMenu::ARTISTS, SortMenu::PLAYLISTS, SortMenu::GENRES, SortMenu::LIBRARY] {
+            for &(name, direction) in menu.all.iter().rev() {
+                let picked = menu.pick(&mut prefs, name).unwrap();
+                assert_eq!(picked, menu.saved(&prefs));
+                assert_eq!(menu.all[picked.order as usize].0, name);
+                assert!(!picked.reversed);
+                assert_eq!(menu.pick(&mut prefs, name).unwrap().reversed, direction != SortDirection::Shuffled);
+            }
+            let before = prefs.clone();
+            assert!(menu.pick(&mut prefs, "missing").is_none());
+            assert_eq!(prefs, before);
+        }
+        assert_eq!(song_sort_saved(prefs.clone()), SongSort::Title);
+        assert!(sort_reversed_saved(prefs, SortedList::Songs));
+    }
+
+    #[test]
+    fn changing_one_filter_keeps_the_others_and_find() {
+        let mut filter = LibraryFilter { find: "live".into(), ..Default::default() };
+        FilterField::Genre.set(&mut filter, "Jazz");
+        FilterField::Year.set(&mut filter, "1994");
+        FilterField::Compilation.set(&mut filter, "0");
+        assert_eq!((filter.year_from, filter.year_to, filter.compilation), (1994, 1994, Some(false)));
+        assert_eq!(FilterField::Compilation.current(&filter).as_deref(), Some("0"));
+        let filter = filter_picked(filter, FilterField::Year, None);
+        let filter = filter_picked(filter, FilterField::Compilation, None);
+        assert_eq!(filter, LibraryFilter { genre: Some("Jazz".into()), find: "live".into(), ..Default::default() });
+    }
+
+    #[test]
     fn filter_value_search() {
         assert!(!filter_search_offered(FILTER_SEARCH_MIN - 1));
         assert!(filter_search_offered(FILTER_SEARCH_MIN));
@@ -1994,7 +2046,12 @@ mod tests {
         assert!(filter_value_matches("1994", "94"));
         assert!(!filter_value_matches("Ambient", "jazz"));
         assert!(filter_value_matches("Białas", "bialas"));
-        assert_eq!(matching_choices(vec!["Automatic".into(), "Türkiye".into()], "turk"), [1]);
+        let labels = vec!["Automatic".into(), "Türkiye".into(), "Rock ’n’ Roll".into(), "Białas".into()];
+        assert_eq!(matching_choices(labels.clone(), "turk"), [1]);
+        let index = ChoiceIndex::new(labels.clone());
+        for query in ["turk", "rock 'n'", " BIALAS ", "", "absent"] {
+            assert_eq!(index.matching(query.into()), matching_choices(labels.clone(), query));
+        }
     }
 
     #[test]

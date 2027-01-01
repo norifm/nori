@@ -57,6 +57,7 @@ import dev.nori.music.app.vm.CardItem
 import dev.nori.music.app.vm.cards
 import dev.nori.music.app.vm.HomeViewModel
 import dev.nori.music.ffi.settings.HomeRow
+import dev.nori.music.ffi.ShelfItems
 import dev.nori.music.ffi.library.HomeShape
 import dev.nori.music.ffi.model.Album
 
@@ -210,15 +211,16 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
                         val s = ui.rows.getOrNull(place.at.toInt()) ?: return@forEach
                         if (s.isEmpty) return@forEach
                         // Songs as rows in columns and the albums played lately as tiles, where the core shapes them so.
-                        val shape = ui.shapes.getOrNull(place.at.toInt())
-                        when (s) {
-                            is dev.nori.music.app.vm.Shelf.Albums ->
-                                if (shape == HomeShape.TILES) tileShelf(say.homeRow(s.row), s.albums, vm, s.row.name, claimFirst())
-                                else shelf(say.homeRow(s.row), s.albums, vm, s.row.name, first = claimFirst())
-                            is dev.nori.music.app.vm.Shelf.Playlists -> playlistShelf(say.homeRow(s.row), s.playlists, vm, s.row.name, first = claimFirst())
-                            is dev.nori.music.app.vm.Shelf.Songs ->
-                                if (shape == HomeShape.SONGS) songColumns(say.homeRow(s.row), s.songs, vm, actions, s.origin, s.row.name, first = claimFirst())
-                                else songShelf(say.homeRow(s.row), s.songs, vm, actions, s.origin, s.row.name, first = claimFirst())
+                        val title = say.homeRow(s.row)
+                        when (val items = s.items) {
+                            is ShelfItems.Albums ->
+                                if (s.shape == HomeShape.TILES) tileShelf(title, items.v, vm, s.row.name, claimFirst())
+                                else shelf(title, items.v, vm, s.row.name, first = claimFirst())
+                            is ShelfItems.Playlists -> playlistShelf(title, items.v, vm, s.row.name, first = claimFirst())
+                            is ShelfItems.Songs ->
+                                if (s.shape == HomeShape.SONGS) songColumns(title, items.v, vm, actions, s.origin, s.row.name, first = claimFirst())
+                                else songShelf(title, items.v, vm, actions, s.origin, s.row.name, first = claimFirst())
+                            null -> Unit
                         }
                     }
                 }

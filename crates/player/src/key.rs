@@ -34,18 +34,25 @@ impl ItemKey {
     /// The key as one string, where only a string crosses (a platform player's item id, a stored row, a
     /// cache key): the id alone for the profile's own source, so nothing stored before changes meaning.
     pub fn text(&self) -> Cow<'_, str> {
-        match &self.source {
-            None => Cow::Borrowed(&self.id),
-            Some(source) => Cow::Owned(format!("{}{}{source}", self.id, Self::SOURCE_MARK)),
+        Self::text_for(&self.id, self.source.as_deref())
+    }
+
+    /// Write a record's key without copying its fields into an owned key first.
+    pub fn text_for<'a>(id: &'a str, source: Option<&str>) -> Cow<'a, str> {
+        match source {
+            None => Cow::Borrowed(id),
+            Some(source) => Cow::Owned(format!("{id}{}{source}", Self::SOURCE_MARK)),
         }
+    }
+
+    pub fn parts(text: &str) -> (&str, Option<&str>) {
+        text.split_once(Self::SOURCE_MARK).map_or((text, None), |(id, source)| (id, Some(source)))
     }
 
     /// The key [`ItemKey::text`] wrote.
     pub fn from_text(text: &str) -> ItemKey {
-        match text.split_once(Self::SOURCE_MARK) {
-            Some((id, source)) => ItemKey { source: Some(source.to_string()), id: id.to_string() },
-            None => ItemKey::own(text),
-        }
+        let (id, source) = Self::parts(text);
+        ItemKey { source: source.map(String::from), id: id.to_string() }
     }
 }
 
@@ -73,6 +80,7 @@ mod tests {
             (ItemKey { source: Some("yt".into()), id: "s:1/x".into() }, "s:1/x\u{1f}yt"),
         ] {
             assert_eq!(key.text(), text);
+            assert_eq!(ItemKey::parts(text), (key.id.as_str(), key.source.as_deref()));
             assert_eq!(ItemKey::from_text(text), key, "{text}");
         }
         assert_ne!(ItemKey::own("1"), ItemKey { source: Some("b".into()), id: "1".into() }, "one id, two sources");

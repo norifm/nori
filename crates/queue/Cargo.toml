@@ -19,9 +19,9 @@ ffi = ["dep:uniffi", "nori-model/ffi", "nori-db/ffi", "nori-net/ffi", "nori-libr
 # Time, read the same way natively and in a browser.
 nori-time = { path = "../time" }
 uniffi = { workspace = true, optional = true }
-parking_lot = "0.13"
+parking_lot.workspace = true
 # "Keep playing" remembers what it picked, in the app's database.
-rusqlite = { version = "0.40", features = ["bundled", "functions"] }
+rusqlite = { workspace = true, features = ["bundled", "functions"] }
 nori-model = { path = "../model" }
 nori-db = { path = "../db" }
 nori-net = { path = "../net" }

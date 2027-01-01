@@ -54,6 +54,9 @@ import dev.nori.music.app.vm.CardItem
 import dev.nori.music.ffi.lyrics.LyricsNow
 import dev.nori.music.ffi.model.Artist
 import dev.nori.music.ffi.model.Playlist
+import dev.nori.music.ffi.library.SongAction
+import dev.nori.music.ffi.library.SongMenuItem
+import dev.nori.music.ffi.library.SongMenuPlace
 import dev.nori.music.ffi.model.Song
 
 /**
@@ -70,24 +73,22 @@ private fun Item(text: String, icon: ImageVector? = null, enabled: Boolean = tru
 /** What a song's menu shows: its sheet, or one of what comes up over it. */
 private enum class MenuStage { MENU, PLAYLIST, DETAILS, SLEEP, LYRICS }
 
+/**
+ * Only the player's menu has sleep and lyrics: they belong to the evening, not to a song in a list.
+ * [Row.page] is the album or artist page it was opened on, which it does not offer to go to; a playlist
+ * row can offer removal at its original position.
+ */
+sealed interface SongTarget {
+    val song: Song
+    data class Row(override val song: Song, val page: dev.nori.music.ffi.model.PageOrigin?, val remove: dev.nori.music.app.vm.RemoveFromPlaylist?) : SongTarget
+    data class Player(override val song: Song) : SongTarget
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SongMenu(
-    /** The song the menu is for; null closes it (it slides away showing the last one). */
-    song: Song?,
-    actions: ActionsViewModel,
-    onDismiss: () -> Unit,
-    /**
-     * Set when the player's own ⋯ opened this. The sleep timer is a property of the evening, not of
-     * the song, so it has no business on a row's menu in a list - but the player needs it somewhere,
-     * and the bottom of that screen belongs to the output switcher, the way Apple's does.
-     */
-    player: dev.nori.music.app.vm.PlayerViewModel? = null,
-    /** The album or artist page it was opened on, which it does not offer to go to. */
-    page: dev.nori.music.ffi.model.PageOrigin? = null,
-    /** What the playlist row it was opened on offers to change. */
-    edits: dev.nori.music.app.vm.RowEdits? = null,
-) {
+fun SongMenu(target: SongTarget?, actions: ActionsViewModel, player: dev.nori.music.app.vm.PlayerViewModel, onDismiss: () -> Unit) {
+    val song = target?.song
+    val playing = target as? SongTarget.Player
     // Which of the menu's stages is up, fresh each time the menu opens. The sheet slides down as the
     // sleep choices, the details or the playlist picker come up over it, and each of those leaves with
     // the menu when it is done.
@@ -98,21 +99,25 @@ fun SongMenu(
     LaunchedEffect(song, downloads.doneCount) {
         if (song != null) shown = actions.songShown(song)
     }
-    NoriSheet(player?.takeIf { open && stage == MenuStage.SLEEP }, onDismiss) { p -> SleepChoices(p, onDismiss) }
-    NoriSheet(player?.takeIf { open && stage == MenuStage.LYRICS }?.let { p -> song?.let { p to it.key } }, onDismiss) { (p, key) -> LyricsSheet(p, key) }
+    NoriSheet(playing?.takeIf { stage == MenuStage.SLEEP }, onDismiss) { SleepChoices(player, onDismiss) }
+    NoriSheet(playing?.takeIf { stage == MenuStage.LYRICS }, onDismiss) { LyricsSheet(player, it.song.key) }
     NoriSheet(song?.takeIf { stage == MenuStage.DETAILS }, onDismiss) { s -> TrackInfo(shown?.takeIf { it.key == s.key } ?: s, actions, onDismiss) }
     NoriSheet(song?.takeIf { stage == MenuStage.PLAYLIST }, onDismiss) { s -> PlaylistPicker(listOf(s), actions, onDismiss) }
 
     // A sheet with a half-open stage swallows the first back gesture to collapse itself, which reads
     // as the menu refusing to close. There is only ever one stage here, so back always dismisses.
-    NoriSheet(song?.takeIf { stage == MenuStage.MENU }, onDismiss) { song ->
+    NoriSheet(target?.takeIf { stage == MenuStage.MENU }, onDismiss) { shownTarget ->
+        val song = shownTarget.song
+        val fromPlayer = shownTarget is SongTarget.Player
+        val row = shownTarget as? SongTarget.Row
+        val page = row?.page
         // No stretch past the ends and no lift, here or in the other sheets: a menu that fits moved under every swipe.
         Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(rememberScrollState(), overscrollEffect = null).windowInsetsPadding(gestureBarRoom)) {
             // What the menu offers, in what order and where, is the core's (`menus::song_menu`); the words are
             // this app's (`Say.songAction`), made once when the menu opens.
             // The player's song as the player's seal shows it (its record is the queue's); any other as the core has it.
-            val asked = rememberSeal(dev.nori.music.data.StarKind.SONG, song.key, song.starred, actions)
-            val starred = player?.let { p -> val seal by p.seal.collectAsState(); seal?.takeIf { it.song == song.key }?.sealed } ?: asked
+            val asked = rememberSeal(dev.nori.music.ffi.model.Starrable.SONG, song.key, song.starred, actions)
+            val starred = if (fromPlayer) player.seal.collectAsState().value?.takeIf { it.song == song.key }?.sealed ?: asked else asked
             val download = when (song.key) {
                 in downloads.doneIds -> dev.nori.music.ffi.library.SongDownload.DONE
                 in downloads.pendingIds -> dev.nori.music.ffi.library.SongDownload.PENDING
@@ -120,50 +125,49 @@ fun SongMenu(
             }
             val rules = LocalRules.current
             val nav = LocalNav.current
-            val lyrics = player?.let { p -> val l by p.lyrics.collectAsState(); l.now.shownFor(song.key) != null } == true
+            val lyrics = fromPlayer && player.lyrics.collectAsState().value.now.shownFor(song.key) != null
             var excluded by remember(song.id) { mutableStateOf(false) }
             LaunchedEffect(song.id) { excluded = runCatching { actions.excludedFromMixes(song) }.getOrDefault(false) }
-            val original = if (player == null) null else androidx.compose.runtime.key(song.key) {
+            val original = if (!fromPlayer) null else androidx.compose.runtime.key(song.key) {
                 remember { actions.originalAction(song.key) }.collectAsState(null).value
             }
-            val items = remember(song, starred, excluded, download, player != null, lyrics, rules, page, original) {
-                val menu = dev.nori.music.ffi.library.songMenu(song, starred, excluded, download, player != null, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page)
+            val items = remember(song, starred, excluded, download, fromPlayer, lyrics, rules, page, original) {
+                val menu = dev.nori.music.ffi.library.songMenu(song, starred, excluded, download, fromPlayer, lyrics, rules.stars, rules.account, rules.shares, rules.playlists, rules.downloads, rules.radio, rules.asks, page)
                 if (original != null) dev.nori.music.ffi.library.offerOriginal(menu) else menu
             }
-            val labels = remember(items, say) { items.map { say.songAction(it.action) } }
-            val at = { place: dev.nori.music.ffi.library.SongMenuPlace -> items.indices.filter { items[it].place == place } }
-            @Composable fun titleGlyph(n: Int) = when (val a = items[n].action) {
-                is dev.nori.music.ffi.library.SongAction.Favourite -> SheetGlyph(if (a.on) Kanji.Seal else Kanji.Sealed, labels[n], lit = !a.on) { actions.star(song, a.on) }
-                else -> SheetGlyph(Iconoir.InfoCircle, labels[n]) { stage = MenuStage.DETAILS }
-            }
-            @Composable fun glyph(n: Int) = when (items[n].action) {
-                dev.nori.music.ffi.library.SongAction.RemoveDownload -> SheetGlyph(Iconoir.Trash, labels[n], quiet = true) { actions.undownload(listOf(song)); onDismiss() }
-                dev.nori.music.ffi.library.SongAction.StopDownload -> SheetGlyph(Iconoir.Xmark, labels[n], quiet = true) { actions.cancelDownloads(listOf(song)); onDismiss() }
-                dev.nori.music.ffi.library.SongAction.Download -> SheetGlyph(Iconoir.Download, labels[n], quiet = true) { actions.download(listOf(song)); onDismiss() }
-                else -> SheetGlyph(Iconoir.ShareIos, labels[n], quiet = true) {
-                    actions.askShare(dev.nori.music.app.vm.ShareItem(dev.nori.music.ffi.ShareKind.SONG, song.key, song.title, song.artist, actions.cover(song.coverArt, CoverSize.ROW)))
-                    onDismiss()
+            val byPlace = remember(items) { items.groupBy { it.place } }
+            @Composable fun entry(item: SongMenuItem, divider: Boolean = false) {
+                val label = remember(item.action, say) { say.songAction(item.action) }
+                when (val a = item.action) {
+                    is SongAction.Favourite -> SheetGlyph(if (a.on) Kanji.Seal else Kanji.Sealed, label, lit = !a.on) { actions.star(song, a.on) }
+                    SongAction.Details -> SheetGlyph(Iconoir.InfoCircle, label) { stage = MenuStage.DETAILS }
+                    SongAction.RemoveDownload -> SheetGlyph(Iconoir.Trash, label, quiet = true) { actions.undownload(listOf(song)); onDismiss() }
+                    SongAction.StopDownload -> SheetGlyph(Iconoir.Xmark, label, quiet = true) { actions.cancelDownloads(listOf(song)); onDismiss() }
+                    SongAction.Download -> SheetGlyph(Iconoir.Download, label, quiet = true) { actions.download(listOf(song)); onDismiss() }
+                    SongAction.Share -> SheetGlyph(Iconoir.ShareIos, label, quiet = true) {
+                        actions.askShare(dev.nori.music.app.vm.ShareItem(dev.nori.music.ffi.ShareKind.SONG, song.key, song.title, song.artist, actions.cover(song.coverArt, CoverSize.ROW)))
+                        onDismiss()
+                    }
+                    SongAction.PlayOriginal -> Item(label, Iconoir.Play, divider = divider) { original?.invoke(); onDismiss() }
+                    SongAction.PlayNext -> Item(label, Iconoir.PlaylistPlay, divider = divider) { actions.playNext(listOf(song)); onDismiss() }
+                    SongAction.AddToQueue -> Item(label, Iconoir.Playlist, divider = divider) { actions.enqueue(listOf(song)); onDismiss() }
+                    SongAction.AddToPlaylist -> Item(label, Iconoir.PlusCircle, divider = divider) { stage = MenuStage.PLAYLIST }
+                    // Stays open: the line turns to say the other way.
+                    is SongAction.ExcludeFromMixes -> Item(label, Iconoir.Prohibition, divider = divider) { actions.excludeFromMixes(song, a.on); excluded = a.on }
+                    SongAction.Lyrics -> Item(label, Iconoir.QuoteMessage, enabled = item.enabled, divider = divider) { stage = MenuStage.LYRICS }
+                    SongAction.SleepTimer -> Item(label, Iconoir.HalfMoon, divider = divider) { stage = MenuStage.SLEEP }
+                    SongAction.Radio -> Item(label, Iconoir.Sparks, divider = divider) { actions.startRadio(song); onDismiss() }
+                    SongAction.AddToLibrary -> Item(label, Iconoir.FolderPlus, divider = divider) { actions.addToLibrary(song.key); onDismiss() }
+                    is SongAction.GoToAlbum, is SongAction.GoToArtist -> Unit // Linked by SongNames.
                 }
             }
-            @Composable fun line(n: Int, divider: Boolean) = when (val a = items[n].action) {
-                dev.nori.music.ffi.library.SongAction.PlayOriginal -> Item(labels[n], Iconoir.Play, divider = divider) { original?.invoke(); onDismiss() }
-                dev.nori.music.ffi.library.SongAction.PlayNext -> Item(labels[n], Iconoir.PlaylistPlay, divider = divider) { actions.playNext(listOf(song)); onDismiss() }
-                dev.nori.music.ffi.library.SongAction.AddToQueue -> Item(labels[n], Iconoir.Playlist, divider = divider) { actions.enqueue(listOf(song)); onDismiss() }
-                dev.nori.music.ffi.library.SongAction.AddToPlaylist -> Item(labels[n], Iconoir.PlusCircle, divider = divider) { stage = MenuStage.PLAYLIST }
-                // Stays open: the line turns to say the other way.
-                is dev.nori.music.ffi.library.SongAction.ExcludeFromMixes -> Item(labels[n], Iconoir.Prohibition, divider = divider) { actions.excludeFromMixes(song, a.on); excluded = a.on }
-                dev.nori.music.ffi.library.SongAction.Lyrics -> Item(labels[n], Iconoir.QuoteMessage, enabled = items[n].enabled, divider = divider) { stage = MenuStage.LYRICS }
-                dev.nori.music.ffi.library.SongAction.SleepTimer -> Item(labels[n], Iconoir.HalfMoon, divider = divider) { stage = MenuStage.SLEEP }
-                dev.nori.music.ffi.library.SongAction.Radio -> Item(labels[n], Iconoir.Sparks, divider = divider) { actions.startRadio(song); onDismiss() }
-                else -> Item(labels[n], Iconoir.FolderPlus, divider = divider) { actions.addToLibrary(song.key, isAlbum = false); onDismiss() }
-            }
-            val names = at(dev.nori.music.ffi.library.SongMenuPlace.NAMES).map { items[it].action }
-            SheetHead(actions.cover(song.coverArt, CoverSize.ROW), song.title, "", trailing = { at(dev.nori.music.ffi.library.SongMenuPlace.TITLE).forEach { titleGlyph(it) } }) {
+            val names = remember(items) { byPlace[SongMenuPlace.NAMES].orEmpty().map { it.action } }
+            SheetHead(actions.cover(song.coverArt, CoverSize.ROW), song.title, "", trailing = { byPlace[SongMenuPlace.TITLE]?.forEach { entry(it) } }) {
                 SongNames(song, names) { a ->
                     when (a) {
-                        is dev.nori.music.ffi.library.SongAction.GoToAlbum -> nav.album(a.id, song.albumHint(), song.source)
+                        is SongAction.GoToAlbum -> nav.album(a.id, song.albumHint(), song.source)
                         // The song's own cover stands in for a lone artist's until their page has one.
-                        is dev.nori.music.ffi.library.SongAction.GoToArtist -> nav.artist(a.id, song.artistHint(a.id, a.name))
+                        is SongAction.GoToArtist -> nav.artist(a.id, song.artistHint(a.id, a.name))
                         else -> Unit
                     }
                     onDismiss()
@@ -173,23 +177,23 @@ fun SongMenu(
             // The album page's way of saying it, in its own case: "FLAC 16/44.1", "MP3 320 kbps".
             val qualitySong = shown?.takeIf { it.key == song.key } ?: song
             val quality = remember(qualitySong, say) { say.quality(qualitySong) }.orEmpty()
-            val glyphs = at(dev.nori.music.ffi.library.SongMenuPlace.GLYPHS)
+            val glyphs = byPlace[SongMenuPlace.GLYPHS].orEmpty()
             // A station not playing has neither.
             if (quality.isNotEmpty() || glyphs.isNotEmpty()) Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = SHEET_INSET, end = SHEET_GLYPH_END), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text(
                     quality, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
-                glyphs.forEach { glyph(it) }
+                glyphs.forEach { entry(it) }
             }
             // What is done with the song, then what opens more or switches a state (a jam guest's menu has
             // neither): a menu shows everything.
-            val lines = at(dev.nori.music.ffi.library.SongMenuPlace.LINE)
-            for (group in listOf(lines.filter { !items[it].more }, lines.filter { items[it].more })) {
-                if (group.isNotEmpty()) SheetGroup { group.forEachIndexed { k, n -> line(n, divider = k < group.lastIndex) } }
+            val groups = remember(items) { byPlace[SongMenuPlace.LINE].orEmpty().groupBy { it.more } }
+            for (group in groups.values) {
+                SheetGroup { group.forEachIndexed { k, item -> entry(item, divider = k < group.lastIndex) } }
             }
-            if (edits != null) SheetGroup {
-                Item(say.removeFromPlaylist, Iconoir.Xmark, divider = false) { edits.remove(); onDismiss() }
+            if (row?.remove != null) SheetGroup {
+                Item(say.removeFromPlaylist, Iconoir.Xmark, divider = false) { row.remove(); onDismiss() }
             }
             PluginItems(actions, dev.nori.music.ffi.plugins.ItemKind.SONG, dev.nori.music.ffi.plugins.Items.Songs(listOf(song)), onDismiss)
         }
@@ -221,7 +225,7 @@ internal fun Song.artistHint(id: String, name: String): Artist =
  * stands between them, and a name of the page the menu is on, stays quiet.
  */
 @Composable
-private fun SongNames(song: Song, names: List<dev.nori.music.ffi.library.SongAction>, open: (dev.nori.music.ffi.library.SongAction) -> Unit) {
+private fun SongNames(song: Song, names: List<SongAction>, open: (SongAction) -> Unit) {
     val ink = MaterialTheme.colorScheme.onSurface
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val link = androidx.compose.ui.text.TextLinkStyles(androidx.compose.ui.text.SpanStyle(color = ink, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
@@ -230,14 +234,14 @@ private fun SongNames(song: Song, names: List<dev.nori.music.ffi.library.SongAct
     val line = androidx.compose.ui.text.buildAnnotatedString {
         artists.forEachIndexed { i, piece ->
             if (i > 0 && piece.id != null && artists[i - 1].id != null) append(", ")
-            val go = names.firstOrNull { it is dev.nori.music.ffi.library.SongAction.GoToArtist && it.id == piece.id }
+            val go = names.firstOrNull { it is SongAction.GoToArtist && it.id == piece.id }
             if (go == null) append(piece.text)
             else withLink(androidx.compose.ui.text.LinkAnnotation.Clickable(piece.text, link) { open(go) }) { append(piece.text) }
         }
     }
     // As many lines as the names take: one cut off could not be opened.
     if (line.isNotEmpty()) Text(line, style = style)
-    val album = names.firstOrNull { it is dev.nori.music.ffi.library.SongAction.GoToAlbum }
+    val album = names.firstOrNull { it is SongAction.GoToAlbum }
     // A link, not a clickable: a clickable's touch area would reach up over the line above.
     val albumLine = androidx.compose.ui.text.buildAnnotatedString {
         if (album == null) append(song.album)
@@ -529,7 +533,7 @@ private fun SleepChoices(player: dev.nori.music.app.vm.PlayerViewModel, onDone: 
  */
 @Composable
 fun PlaylistPicker(songs: List<Song>, actions: ActionsViewModel, onDone: () -> Unit) {
-    var choices by rememberKept<List<dev.nori.music.ffi.library.PlaylistChoice>?> { null }
+    var choices by rememberKept<List<dev.nori.music.ffi.library.PlaylistChoice>?>(songs) { null }
     var naming by rememberKept { false }
     var name by rememberKept { "" }
     var query by rememberKept { "" }
@@ -568,7 +572,7 @@ fun PlaylistPicker(songs: List<Song>, actions: ActionsViewModel, onDone: () -> U
                     keyedItems(shown.size, key = { shown[it].toInt() }) { n ->
                         val choice = all[shown[n].toInt()]
                         Box(itemMotion()) {
-                            PlaylistChoiceRow(choice, songs.size, actions, divider = n < shown.lastIndex) { actions.addToPlaylist(choice); onDone() }
+                            PlaylistChoiceRow(choice, songs.size, actions, divider = n < shown.lastIndex) { actions.addToPlaylist(choice, songs); onDone() }
                         }
                     }
                 }
@@ -759,10 +763,10 @@ private val SHEET_GLYPH_END = SHEET_INSET - (SHEET_GLYPH - SHEET_GLYPH_ICON) / 2
 fun ShareSheet(actions: ActionsViewModel) {
     val asked by actions.sharing.collectAsState()
     val making by actions.shareMaking.collectAsState()
-    NoriSheet(asked, actions::closeShare) { item ->
+    NoriSheet(asked, actions::closeShare) { (item, defaultInNori) ->
         var lasts by rememberKept(item) { dev.nori.music.ffi.ShareLasts.YEAR }
         var downloads by rememberKept(item) { false }
-        var inNori by rememberKept(item) { actions.shareInNori.value }
+        var inNori by rememberKept(item) { defaultInNori }
         Column(Modifier.windowInsetsPadding(gestureBarRoom).padding(bottom = 12.dp)) {
             SheetHead(item.cover, item.title, item.line)
             HeadLine()

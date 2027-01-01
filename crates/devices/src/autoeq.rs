@@ -4,6 +4,7 @@
 //! (`mark_missing`).
 
 use nori_model::model::AutoEqEntry;
+use nori_settings::settings::EqMode::{self, Graphic, Parametric};
 use rusqlite::{params, Connection};
 
 pub const INDEX_URL: &str = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/INDEX.md";
@@ -44,17 +45,12 @@ fn entry(line: &str) -> Option<AutoEqEntry> {
     Some(AutoEqEntry { name: name.trim().to_string(), source, form, target, path: path.to_string() })
 }
 
-/// An entry's parametric preset URL (the file name repeats the folder name).
-pub(crate) fn preset_url(e: &AutoEqEntry) -> String {
-    file_url(e, "ParametricEQ")
-}
-
-/// An entry's graphic curve URL.
-pub(crate) fn graphic_url(e: &AutoEqEntry) -> String {
-    file_url(e, "GraphicEQ")
-}
-
-fn file_url(e: &AutoEqEntry, kind: &str) -> String {
+/// The file name repeats the folder name.
+fn file_url(e: &AutoEqEntry, mode: EqMode) -> String {
+    let kind = match mode {
+        Parametric => "ParametricEQ",
+        Graphic => "GraphicEQ",
+    };
     let leaf = e.path.rsplit('/').next().unwrap_or_default();
     format!("{RAW}/{}/{} {kind}.txt", e.path, decode(leaf)).replace(' ', "%20")
 }
@@ -84,7 +80,8 @@ fn decode(s: &str) -> String {
 /// index only updates its time; missing marks stay while their entry is listed; text without entries
 /// (an error page) changes nothing.
 pub fn store(c: &mut Connection, markdown: &str, now_ms: i64) -> rusqlite::Result<u32> {
-    if !markdown.lines().any(|l| entry(l).is_some()) {
+    let mut entries = markdown.lines().filter_map(entry).peekable();
+    if entries.peek().is_none() {
         return count(c);
     }
     let digest = format!("{:016x}-{}", fingerprint(markdown.as_bytes()), markdown.len());
@@ -93,7 +90,7 @@ pub fn store(c: &mut Connection, markdown: &str, now_ms: i64) -> rusqlite::Resul
     if !same {
         tx.execute("DELETE FROM autoeq", [])?;
         let mut st = tx.prepare("INSERT INTO autoeq(name, source, form, target, path) VALUES(?1, ?2, ?3, ?4, ?5)")?;
-        for e in markdown.lines().filter_map(entry) {
+        for e in entries {
             st.execute(params![e.name, e.source, e.form, e.target, e.path])?;
         }
         drop(st);
@@ -137,11 +134,6 @@ pub fn mark_missing(c: &Connection, path: &str) -> rusqlite::Result<()> {
     c.execute("INSERT OR IGNORE INTO autoeq_missing(path) VALUES(?1)", [path]).map(|_| ())
 }
 
-/// Whether the preset reader gets filters from the text (directly or by fitting a graphic curve).
-fn usable(text: &str) -> bool {
-    !nori_settings::settings::parse_eq_preset(text.to_string()).bands.is_empty()
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Curve {
     /// The output or permission changed. Leave the entry in the list.
@@ -155,12 +147,12 @@ pub enum Curve {
 /// Fetches an entry's curve: one file, then the other when the first is 404/410 or unusable
 /// (`graphic_first` for the graphic equalizer). Network and server errors are errors, never `Missing`.
 pub async fn fetch_curve(transport: &dyn nori_net::transport::Transport, e: &AutoEqEntry, graphic_first: bool, allowed: impl Fn() -> bool) -> Result<Curve, nori_net::transport::NetError> {
-    let urls = if graphic_first { [graphic_url(e), preset_url(e)] } else { [preset_url(e), graphic_url(e)] };
-    for url in urls {
+    let modes = if graphic_first { [Graphic, Parametric] } else { [Parametric, Graphic] };
+    for mode in modes {
         if !allowed() {
             return Ok(Curve::Cancelled);
         }
-        let r = transport.get(url, 0).await?;
+        let r = transport.get(file_url(e, mode), 0).await?;
         if r.status == 404 || r.status == 410 {
             continue;
         }
@@ -168,7 +160,7 @@ pub async fn fetch_curve(transport: &dyn nori_net::transport::Transport, e: &Aut
             return Err(nori_net::transport::NetError::Http { status: r.status });
         }
         let t = text(&r.body);
-        if usable(&t) {
+        if nori_settings::settings::has_eq_curve(&t) {
             return Ok(Curve::Found(t));
         }
     }
@@ -258,14 +250,15 @@ pub fn matching(c: &Connection, device: &str, limit: u32) -> rusqlite::Result<Ve
     let Some(query) = device_query(device) else { return Ok(Vec::new()) };
     let q = compact(&query);
     let mut st = c.prepare_cached("SELECT name, source, form, target, path FROM autoeq WHERE path NOT IN (SELECT path FROM autoeq_missing)")?;
-    let rows = st.query_map([], measurement)?;
+    let mut damaged = nori_db::Undecodable::new("AutoEQ");
     let mut hits: Vec<(u8, usize, u8, AutoEqEntry)> = Vec::new();
-    for e in nori_db::decoded(rows, "AutoEQ")? {
+    for row in st.query_map([], measurement)? {
+        let Some(e) = damaged.kept(row)? else { continue };
         let name = compact(&e.name);
-        let model = e.name.split_once(' ').map(|(_, m)| compact(m)).unwrap_or_default();
-        let fit = if name == q || model == q {
+        let suffix = name.ends_with(&q);
+        let fit = if name == q || suffix && e.name.split_once(' ').is_some_and(|(_, model)| compact(model) == q) {
             0
-        } else if q.len() >= 5 && name.ends_with(&q) {
+        } else if q.len() >= 5 && suffix {
             1
         } else if q.len() >= 5 && name.contains(&q) {
             2
@@ -351,11 +344,11 @@ mod tests {
         assert_eq!(e[3].target, "GRAS RA0045");
         assert_eq!(e[4].path, "crinacle/711%20in-ear/Apple%20AirPods%20Pro%202%20(51dB%20+%20ANC)");
         assert_eq!(
-            preset_url(&e[2]),
+            file_url(&e[2], Parametric),
             "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/Super%20Review/over-ear/Sony%20WH-1000XM6%20(analog%20cable)/Sony%20WH-1000XM6%20(analog%20cable)%20ParametricEQ.txt"
         );
         assert_eq!(
-            graphic_url(&e[2]),
+            file_url(&e[2], Graphic),
             "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/Super%20Review/over-ear/Sony%20WH-1000XM6%20(analog%20cable)/Sony%20WH-1000XM6%20(analog%20cable)%20GraphicEQ.txt"
         );
         assert!(entry("- [Broken](./a/b/Broken%20(open").is_none(), "a link that never closes is not an entry");

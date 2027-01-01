@@ -5,7 +5,7 @@
 use slint::platform::Key;
 use slint::SharedString;
 
-use crate::i18n_gen::tr;
+use nori_words::tr;
 
 const MAC: bool = cfg!(target_os = "macos");
 

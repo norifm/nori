@@ -7,36 +7,20 @@ use nori_player::queue::shuffle;
 /// Downloads added per bridge batch.
 pub const BATCH: u32 = 12;
 
-/// Similarity of a download to `seed`: artist name, album, genre, artist id, then starred.
-fn score(seed: Option<&Song>, s: &Song) -> i32 {
-    let mut v = 0;
-    if let Some(seed) = seed {
-        if !seed.artist.trim().is_empty() && s.artist.to_lowercase() == seed.artist.to_lowercase() {
-            v += 4;
-        }
-        if seed.album_id.is_some() && s.album_id == seed.album_id && s.source == seed.source {
-            v += 3;
-        }
-        if seed.genre.as_deref().is_some_and(|g| !g.trim().is_empty()) && s.genre == seed.genre {
-            v += 2;
-        }
-        if seed.artist_id.is_some() && s.artist_id == seed.artist_id && s.source == seed.source {
-            v += 2;
-        }
-    }
-    if s.starred {
-        v += 1;
-    }
-    v
-}
-
 /// Up to `n` of `pool`, most similar first (shuffled among equals), excluding `exclude` and provider songs.
 pub fn pick(seed: Option<&Song>, pool: &[Song], exclude: &[ItemKey], n: usize, rng_seed: u64) -> Vec<Song> {
-    let mut scored: Vec<(i32, &Song)> = pool
-        .iter()
-        .filter(|s| !exclude.contains(&s.key()) && !s.is_provider())
-        .map(|s| (score(seed, s), s))
-        .collect();
+    let artist = seed.filter(|s| !s.artist.trim().is_empty()).map(|s| s.artist.to_lowercase());
+    let genre = seed.and_then(|s| s.genre.as_ref()).filter(|g| !g.trim().is_empty());
+    let score = |song: &Song| {
+        let same = seed.filter(|s| s.source == song.source);
+        let artist_name = artist.as_ref().is_some_and(|a| song.artist.to_lowercase() == *a);
+        let album = same.is_some_and(|s| s.album_id.is_some() && s.album_id == song.album_id);
+        let same_genre = genre.is_some() && genre == song.genre.as_ref();
+        let artist_id = same.is_some_and(|s| s.artist_id.is_some() && s.artist_id == song.artist_id);
+        4 * u8::from(artist_name) + 3 * u8::from(album) + 2 * u8::from(same_genre)
+            + 2 * u8::from(artist_id) + u8::from(song.starred)
+    };
+    let mut scored: Vec<_> = pool.iter().filter(|s| !s.is_provider() && !exclude.iter().any(|id| s.is(id))).map(|s| (score(s), s)).collect();
     // Shuffle, then stable sort: equal scores stay shuffled.
     shuffle(&mut scored, rng_seed);
     scored.sort_by_key(|a| std::cmp::Reverse(a.0));

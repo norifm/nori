@@ -11,7 +11,7 @@ use std::sync::Arc;
 use futures_util::lock::Mutex;
 use parking_lot::RwLock;
 
-use super::{code, local::SyncProgress, AccountState, Answer, FieldSpec, FormField, LibraryState, Provider, ProviderInfo, SignIn, SignInCopy};
+use super::{code, local::SyncProgress, subsonic::server::PendingParams, AccountState, Answer, FieldSpec, FormField, LibraryState, Provider, ProviderInfo, SignIn, SignInCopy};
 use crate::browse::{profile_rules, LibrarySection, ProfileRules};
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Starrable, Write};
@@ -21,8 +21,9 @@ use crate::transport::{NetError, Transport};
 use crate::{Core, ServerInfo};
 
 pub(super) use auth::{base, first_answers};
-pub(super) use writes::queued_star_kind;
 use auth::{segment, Login};
+
+pub(super) const CHANGE: &str = "jellyfin:change";
 
 /// A Jam guest can only play with its own saved, playback-enabled session.
 pub(crate) fn own_stream_url(profile: &SavedServer, id: &str, bit_rate: u32) -> Option<String> {
@@ -230,7 +231,7 @@ impl Provider for Jellyfin {
 
     fn queues_writes(&self) -> bool { true }
 
-    async fn send_pending(&self, client: &Client, endpoint: &str, params: &mut Vec<(String, String)>) -> NetResult<()> {
+    async fn send_pending(&self, client: &Client, endpoint: &str, params: &mut PendingParams) -> NetResult<()> {
         self.retry_change(client, endpoint, params).await
     }
 

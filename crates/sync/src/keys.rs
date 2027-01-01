@@ -315,8 +315,8 @@ impl HandoffKey {
     }
 
     /// `jam` for device `to` alone, brought by command `command`.
-    pub fn seal(&self, to: &str, command: u64, jam: &str) -> String {
-        b64(&self.of(to, command).seal(Sealed::JamHandoff, jam.as_bytes()))
+    pub fn seal(&self, to: &str, command: u64, jam: &[u8]) -> String {
+        b64(&self.of(to, command).seal(Sealed::JamHandoff, jam))
     }
 
     /// What device `to` says it took `jam` (which jam, and whose turn at hosting it) with command
@@ -326,8 +326,8 @@ impl HandoffKey {
     }
 
     /// What [`HandoffKey::seal`] sealed for this device `me`; None for anything else.
-    pub fn open(&self, me: &str, command: u64, sealed: &str) -> Option<String> {
-        String::from_utf8(self.of(me, command).open(Sealed::JamHandoff, &unb64(sealed)?)?).ok()
+    pub fn open(&self, me: &str, command: u64, sealed: &str) -> Option<Vec<u8>> {
+        self.of(me, command).open(Sealed::JamHandoff, &unb64(sealed)?)
     }
 }
 
@@ -437,8 +437,9 @@ mod tests {
     fn a_jam_handed_over_opens_only_for_its_device_and_command() {
         let group = GroupKey([7; 32]);
         let key = HandoffKey::new(&group, "home");
-        let sealed = key.seal("desk", 7, "the jam");
-        assert_eq!(key.open("desk", 7, &sealed).as_deref(), Some("the jam"));
+        let jam = b"\x81\xa3jam\xc3";
+        let sealed = key.seal("desk", 7, jam);
+        assert_eq!(key.open("desk", 7, &sealed).as_deref(), Some(jam.as_slice()));
         assert_eq!(key.open("tv", 7, &sealed), None, "another device");
         assert_eq!(key.open("desk", 8, &sealed), None, "another command");
         assert_eq!(HandoffKey::new(&group, "work").open("desk", 7, &sealed), None, "another profile");

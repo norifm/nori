@@ -6,8 +6,10 @@
   // with its switch and a menu to remove it, then a row adding one. Its icon can also be picked from
   // its row in the list; its circle heads the page, a click picking what it shows. A group's page holds
   // its circle and whether its items show the member each comes from.
+  import { unpack } from "../records";
   import { ask } from "../rpc";
   import { reading } from "../state/library.svelte";
+  import { profileName } from "../state/sources.svelte";
   import { remote } from "../state/remote.svelte";
   import { sync } from "../state/sync.svelte";
   import type { Profile, Scrobbling, ScrobblerKindForm } from "../state/types";
@@ -30,9 +32,9 @@
     void rev;
     void ui.profilesRev;
     // Fails for a profile that is not saved.
-    const scrobbling = JSON.parse(await ask<string>("scrobblers", id)) as Scrobbling;
-    const kinds = JSON.parse(await ask<string>("scrobbler_kinds")) as ScrobblerKindForm[];
-    const profile = JSON.parse(await ask<string>("profile", id)) as Profile;
+    const scrobbling = unpack(await ask("scrobblers", id)) as Scrobbling;
+    const kinds = unpack<ScrobblerKindForm[]>(await ask("scrobbler_kinds"));
+    const profile = unpack(await ask("profile", id)) as Profile;
     return { profile, scrobbling, kinds };
   });
 
@@ -40,8 +42,8 @@
   let form = $state({ name: "", url: "", user: "", password: "", jamUser: "", jamPassword: "" });
   let savedUrl = $state("");
   $effect(() => {
-    void ask<string>("profile_form", id).then((j) => {
-      form = JSON.parse(j);
+    void ask("profile_form", id).then((bytes) => {
+      form = unpack(bytes);
       savedUrl = form.url;
     });
   });
@@ -66,7 +68,7 @@
       const url = form.url.trim().replace(/\/$/, "");
       // An address the other paired devices do not have: theirs too, or only this one's.
       let own = false;
-      if (await ask<boolean>("sync_asks_address", id, url)) {
+      if (await ask("sync_asks_address", id, url)) {
         const answer = await ui.either(W.syncAddressTitle, W.syncAddressText, W.syncAddressAll, W.syncAddressHere);
         if (!answer) return void (busy = false);
         own = answer !== "yes";
@@ -86,12 +88,10 @@
   }
 
   /** Something of the profile changed: the page reads it again. */
-  async function change(call: string, ...args: unknown[]) {
-    await ask(call, id, ...args);
+  async function change(saved: Promise<void>) {
+    await saved;
     rev++;
   }
-
-  const sourceLabel = (p: Pick<Profile, "label" | "kind">) => p.label || W.provider(p.kind);
 
   async function renameGroup(input: HTMLInputElement) {
     const name = input.value.trim();
@@ -112,7 +112,7 @@
 
   /** Sync this profile: turned off on a profile that syncs, the other devices keep it or remove it too. */
   async function syncSwitch(on: boolean, input: HTMLInputElement) {
-    const name = page.data ? sourceLabel(page.data.profile) : "";
+    const name = page.data ? profileName(page.data.profile) : "";
     let elsewhere = false;
     if (!on && sync.view?.paired && sync.view.synced.includes(id)) {
       const answer = await ui.either(W.syncProfileOffTitle(name), W.syncProfileOffText, W.syncProfileOffRemove, W.syncProfileOffKeep);
@@ -125,7 +125,7 @@
   }
 </script>
 
-<Page title={page.data?.profile.kind === "group" ? W.editGroup : page.data?.profile ? sourceLabel(page.data.profile) : ""} back narrow ready={!!page.data} error={page.error} again={page.again}>
+<Page title={page.data?.profile.kind === "group" ? W.editGroup : page.data?.profile ? profileName(page.data.profile) : ""} back narrow ready={!!page.data} error={page.error} again={page.again}>
   {#if page.data}
     {@const p = page.data.profile}
     <div class="head">
@@ -152,7 +152,7 @@
     <div class="group">
       <label class="group-row" id="show-sources">
         <span class="words"><span>{W.showSources}</span><span class="sub">{W.badgesDetail}</span></span>
-        <input type="checkbox" class="switch" aria-label={W.showSources} checked={!page.data.profile.hidesSources} onchange={(e) => void change("sources_show", e.currentTarget.checked).then(() => ui.profilesRev++)} />
+        <input type="checkbox" class="switch" aria-label={W.showSources} checked={!page.data.profile.hidesSources} onchange={(e) => void change(ask("sources_show", id, e.currentTarget.checked)).then(() => ui.profilesRev++)} />
       </label>
     </div>
   {:else if quick && page.data}
@@ -180,7 +180,7 @@
       {#if s.itself}
         <label class="group-row" id="scrobble-itself">
           <span class="words"><span>{W.provider(page.data.profile.kind)}</span><span class="sub">{W.scrobblerBuiltIn}</span></span>
-          <input type="checkbox" class="switch" aria-label={W.provider(page.data.profile.kind)} checked={s.itself.on} onchange={(e) => void change("scrobble_itself_switch", e.currentTarget.checked)} />
+          <input type="checkbox" class="switch" aria-label={W.provider(page.data.profile.kind)} checked={s.itself.on} onchange={(e) => void change(ask("scrobble_itself_switch", id, e.currentTarget.checked))} />
           <!-- In line with the accounts' switches, which have their menu after them. -->
           <span class="glyph" aria-hidden="true"></span>
         </label>
@@ -188,8 +188,8 @@
       {#each s.list as a (a.id)}
         <label class="group-row" data-scrobbler={a.id}>
           <span class="words"><span>{W.scrobbler(a.kind)}</span><span class="sub">{[a.user, a.host].filter(Boolean).join(" · ")}</span></span>
-          <input type="checkbox" class="switch" aria-label={W.scrobbler(a.kind)} checked={a.on} onchange={(e) => void change("scrobbler_switch", a.id, e.currentTarget.checked)} />
-          <button class="glyph" aria-label={W.more} data-hint onclick={(e) => ui.drop(e, [{ label: W.remove, run: () => change("scrobbler_remove", a.id) }])}><Icon name="more-horiz" /></button>
+          <input type="checkbox" class="switch" aria-label={W.scrobbler(a.kind)} checked={a.on} onchange={(e) => void change(ask("scrobbler_switch", id, a.id, e.currentTarget.checked))} />
+          <button class="glyph" aria-label={W.more} data-hint onclick={(e) => ui.drop(e, [{ label: W.remove, run: () => change(ask("scrobbler_remove", id, a.id)) }])}><Icon name="more-horiz" /></button>
         </label>
       {/each}
       <button class="group-row" id="add-scrobbler-row" onclick={() => (adding = true)}>

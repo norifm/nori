@@ -138,9 +138,6 @@ impl From<crate::theme::Roles> for Scheme {
 
 /// Table for a cover-tinted page, from [`crate::cover::CoverColours`].
 pub fn page(edge: u32, background: u32, on: u32, accent: u32, melt: u32) -> [u32; LEN] {
-    let mut out = [0u32; LEN];
-    out[EDGE] = edge;
-    out[MELT] = melt;
     let s = Scheme {
         background,
         on,
@@ -153,34 +150,36 @@ pub fn page(edge: u32, background: u32, on: u32, accent: u32, melt: u32) -> [u32
         secondary_container: veil(on, 0.14, background),
         outline_variant: veil(on, 0.14, background),
     };
-    dress(&s, Some(edge), &mut out);
-    out
+    dress(table(&s, edge, melt), Some(edge))
 }
 
 /// Table for a theme-coloured page; `EDGE` and `MELT` are the background.
 pub fn plain(s: &Scheme) -> [u32; LEN] {
-    let mut out = [0u32; LEN];
-    out[EDGE] = s.background;
-    out[MELT] = s.background;
-    dress(s, None, &mut out);
-    out
+    dress(table(s, s.background, s.background), None)
 }
 
-fn dress(s: &Scheme, edge: Option<u32>, out: &mut [u32; LEN]) {
-    let (bg, on, primary) = (s.background, s.on, s.primary);
-    out[BACKGROUND] = bg;
-    out[ON] = on;
+fn table(s: &Scheme, edge: u32, melt: u32) -> [u32; LEN] {
+    let mut out = [0u32; LEN];
+    out[EDGE] = edge;
+    out[MELT] = melt;
+    out[BACKGROUND] = s.background;
+    out[ON] = s.on;
     out[ON_VARIANT] = s.on_variant;
-    out[ACCENT] = primary;
+    out[ACCENT] = s.primary;
     out[ON_PRIMARY] = s.on_primary;
     out[SURFACE_VARIANT] = s.surface_variant;
     out[SURFACE_CONTAINER] = s.surface_container;
     out[SURFACE_CONTAINER_HIGH] = s.surface_container_high;
     out[SECONDARY_CONTAINER] = s.secondary_container;
     out[OUTLINE_VARIANT] = s.outline_variant;
+    out
+}
 
+fn dress(mut out: [u32; LEN], edge: Option<u32>) -> [u32; LEN] {
+    let (bg, on, primary) = (out[BACKGROUND], out[ON], out[ACCENT]);
     // Continuous in lightness so a cross-fade never flips a plate in one frame.
-    let paper = ((luminance(bg) - 0.40) / 0.40).clamp(0.0, 1.0);
+    let light = luminance(bg);
+    let paper = ((light - 0.40) / 0.40).clamp(0.0, 1.0);
     out[PAPER] = paper.to_bits();
     out[PILL] = on;
     out[PILL_INK] = bg;
@@ -192,17 +191,17 @@ fn dress(s: &Scheme, edge: Option<u32>, out: &mut [u32; LEN]) {
     out[VEIL_13] = veil(on, 0.13, bg);
     out[VEIL_6] = veil(on, 0.06, bg);
     out[VEIL_10] = veil(on, 0.10, bg);
-    out[SKETCH] = veil(on, 0.08, bg);
-    out[SKETCH_SHEEN] = veil(on, 0.13, bg);
+    out[SKETCH] = out[FIELD];
+    out[SKETCH_SHEEN] = out[VEIL_13];
 
     for (i, a) in [(ON_60, 0.6), (ON_45, 0.45), (ON_55, 0.55), (ON_22, 0.22), (ON_85, 0.85), (ON_35, 0.35), (ON_80, 0.8)] {
         out[i] = with_alpha(on, a);
     }
-    out[ON_VARIANT_70] = with_alpha(s.on_variant, 0.7);
+    out[ON_VARIANT_70] = with_alpha(out[ON_VARIANT], 0.7);
 
     // The slab: page lifted by the text colour (more on dark pages to stand out from AMOLED black),
     // with some of the cover's edge colour on tinted pages.
-    let dark = luminance(bg) < 0.5;
+    let dark = light < 0.5;
     let lift = if dark { 0.20 } else { 0.11 };
     out[CHROME_SLAB] = veil(on, lift, edge.map_or(bg, |e| blend(bg, e, 0.30)));
     out[CHROME_CONTENT] = on;
@@ -232,30 +231,16 @@ fn dress(s: &Scheme, edge: Option<u32>, out: &mut [u32; LEN]) {
     out[FLOOR_0] = with_alpha(bg, 0.0);
     out[FLOOR_22] = with_alpha(bg, 0.22);
     out[FLOOR_75] = with_alpha(bg, 0.75);
+    out
 }
 
 /// `t` with the theme's accent in place of its cover's ([`crate::theme::accent_on`]), and everything
 /// dressed in the accent dressed again.
 pub fn accented(t: &[u32; LEN], light: u32, dark: u32) -> [u32; LEN] {
-    let (bg, on) = (t[BACKGROUND], t[ON]);
-    let primary = crate::theme::accent_on(bg, on, light, dark);
-    let s = Scheme {
-        background: bg,
-        on,
-        on_variant: t[ON_VARIANT],
-        primary,
-        on_primary: ink_on(primary),
-        surface_variant: t[SURFACE_VARIANT],
-        surface_container: t[SURFACE_CONTAINER],
-        surface_container_high: t[SURFACE_CONTAINER_HIGH],
-        secondary_container: t[SECONDARY_CONTAINER],
-        outline_variant: t[OUTLINE_VARIANT],
-    };
-    let mut out = [0u32; LEN];
-    out[EDGE] = t[EDGE];
-    out[MELT] = t[MELT];
-    dress(&s, Some(t[EDGE]), &mut out);
-    out
+    let mut out = *t;
+    out[ACCENT] = crate::theme::accent_on(t[BACKGROUND], t[ON], light, dark);
+    out[ON_PRIMARY] = ink_on(out[ACCENT]);
+    dress(out, Some(t[EDGE]))
 }
 
 /// `t`, a cover's page ([`page`]), on the season's paper dyed with the cover's edge: `dye` is
@@ -263,11 +248,7 @@ pub fn accented(t: &[u32; LEN], light: u32, dark: u32) -> [u32; LEN] {
 /// ([`crate::theme::roles`]); the edge stays, for the artwork's dissolve.
 pub fn dyed(t: &[u32; LEN], dye: &Dye) -> [u32; LEN] {
     let s = Scheme::from(crate::theme::roles(dye.palette()));
-    let mut out = [0u32; LEN];
-    out[EDGE] = t[EDGE];
-    out[MELT] = dye.wash(t[MELT]);
-    dress(&s, None, &mut out);
-    out
+    dress(table(&s, t[EDGE], dye.wash(t[MELT])), None)
 }
 
 /// Cross-fade from `a` to `b` into `out` (no allocation): colours via Compose `lerp`, numbers linearly,

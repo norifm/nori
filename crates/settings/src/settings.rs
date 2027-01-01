@@ -5,31 +5,59 @@ use std::collections::HashMap;
 
 use nori_model::{EqBand, EqKind, EqPreset, NamedPreset, TransitionPrefs};
 pub use nori_model::CompressorPreset;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::codec::{clamped, on, within, Choice, Custom, Flags, Picks, Preamp, Quality, Raw, Row, FLAG, FLOAT, K, PICK, PICK_NEAREST, TEXT};
+use crate::codec::{clamped, on, stored, within, Choice, Custom, Flags, Preamp, Quality, Raw, Record, Row, FLAG, FLOAT, K, PICK, PICK_NEAREST, TEXT};
 use crate::lyrics_sources::{self, LyricsService};
 use crate::proxy::{ProxyLogin, SavedProxy};
 use crate::settings_store::{APPLY_AUDIO, APPLY_GAIN, CACHE_LIMIT, PLAYER, REPLAN, SOUND};
 
 /// One stored value.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PrefValue {
     Flag { v: bool },
     Number { v: i32 },
     Big { v: i64 },
     Decimal { v: f32 },
     Text { v: String },
+    Record { v: Box<PrefRecord> },
+}
+
+/// The structured settings use named fields on disk. Keep the variant and field names stable.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PrefRecord {
+    Servers(Vec<SavedServer>),
+    Support(Supporter),
+    DownloadFolders(DownloadFolders),
+    ListPrefs(HashMap<String, String>),
+    AutoDownloadLibraries(Vec<String>),
+}
+
+impl PrefRecord {
+    /// Apply the same restrictions as the text reader before using paths or connection details.
+    pub(crate) fn checked(self) -> Self {
+        match self {
+            Self::DownloadFolders(f) => Self::DownloadFolders(f.checked()),
+            Self::Servers(mut servers) => {
+                servers.iter_mut().for_each(SavedServer::check);
+                Self::Servers(servers)
+            }
+            other => other,
+        }
+    }
 }
 
 /// One equalizer filter. Kind and channel are stored as ordinals, so their order must not change.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SoundBand {
+    #[serde(with = "sound_choice")]
     pub kind: EqKind,
     pub freq: f32,
     pub gain_db: f32,
     pub q: f32,
+    #[serde(with = "sound_choice")]
     pub channel: BandChannel,
 }
 
@@ -622,7 +650,7 @@ const BUILT_IN_YOUTUBE_MUSIC: &str = "youtubeMusic";
 const YOUTUBE_MUSIC_PLUGIN: &str = "fm.nori.youtube-music";
 
 /// What a saved profile plays from: the provider it opens with (nori-core's providers/).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum ServerKind {
     /// A Subsonic server (Navidrome, octo-fiesta).
@@ -668,7 +696,7 @@ impl ServerKind {
 
 /// What a profile's circle shows: a letter of its name, its provider's mark, one of a few faces, or a
 /// picture the user picked ([`SavedServer::own_picture`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum ProfileIcon {
     #[default]
@@ -733,26 +761,36 @@ pub fn profile_with_picture(profile: SavedServer, name: String) -> SavedServer {
 /// else after its id. None for nori's own kinds.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn plugin_called(profile: SavedServer) -> Option<String> {
+    plugin_called_ref(&profile)
+}
+
+/// [`plugin_called`] for a profile already held by the client.
+pub fn plugin_called_ref(profile: &SavedServer) -> Option<String> {
     let ServerKind::Plugin { id } = &profile.kind else { return None };
     let capital = |w: &str| w.chars().next().map(|c| c.to_uppercase().collect::<String>() + &w[c.len_utf8()..]).unwrap_or_default();
     let from_id = || {
         let words = id.rsplit('.').next().unwrap_or(id).split(['-', '_']).filter(|w| !w.is_empty());
         words.map(capital).collect::<Vec<_>>().join(" ")
     };
-    Some(profile.provider_name.filter(|n| !n.trim().is_empty()).unwrap_or_else(from_id))
+    Some(profile.provider_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(from_id))
 }
 
 /// The letter a profile's circle shows: the first of who signs in, else of what it is called (`label`).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_letter(profile: SavedServer, label: String) -> String {
-    let from = if profile.user.trim().is_empty() { &label } else { &profile.user };
+    profile_letter_for(&profile, &label)
+}
+
+/// [`profile_letter`] for a profile already held by the client.
+pub fn profile_letter_for(server: &SavedServer, label: &str) -> String {
+    let from = if server.user.trim().is_empty() { label } else { &server.user };
     from.trim().chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default()
 }
 
 /// The app as a supporter of nori: the login the support service knows it by (empty before the first
 /// payment), when each payment was made (Unix seconds, oldest first), whether a monthly one runs, and
 /// when one set to stop ends (Unix seconds; it can still be kept going until then).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct Supporter {
     pub login: String,
@@ -762,7 +800,7 @@ pub struct Supporter {
 }
 
 /// One saved server profile. Each has its own rows in the index database.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SavedServer {
     pub id: String,
@@ -830,14 +868,37 @@ pub struct SavedServer {
 }
 
 impl SavedServer {
+    pub(crate) fn check(&mut self) {
+        self.proxy = self.proxy.take().and_then(checked_proxy);
+        // Only a plain file name can refer to a picture in the profile directory.
+        self.own_picture = self.own_picture.take().filter(|n| self.icon == ProfileIcon::Picture && crate::pictures::plain_picture_name(n));
+        if self.icon == ProfileIcon::Picture && self.own_picture.is_none() {
+            self.icon = ProfileIcon::Letter;
+        }
+        if !self.is_group() {
+            self.members.clear();
+            self.playback_only.clear();
+            self.hides_sources = false;
+        }
+    }
+
     /// Whether it is a group of other profiles ([`ServerKind::Group`]).
     pub fn is_group(&self) -> bool {
         self.kind == ServerKind::Group
     }
+
+    /// The icons in picker order, including this profile's own picture when present.
+    pub fn picker_icons(&self) -> impl Iterator<Item = ProfileIcon> {
+        ProfileIcon::ALL.into_iter().chain(self.own_picture.is_some().then_some(ProfileIcon::Picture))
+    }
+
+    fn shows_sources(&self) -> bool {
+        self.is_group() && !self.hides_sources
+    }
 }
 
 /// A scrobbling account a profile's plays go to, whatever the profile plays from.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SavedScrobbler {
     /// What its plays waiting to be sent are kept under.
@@ -858,7 +919,7 @@ pub struct SavedScrobbler {
 
 /// The service a scrobbling account is on; another speaking the same API is reached at its address
 /// (Maloja and Koito ListenBrainz's, another GNU FM server Libre.fm's).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum ScrobblerKind {
     ListenBrainz,
@@ -899,7 +960,7 @@ const QUALITIES: &[&str] = &["0:", "320:mp3", "320:opus", "256:opus", "192:opus"
 
 /// New downloads go to the selected folder. Previous folders stay readable across launches.
 /// None selects the app's original folder, which is always searched.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct DownloadFolders {
     pub selected: Option<String>,
@@ -911,6 +972,13 @@ impl DownloadFolders {
     // the mounted volume and allowed media directories before writing.
     fn storage_tree(path: &str) -> bool {
         cfg!(target_os = "android") && path.strip_prefix("content://com.android.externalstorage.documents/tree/").is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    }
+
+    fn checked(mut self) -> Self {
+        let valid = |path: &String| std::path::Path::new(path).has_root() || Self::storage_tree(path);
+        self.selected = self.selected.filter(valid);
+        self.previous.retain(valid);
+        self
     }
 
     fn select(&mut self, path: &str) -> Option<()> {
@@ -925,22 +993,20 @@ impl DownloadFolders {
     }
 }
 
-const AUTO_DOWNLOAD_LIBRARIES: Custom<Vec<String>> = Custom {
-    load: |t, d| t.and_then(|s| serde_json::from_str(s).ok()).unwrap_or(d),
-    save: |ids| serde_json::json!(ids).to_string(),
-    set: None,
-    show: None,
+/// A JSON list in older databases and backups.
+const AUTO_DOWNLOAD_LIBRARIES: Record<Vec<String>> = Record {
+    load: |text| serde_json::from_str(text).ok(),
+    read: |r| if let PrefRecord::AutoDownloadLibraries(v) = r { Some(v) } else { None },
+    save: PrefRecord::AutoDownloadLibraries,
 };
 
-const DOWNLOAD_FOLDERS: Custom<DownloadFolders> = Custom {
-    load: |t, d| {
-        let Some((selected, previous)) = t.and_then(|s| serde_json::from_str::<(Option<String>, Vec<String>)>(s).ok()) else { return d };
-        let valid = |path: &String| std::path::Path::new(path).has_root() || DownloadFolders::storage_tree(path);
-        DownloadFolders { selected: selected.filter(valid), previous: previous.into_iter().filter(valid).collect() }
+const DOWNLOAD_FOLDERS: Record<DownloadFolders> = Record {
+    load: |text| {
+        let (selected, previous) = serde_json::from_str(text).ok()?;
+        Some(DownloadFolders { selected, previous }.checked())
     },
-    save: |f| serde_json::json!([f.selected, f.previous]).to_string(),
-    set: None,
-    show: None,
+    read: |r| if let PrefRecord::DownloadFolders(v) = r { Some(v) } else { None },
+    save: PrefRecord::DownloadFolders,
 };
 
 /// Every setting. Each field's `#[setting(...)]` line declares its key, codec, default, name, client
@@ -962,10 +1028,10 @@ pub struct StoredPrefs {
     #[setting("autoMix", AutoMixPick, default = AutoMixMode::Off, show = K::Choice(AutoMixMode::NAMES), effect = APPLY_AUDIO | REPLAN)]
     pub auto_mix: AutoMixMode,
     /// Songs of one album that follow each other in order play gapless, with AutoMix or a crossfade.
-    #[setting("crossfadeKeepAlbums", FLAG, default = true, show = K::Switch, effect = REPLAN)]
+    #[setting("crossfadeKeepAlbums", FLAG, default = true, show = switch, effect = REPLAN)]
     pub crossfade_keep_albums: bool,
     // The queue.
-    #[setting("skipExplicit", FLAG, default = false, show = K::Switch)]
+    #[setting("skipExplicit", FLAG, default = false, show = switch)]
     pub skip_explicit: bool,
     /// Stored as a switch and a kind before ([`load`]).
     #[setting("autoFill", PICK, default = Some(AutoFillKind::Songs), show = K::Choice(<Option<AutoFillKind> as Choice>::NAMES))]
@@ -973,27 +1039,27 @@ pub struct StoredPrefs {
     #[setting("autoFillBasis", PICK, default = AutoFillBasis::Similar, show = K::Choice(AutoFillBasis::NAMES))]
     pub auto_fill_basis: AutoFillBasis,
     /// Autofill may queue provider songs (octo-fiesta downloads each one played into the library).
-    #[setting("autoFillRemote", FLAG, default = false, show = K::Switch)]
+    #[setting("autoFillRemote", FLAG, default = false, show = switch)]
     pub auto_fill_remote: bool,
     /// Autofill may queue live songs and albums, known by their release types and names (nori-model live.rs).
-    #[setting("autoFillLive", FLAG, default = true, show = K::Switch)]
+    #[setting("autoFillLive", FLAG, default = true, show = switch)]
     pub auto_fill_live: bool,
     /// Radios and autofill also ask ListenBrainz what is like a seed, sending its artist and title (nori-core
     /// similar.rs). Under the lookups switch.
-    #[setting("similarListenBrainz", FLAG, default = true, show = K::Switch, lookups)]
+    #[setting("similarListenBrainz", FLAG, default = true, show = switch, lookups)]
     pub similar_listenbrainz: bool,
-    #[setting("bridgeOffline", FLAG, default = false, show = K::Switch)]
+    #[setting("bridgeOffline", FLAG, default = false, show = switch)]
     pub bridge_offline: bool,
     /// Home shows only what this device downloaded and asks the server nothing (nori-core home.rs). A
     /// device's own choice, for a phone on little data or none.
-    #[setting("offlineMode", FLAG, default = false, show = K::Switch)]
+    #[setting("offlineMode", FLAG, default = false, show = switch)]
     pub offline_mode: bool,
     /// A Bluetooth audio device connecting plays the queue left here (Android's receiver, the desktop's
     /// Bluetooth watch; off, neither listens).
-    #[setting("playOnBluetooth", FLAG, default = false, show = K::Switch)]
+    #[setting("playOnBluetooth", FLAG, default = false, show = switch)]
     pub play_on_bluetooth: bool,
     // Sound.
-    #[setting("eqEnabled", FLAG, default = false, name = "eq", show = K::Switch, effect = APPLY_AUDIO | SOUND, sound)]
+    #[setting("eqEnabled", FLAG, default = false, name = "eq", show = switch, effect = APPLY_AUDIO | SOUND, sound)]
     pub eq_enabled: bool,
     #[setting("eqBands", BANDS, default = Vec::new(), hidden, effect = SOUND, sound)]
     pub eq_bands: Vec<SoundBand>,
@@ -1015,27 +1081,29 @@ pub struct StoredPrefs {
     /// Stored as a switch and a preset before ([`load`]).
     #[setting("compressor", PICK, default = None, show = K::Choice(<Option<CompressorPreset> as Choice>::NAMES), effect = SOUND, effects)]
     pub compressor: Option<CompressorPreset>,
-    #[setting("mono", FLAG, default = false, show = K::Switch, effect = APPLY_AUDIO | SOUND, sound)]
+    #[setting("mono", FLAG, default = false, show = switch, effect = APPLY_AUDIO | SOUND, sound)]
     pub mono: bool,
-    #[setting("limiter", FLAG, default = false, show = K::Switch, effect = APPLY_AUDIO | SOUND, sound)]
+    #[setting("limiter", FLAG, default = false, show = switch, effect = APPLY_AUDIO | SOUND, sound)]
     pub limiter: bool,
-    #[setting("eqPreampDb", Preamp(EQ_RANGES.preamp), default = None, show = K::Level(EQ_RANGES.preamp.min, EQ_RANGES.preamp.max), effect = SOUND, sound)]
+    #[setting("eqPreampDb", Preamp(EQ_RANGES.preamp), default = None, show = K::Level(EQ_RANGES.preamp.min, EQ_RANGES.preamp.max, crate::dsp::effective_preamp_db), effect = SOUND, sound)]
     pub eq_preamp_db: Option<f32>,
     #[setting("balance", FLOAT, default = 0.0, hidden, effect = SOUND, sound)]
     pub balance: f32,
     #[setting("limiterThresholdDb", within(EQ_RANGES.limiter.min, EQ_RANGES.limiter.max), default = -1.0, show = level, effect = SOUND, sound)]
     pub limiter_threshold_db: f32,
-    /// Keep automatic application for listeners who chose it before the single AutoEQ switch.
-    #[setting("autoEqAuto", FLAG, default = false, show = K::Switch)]
+    /// Keep automatic application for listeners who chose it before the single AutoEQ switch. It follows
+    /// outputs, so it reads off while profiles don't.
+    #[setting("autoEqAuto", FLAG, default = false, show = switch, read = p.auto_eq_auto && p.profile_per_output)]
     pub auto_eq_auto: bool,
-    /// Use the stored download choice so an upgrade keeps both opt-outs and existing suggestions.
-    #[setting("autoEqDownload", FLAG, default = false, name = "autoEqEnabled", show = K::Switch)]
+    /// Use the stored download choice so an upgrade keeps both opt-outs and existing suggestions. Turning
+    /// it on leaves the lookups switch alone.
+    #[setting("autoEqDownload", FLAG, default = false, name = "autoEqEnabled", show = switch, read = p.autoeq_on())]
     pub auto_eq_enabled: bool,
     /// "No processing on this output": the sound chain is left out. Volume leveling and transitions
     /// still apply. Part of a sound profile.
-    #[setting("soundBypass", FLAG, default = false, show = K::Switch, effect = APPLY_AUDIO | SOUND, sound = bypass)]
+    #[setting("soundBypass", FLAG, default = false, show = switch, effect = APPLY_AUDIO | SOUND, sound = bypass)]
     pub sound_bypass: bool,
-    #[setting("profilePerOutput", FLAG, default = true, show = K::Switch)]
+    #[setting("profilePerOutput", FLAG, default = true, show = switch)]
     pub profile_per_output: bool,
     /// Volume leveling. Also decides whether songs may be turned up, hence the SOUND bit.
     #[setting("replayGain", PICK_NEAREST, default = GainMode::Auto, show = K::Choice(GainMode::NAMES), effect = APPLY_GAIN | REPLAN | SOUND)]
@@ -1043,13 +1111,13 @@ pub struct StoredPrefs {
     /// The loudness songs are leveled to.
     #[setting("loudnessLevel", PICK, default = Level::Normal, show = K::Choice(Level::NAMES), effect = APPLY_GAIN)]
     pub level: Level,
-    #[setting("hiRes", FLAG, default = false, show = K::Switch, effect = PLAYER, sound)]
+    #[setting("hiRes", FLAG, default = false, show = switch, effect = PLAYER, sound)]
     pub hi_res: bool,
     #[setting("maxRate", PICK, default = MaxRate::Auto, show = K::Choice(MaxRate::NAMES), effect = PLAYER, sound)]
     pub max_rate: MaxRate,
-    #[setting("bitPerfect", FLAG, default = false, show = K::Switch, effect = APPLY_AUDIO, sound)]
+    #[setting("bitPerfect", FLAG, default = false, show = switch, effect = APPLY_AUDIO, sound)]
     pub bit_perfect: bool,
-    #[setting("offload", FLAG, default = true, show = K::Switch, effect = APPLY_AUDIO)]
+    #[setting("offload", FLAG, default = true, show = switch, effect = APPLY_AUDIO)]
     pub offload: bool,
     // Appearance.
     #[setting("season", PICK, default = ThemeSeason::Follow, show = K::Choice(ThemeSeason::NAMES))]
@@ -1059,14 +1127,14 @@ pub struct StoredPrefs {
     #[setting("language", PICK, default = Language::System, show = K::Choice(Language::NAMES))]
     pub language: Language,
     /// The desktop's window takes the system's title bar instead of nori's caption buttons (Windows, Linux).
-    #[setting("systemTitleBar", FLAG, default = false, show = K::Switch)]
+    #[setting("systemTitleBar", FLAG, default = false, show = switch)]
     pub system_title_bar: bool,
     #[setting("hideStatusBarWhen", Flags, default = vec![HideBarWhen::Sideways], name = "hideStatusBar", show = K::Flags(HideBarWhen::NAMES))]
     pub hide_status_bar: Vec<HideBarWhen>,
     #[setting("keepAwakeWhen", Flags, default = Vec::new(), name = "keepAwake", show = K::Flags(AwakeWhen::NAMES))]
     pub keep_awake: Vec<AwakeWhen>,
     /// While nori keeps the screen on, everything drawn drifts a few dp ([`nori_look::burn_in`]).
-    #[setting("burnInShift", FLAG, default = false, name = "burnInProtection", show = K::Switch)]
+    #[setting("burnInShift", FLAG, default = false, name = "burnInProtection", show = switch)]
     pub burn_in_protection: bool,
     #[setting("dimIdle", PICK, default = DimIdle::Never, name = "dimWhenIdle", show = K::Choice(DimIdle::NAMES))]
     pub dim_when_idle: DimIdle,
@@ -1077,29 +1145,29 @@ pub struct StoredPrefs {
     #[setting("motion", PICK, default = Motion::Full, show = K::Choice(Motion::NAMES))]
     pub motion: Motion,
     /// The desktop app: closing its window hides it, and playing goes on until it is quit.
-    #[setting("closeKeepsPlaying", FLAG, default = false, show = K::Switch)]
+    #[setting("closeKeepsPlaying", FLAG, default = false, show = switch)]
     pub close_keeps_playing: bool,
     /// The desktop app's icon in the system tray (the menu bar on macOS).
-    #[setting("trayIcon", FLAG, default = false, show = K::Switch)]
+    #[setting("trayIcon", FLAG, default = false, show = switch)]
     pub tray_icon: bool,
     /// The iPhone app: the song on the Lock Screen and in the Dynamic Island as a Live Activity.
-    #[setting("liveActivity", FLAG, default = false, show = K::Switch)]
+    #[setting("liveActivity", FLAG, default = false, show = switch)]
     pub live_activity: bool,
     // Lyrics.
     /// Use the recording for both missing timestamps and corrections to the source.
-    #[setting("lyricsAutoSync", FLAG, default = true, show = K::Switch)]
+    #[setting("lyricsAutoSync", FLAG, default = true, show = switch)]
     pub lyrics_auto_sync: bool,
     /// Prefer supplied word timing and follow individual words when available.
     #[setting("lyricsSweep", FLAG, default = true, show = K::Choice(&["false", "true"]))]
     pub lyrics_sweep: bool,
     #[setting("lyricsSize", within(0, 2), default = 1, show = K::Choice(&["0", "1", "2"]))]
     pub lyrics_size: i32,
-    #[setting("lyricsTranslation", FLAG, default = true, show = K::Switch)]
+    #[setting("lyricsTranslation", FLAG, default = true, show = switch)]
     pub lyrics_translation: bool,
-    #[setting("lyricsKeepScreenOn", FLAG, default = true, show = K::Switch)]
+    #[setting("lyricsKeepScreenOn", FLAG, default = true, show = switch)]
     pub lyrics_keep_screen_on: bool,
     /// Look lyrics up online when the server has no timed ones. Stored under its old key "lyricsLrclib".
-    #[setting("lyricsLrclib", FLAG, default = true, name = "lyricsOnline", show = K::Switch, lookups)]
+    #[setting("lyricsLrclib", FLAG, default = true, name = "lyricsOnline", show = switch, lookups)]
     pub lyrics_online: bool,
     /// Every lyrics service, in rank order; stored by name (`lyrics_sources`).
     #[setting("lyricsOrder", LYRICS_ORDER, default = lyrics_sources::default_order())]
@@ -1122,35 +1190,35 @@ pub struct StoredPrefs {
     #[setting("swipeLeft", PICK, default = SwipeAction::Favourite, show = K::Choice(SwipeAction::NAMES))]
     pub swipe_left: SwipeAction,
     /// Show playlists' notes ([`nori_library::pages::playlist_description`]).
-    #[setting("playlistNotes", FLAG, default = true, show = K::Switch)]
+    #[setting("playlistNotes", FLAG, default = true, show = switch)]
     pub playlist_notes: bool,
     /// Playlists imported from a link follow it, read again at most daily as the app comes to the
     /// front (nori-core imported.rs).
-    #[setting("updateImports", FLAG, default = true, show = K::Switch)]
+    #[setting("updateImports", FLAG, default = true, show = switch)]
     pub update_imports: bool,
-    #[setting("tasteModel", FLAG, default = true, show = K::Switch)]
+    #[setting("tasteModel", FLAG, default = true, show = switch)]
     pub taste_model: bool,
     /// Offers the queue another device or app left on the server when nothing plays here.
-    #[setting("queueOffer", FLAG, default = true, show = K::Switch)]
+    #[setting("queueOffer", FLAG, default = true, show = switch)]
     pub queue_offer: bool,
     /// Master switch over third-party lookups (lyrics, AutoEQ, similar music), each with its own switch.
-    #[setting("thirdPartyLookups", FLAG, default = true, show = K::Switch)]
+    #[setting("thirdPartyLookups", FLAG, default = true, show = switch)]
     pub third_party_lookups: bool,
     /// Check GitHub for a new release at most daily (nori-core update.rs). Not under the lookups switch.
-    #[setting("updateCheck", FLAG, default = true, show = K::Switch)]
+    #[setting("updateCheck", FLAG, default = true, show = switch)]
     pub update_check: bool,
     /// Beta releases (GitHub prereleases) are offered too, as well as the stable ones.
-    #[setting("updateBeta", FLAG, default = false, show = K::Switch)]
+    #[setting("updateBeta", FLAG, default = false, show = switch)]
     pub update_beta: bool,
     /// Remote playback control and hosting jams, through the relay or the local network.
-    #[setting("remoteControl", FLAG, default = true, show = K::Switch)]
+    #[setting("remoteControl", FLAG, default = true, show = switch)]
     pub remote_control: bool,
     /// Let local applications access the open desktop session over a Unix socket.
-    #[setting("localApi", FLAG, default = false, show = K::Switch)]
+    #[setting("localApi", FLAG, default = false, show = switch)]
     pub local_api: bool,
     /// The devices list offers DLNA renderers and Chromecasts on the network, looked for only while it
     /// is open (nori_plugins' casters).
-    #[setting("castDevices", FLAG, default = true, show = K::Switch)]
+    #[setting("castDevices", FLAG, default = true, show = switch)]
     pub cast_devices: bool,
     /// What a volume key changes a cast's volume by, of 100 (nori_plugins' `cast_volume_step`).
     #[setting("castVolumeStep", within(1, 10), default = 5, show = K::Choice(&["1", "2", "3", "5", "10"]))]
@@ -1158,7 +1226,7 @@ pub struct StoredPrefs {
     /// A cast sends the songs' own files, which the device fetches from the server, instead of nori's
     /// sound: the phone does almost no work, without the equalizer and AutoMix. On by default: the device
     /// then shows the song, its cover and its timeline, and pauses and seeks at once.
-    #[setting("castOriginal", FLAG, default = true, show = K::Switch)]
+    #[setting("castOriginal", FLAG, default = true, show = switch)]
     pub cast_original: bool,
     /// Pairing and profile sync through a sync server; off, nothing connects to one.
     #[setting("sync", FLAG, default = true, hidden)]
@@ -1176,10 +1244,10 @@ pub struct StoredPrefs {
     pub share_in_nori: bool,
     /// Every plugin off, each one's own switch kept: nothing is laid over the settings and no plugin is
     /// called, to tell a nori bug from a plugin's. Any value a plugin overrides may change.
-    #[setting("pluginsOff", FLAG, default = false, show = K::Switch, effect = APPLY_AUDIO | APPLY_GAIN | REPLAN | SOUND | PLAYER | CACHE_LIMIT)]
+    #[setting("pluginsOff", FLAG, default = false, show = switch, effect = APPLY_AUDIO | APPLY_GAIN | REPLAN | SOUND | PLAYER | CACHE_LIMIT)]
     pub plugins_off: bool,
     /// The home page's rows, in order; unlisted rows are hidden.
-    #[setting("homeRows", Picks, default = HomeRow::FRESH.to_vec(), hidden)]
+    #[setting("homeRows", HOME_ROWS, default = HomeRow::FRESH.to_vec(), hidden)]
     pub home_rows: Vec<HomeRow>,
     #[setting("listPrefs", LIST_PREFS, default = HashMap::new(), hidden)]
     pub list_prefs: HashMap<String, String>,
@@ -1208,44 +1276,37 @@ pub struct StoredPrefs {
     pub cache_mb: i32,
 }
 
-/// Offered settings that are not a field of their own; read and changed in [`value_of_special`] and
-/// [`set_special`].
-pub(crate) const SPECIAL_SPECS: &[(&str, K)] = &[
-    ("altMaxBitRate", K::Choice(&["0", "320", "192", "128", "96"])),
-    ("eqLayout", K::Choice(&["5", "10", "15", "31"])),
+/// Name, options and value of a setting offered to clients.
+pub(crate) type Offered = (&'static str, K, fn(&StoredPrefs) -> String);
+
+/// Offered settings without a field of their own, changed in [`set_named`].
+pub(crate) const SPECIAL_SPECS: &[Offered] = &[
+    ("altMaxBitRate", K::Choice(&["0", "320", "192", "128", "96"]), |p| p.active_server().map_or(0, |s| s.alt_max_bit_rate).to_string()),
+    ("eqLayout", K::Choice(&["5", "10", "15", "31"]), |p| p.eq_graphic.len().to_string()),
 ];
 
-const SERVERS: Custom<Vec<SavedServer>> = Custom {
-    // An unreadable list, or a server without an id, loses the whole list.
-    load: |t, _| {
-        t.and_then(|json| serde_json::from_str::<Value>(json).ok())
-            .and_then(|v| v.as_array().map(|a| a.iter().map(server_from).collect::<Option<Vec<_>>>()))
-            .flatten()
-            .unwrap_or_default()
-    },
-    save: |s| Value::Array(s.iter().map(server_json).collect()).to_string(),
-    set: None,
-    show: None,
+// A server without an id makes the whole list unreadable.
+const SERVERS: Record<Vec<SavedServer>> = Record {
+    load: |text| serde_json::from_str::<Vec<Value>>(text).ok()?.iter().map(server_from).collect(),
+    read: |r| if let PrefRecord::Servers(v) = r { Some(v) } else { None },
+    save: PrefRecord::Servers,
 };
 
 /// An address, stored empty for none.
-const SYNC_SERVER: Custom<Option<String>> = Custom {
-    load: |t, d| t.map_or(d, |t| Some(t.trim()).filter(|t| !t.is_empty()).map(nori_model::current_relay).map(String::from)),
-    save: |a| a.clone().unwrap_or_default(),
-    set: None,
-    show: None,
+const SYNC_SERVER: Custom<Option<String>> = stored(
+    |text| Some(Some(text.trim()).filter(|t| !t.is_empty()).map(|t| nori_model::current_relay(t).to_string())),
+    |address| address.clone().unwrap_or_default(),
+);
+
+/// Only the test bridge sets this by name, in the stored form.
+const SUPPORT: Record<Supporter> = Record {
+    load: supporter_from,
+    read: |r| if let PrefRecord::Support(v) = r { Some(v) } else { None },
+    save: PrefRecord::Support,
 };
 
-/// `{"login":…,"paid":[…],"monthly":…}`; the default when unreadable.
-const SUPPORT: Custom<Supporter> = Custom {
-    load: |t, d| t.and_then(|j| serde_json::from_str::<Value>(j).ok()).and_then(|v| supporter_from(&v)).unwrap_or(d),
-    save: |s| serde_json::json!({ "login": s.login, "paid": s.paid, "monthly": s.monthly, "ends": s.ends }).to_string(),
-    // Set by name only by the test bridge, in the stored form.
-    set: Some(|t| serde_json::from_str::<Value>(t).ok().and_then(|v| supporter_from(&v))),
-    show: None,
-};
-
-fn supporter_from(v: &Value) -> Option<Supporter> {
+fn supporter_from(text: &str) -> Option<Supporter> {
+    let v: Value = serde_json::from_str(text).ok()?;
     Some(Supporter {
         login: v.get("login")?.as_str()?.to_string(),
         paid: v.get("paid")?.as_array()?.iter().map(Value::as_i64).collect::<Option<_>>()?,
@@ -1256,13 +1317,13 @@ fn supporter_from(v: &Value) -> Option<Supporter> {
 }
 
 /// "kind:freq:gain:q:channel" per band, bands joined by ';'.
-const BANDS: Custom<Vec<SoundBand>> = Custom { load: |t, d| t.and_then(decode_bands).unwrap_or(d), save: |b| encode_bands(b), set: None, show: None };
+const BANDS: Custom<Vec<SoundBand>> = stored(decode_bands, |b| encode_bands(b));
 
 /// The graphic sliders, comma-separated; anything but a valid layout loads as the default.
-const GRAPHIC: Custom<Vec<f32>> = Custom { load: |t, d| t.and_then(decode_graphic).unwrap_or(d), save: |g| encode_floats(g), set: Some(decode_graphic), show: Some(|g| encode_floats(g)) };
+const GRAPHIC: Custom<Vec<f32>> = stored(decode_graphic, |g| encode_floats(g));
 
 /// A headphone correction's target, comma-separated, one value per grid point, or empty.
-const TARGET: Custom<Vec<f32>> = Custom { load: |t, d| t.map_or(d, decode_target), save: |g| encode_floats(g), set: None, show: None };
+const TARGET: Custom<Vec<f32>> = stored(|text| Some(decode_target(text)), |g| encode_floats(g));
 
 fn encode_floats(g: &[f32]) -> String {
     g.iter().map(|v| kotlin_float(*v)).collect::<Vec<_>>().join(",")
@@ -1285,16 +1346,33 @@ const VOLUME_BOOST_MAX: f32 = nori_player::dsp::VOLUME_BOOST_MAX_DB as f32;
 
 /// The stored ranking, completed with any service it does not name.
 const LYRICS_ORDER: Custom<Vec<LyricsService>> = Custom {
-    load: |t, _| lyrics_sources::complete_order(&lyrics_sources::stored_or(t.unwrap_or_default(), lyrics_sources::default_order())),
+    load: |text| Some(lyrics_sources::complete_order(&lyrics_sources::stored(text)?)),
     save: |o| lyrics_sources::to_names(o),
     set: Some(|v| Some(lyrics_sources::complete_order(&lyrics_sources::parse(v)))),
     show: Some(|o| lyrics_sources::to_names(o)),
 };
 
-const LYRICS_ON: Custom<Vec<LyricsService>> = Custom { load: |t, d| match t {
-        Some(t) => lyrics_sources::stored_or(t, d),
-        None => d,
-    }, save: |o| lyrics_sources::to_names(o), set: None, show: None };
+const LYRICS_ON: Custom<Vec<LyricsService>> = stored(lyrics_sources::stored, |o| lyrics_sources::to_names(o));
+
+/// Unknown rows are dropped. The old pinned playlists row becomes Playlists unless already shown.
+const HOME_ROWS: Custom<Vec<HomeRow>> = stored(
+    |text| {
+        let mut rows = Vec::new();
+        let mut pinned = None;
+        for name in text.split(',') {
+            if name == "PINNED" {
+                pinned.get_or_insert(rows.len());
+            } else {
+                rows.extend(HomeRow::named(name));
+            }
+        }
+        if let Some(at) = pinned.filter(|_| !rows.contains(&HomeRow::Playlists)) {
+            rows.insert(at, HomeRow::Playlists);
+        }
+        Some(rows)
+    },
+    |rows| rows.iter().map(|r| r.name()).collect::<Vec<_>>().join(","),
+);
 
 /// Where pins were stored, one per line as each key's text: Home's pinned playlists (to 1.3.5), then the
 /// All list's own (1.3.3 to 1.3.5) of playlists, albums and artists. A playlist's seal is a favorite kept
@@ -1336,20 +1414,42 @@ fn pins_of_every_profile(pins: Vec<nori_model::ItemKey>, servers: &[SavedServer]
     kept
 }
 
-/// A JSON object of strings; empty when unreadable.
-const LIST_PREFS: Custom<HashMap<String, String>> = Custom {
-    load: |t, _| t.and_then(|j| serde_json::from_str::<Value>(j).ok()).and_then(|v| string_map(&v)).unwrap_or_default(),
-    save: |m| serde_json::to_string(m).unwrap_or_else(|_| "{}".to_string()),
-    set: None,
-    show: None,
+const LIST_PREFS: Record<HashMap<String, String>> = Record {
+    load: |text| string_map(&serde_json::from_str(text).ok()?),
+    read: |r| if let PrefRecord::ListPrefs(v) = r { Some(v) } else { None },
+    save: PrefRecord::ListPrefs,
 };
 
+/// A named sound and the output devices that load it automatically.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct SoundProfile {
+    pub name: String,
+    pub sound: SoundSettings,
+    pub outputs: Vec<String>,
+}
+
+/// Profile choices use the same ordinals as the settings, including the player's enums.
+mod sound_choice {
+    use super::Choice;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<T: Choice, S: Serializer>(value: &T, out: S) -> Result<S::Ok, S::Error> {
+        out.serialize_i32(value.ordinal())
+    }
+
+    pub fn deserialize<'de, T: Choice, D: Deserializer<'de>>(input: D) -> Result<T, D::Error> {
+        T::nth(i32::deserialize(input)?).ok_or_else(|| serde::de::Error::custom("unknown sound setting"))
+    }
+}
+
 /// The part of the settings a sound profile remembers.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SoundSettings {
     pub eq_enabled: bool,
     pub eq_bands: Vec<SoundBand>,
+    #[serde(with = "sound_choice")]
     pub eq_mode: EqMode,
     pub eq_graphic: Vec<f32>,
     pub eq_graphic_target: Vec<f32>,
@@ -1362,16 +1462,19 @@ pub struct SoundSettings {
     pub limiter_threshold_db: f32,
     pub effects: SoundEffects,
     pub hi_res: bool,
+    #[serde(with = "sound_choice")]
     pub max_rate: MaxRate,
     pub bit_perfect: bool,
 }
 
 /// The effects besides the equalizer.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SoundEffects {
+    #[serde(with = "sound_choice")]
     pub headphone: HeadphoneSound,
     pub volume_boost_db: f32,
+    #[serde(with = "sound_choice")]
     pub compressor: Option<CompressorPreset>,
 }
 
@@ -1401,6 +1504,10 @@ impl StoredPrefs {
     /// Background list updates and preset suggestions share the same permission.
     pub fn autoeq_on(&self) -> bool {
         self.auto_eq_enabled && self.third_party_lookups
+    }
+
+    pub(crate) fn online_lyrics(&self) -> bool {
+        self.third_party_lookups && self.lyrics_online
     }
 
     /// Whether the sound chain is needed (anything that alters samples is on and the output is not
@@ -1435,7 +1542,18 @@ impl StoredPrefs {
 
     /// The profile in use; None before a login.
     pub fn active_server(&self) -> Option<&SavedServer> {
-        self.servers.iter().find(|s| s.id == self.active_server_id)
+        self.source_profile(None)
+    }
+
+    /// The saved profile an item comes from, or the active profile for its own items.
+    pub fn source_profile(&self, source: Option<&str>) -> Option<&SavedServer> {
+        let id = source.unwrap_or(&self.active_server_id);
+        self.servers.iter().find(|s| s.id == id)
+    }
+
+    /// Whether items show their source's mark in the active profile.
+    pub fn source_marks_shown(&self) -> bool {
+        self.active_server().is_some_and(SavedServer::shows_sources)
     }
 }
 
@@ -1480,16 +1598,17 @@ pub(crate) fn decode_bands(s: &str) -> Option<Vec<SoundBand>> {
     let bands: Vec<SoundBand> = s
         .split(';')
         .filter_map(|b| {
-            let p: Vec<&str> = b.split(':').collect();
-            if p.len() < 4 {
-                return None;
-            }
-            let kind = EqKind::nth(p[0].parse().ok()?)?;
-            let channel = match p.get(4) {
-                Some(c) => BandChannel::nth(c.parse().ok()?)?,
-                None => BandChannel::Both,
-            };
-            Some(SoundBand { kind, freq: float(p[1])?, gain_db: float(p[2])?, q: float(p[3])?, channel })
+            let mut fields = b.split(':');
+            Some(SoundBand {
+                kind: EqKind::nth(fields.next()?.parse().ok()?)?,
+                freq: float(fields.next()?)?,
+                gain_db: float(fields.next()?)?,
+                q: float(fields.next()?)?,
+                channel: match fields.next() {
+                    Some(c) => BandChannel::nth(c.parse().ok()?)?,
+                    None => BandChannel::Both,
+                },
+            })
         })
         .collect();
     (!bands.is_empty()).then_some(bands)
@@ -1559,9 +1678,8 @@ fn string_map(v: &Value) -> Option<HashMap<String, String>> {
     Some(v.as_object()?.iter().map(|(k, v)| (k.clone(), text(v))).collect())
 }
 
-/// Reads a sound profile's JSON; None when it is not one. Missing fields take their defaults; a profile
-/// saved before 0.6.3 is read in the new form ([`migrate_sound`]).
-pub fn sound_from(json: &str) -> Option<SoundSettings> {
+/// The sound in JSON backups and older databases, including profiles saved before 0.6.3.
+pub fn legacy_sound(json: &str) -> Option<SoundSettings> {
     let v: Value = serde_json::from_str(json).ok()?;
     let o = v.as_object()?;
     // A present pre-amp must be a number.
@@ -1593,12 +1711,14 @@ pub fn sound_from(json: &str) -> Option<SoundSettings> {
         bit_perfect: opt_bool(o, "bitPerfect"),
     };
     if LEGACY_KEYS.iter().any(|k| o.contains_key(*k)) {
-        migrate_sound(o, &mut s);
+        migrate_sound(&mut s, |key| o.get(key)?.as_f64().map(|v| v as f32));
     }
     Some(s)
 }
 
-pub fn sound_json(s: &SoundSettings) -> String {
+/// Reproduce the sound strings in older backups and databases for migration tests.
+#[cfg(test)]
+pub(crate) fn backup_sound(s: &SoundSettings) -> String {
     let mut o = Map::new();
     o.insert("eqEnabled".into(), s.eq_enabled.into());
     o.insert("eqBands".into(), encode_bands(&s.eq_bands).into());
@@ -1613,7 +1733,7 @@ pub fn sound_json(s: &SoundSettings) -> String {
     o.insert("limiter".into(), s.limiter.into());
     o.insert("limiterThresholdDb".into(), (s.limiter_threshold_db as f64).into());
     o.insert("eqMode".into(), s.eq_mode.ordinal().into());
-    o.insert("eqGraphic".into(), s.eq_graphic.iter().map(|v| kotlin_float(*v)).collect::<Vec<_>>().join(",").into());
+    o.insert("eqGraphic".into(), encode_floats(&s.eq_graphic).into());
     if !s.eq_graphic_target.is_empty() {
         o.insert("eqGraphicTarget".into(), encode_floats(&s.eq_graphic_target).into());
     }
@@ -1644,58 +1764,25 @@ pub(crate) fn legacy(raw: &HashMap<String, PrefValue>) -> bool {
     LEGACY_KEYS.iter().any(|k| raw.contains_key(*k))
 }
 
-/// Whether a sound profile's JSON is from before 0.6.3.
-pub(crate) fn legacy_profile(json: &str) -> bool {
-    serde_json::from_str::<Value>(json).ok().and_then(|v| v.as_object().map(|o| LEGACY_KEYS.iter().any(|k| o.contains_key(*k)))).unwrap_or(false)
-}
-
-/// Old values, from stored settings or a sound profile's JSON; a value of another kind reads as missing.
-trait Old {
-    fn flag(&self, key: &str) -> Option<bool>;
-    fn number(&self, key: &str) -> Option<f32>;
-}
-
-impl Old for HashMap<String, PrefValue> {
-    fn flag(&self, key: &str) -> Option<bool> {
-        match self.get(key)? {
-            PrefValue::Flag { v } => Some(*v),
-            _ => None,
-        }
-    }
-
-    fn number(&self, key: &str) -> Option<f32> {
-        match self.get(key)? {
-            PrefValue::Number { v } => Some(*v as f32),
-            PrefValue::Decimal { v } => Some(*v),
-            _ => None,
-        }
-    }
-}
-
-impl Old for Map<String, Value> {
-    fn flag(&self, key: &str) -> Option<bool> {
-        self.get(key)?.as_bool()
-    }
-
-    fn number(&self, key: &str) -> Option<f32> {
-        self.get(key)?.as_f64().map(|v| v as f32)
-    }
-}
-
 /// Settings stored before 0.6.3 in their new form ([`migrate_sound`] for the sound part): the loudness
 /// target as the nearest level, any leveling as automatic, the crossfade as the longer of its fades, the
 /// cover color switches as the choice that colors the same places, reduced motion or e-ink as the motion,
 /// and playlist descriptions as playlist notes.
-fn migrate(raw: &HashMap<String, PrefValue>, p: &mut StoredPrefs) {
-    if let Some(lufs) = raw.number("loudnessTarget") {
+fn migrate(raw: &Raw, mut p: StoredPrefs) -> StoredPrefs {
+    let number = |key: &str| match raw.0.get(key)? {
+        PrefValue::Number { v } => Some(*v as f32),
+        PrefValue::Decimal { v } => Some(*v),
+        _ => None,
+    };
+    if let Some(lufs) = number("loudnessTarget") {
         p.level = Level::nearest(lufs);
     }
     if p.crossfade_sec > 0 {
-        let side = |k: &str| raw.number(k).map_or(0, |s| s as i32).clamp(0, 12);
+        let side = |k: &str| number(k).map_or(0, |s| s as i32).clamp(0, 12);
         let part = |s: i32| if s > 0 { s.min(p.crossfade_sec) } else { p.crossfade_sec };
         p.crossfade_sec = part(side("crossfadeInSec")).max(part(side("crossfadeOutSec")));
     }
-    let on = |k: &str, d: bool| raw.flag(k).unwrap_or(d);
+    let on = |k: &str, d: bool| raw.get(k).unwrap_or(d);
     p.motion = if on("einkScreen", false) {
         Motion::Eink
     } else if on("reduceMotion", false) {
@@ -1708,60 +1795,59 @@ fn migrate(raw: &HashMap<String, PrefValue>, p: &mut StoredPrefs) {
         p.replay_gain = GainMode::Auto;
     }
     let mut sound = p.sound();
-    migrate_sound(raw, &mut sound);
-    *p = p.clone().with_sound(sound);
+    migrate_sound(&mut sound, number);
+    p.with_sound(sound)
 }
 
 /// The sound part of settings or a profile stored before 0.6.3 in its new form: crossfeed as the natural
 /// headphone sound and the virtualizer as the wide one, the compressor's controls as the nearest preset,
 /// and bass boost as the equalizer's bass shelf at the same strength.
-fn migrate_sound(old: &impl Old, s: &mut SoundSettings) {
-    s.effects.headphone = if old.number("virtualizer").is_some_and(|v| v > 0.0) {
+fn migrate_sound(s: &mut SoundSettings, number: impl Fn(&str) -> Option<f32>) {
+    s.effects.headphone = if number("virtualizer").is_some_and(|v| v > 0.0) {
         HeadphoneSound::Wide
-    } else if old.number("crossfeedDb").is_some_and(|v| v > 0.0) {
+    } else if number("crossfeedDb").is_some_and(|v| v > 0.0) {
         HeadphoneSound::Natural
     } else {
         HeadphoneSound::Off
     };
-    // Unset controls had the defaults of the time.
-    let knob = |k: &str, d: f64| old.number(k).map_or(d, |v| v as f64);
-    let knobs = nori_player::compressor::CompressorSettings {
-        threshold_db: knob("compThresholdDb", -20.0),
-        ratio: knob("compRatio", 3.0),
-        attack_ms: knob("compAttackMs", 10.0),
-        release_ms: knob("compReleaseMs", 180.0),
-        makeup_db: knob("compMakeupDb", 4.5),
-        knee_db: knob("compKneeDb", 6.0),
-    };
     if s.effects.compressor.is_some() {
-        s.effects.compressor = Some(CompressorPreset::nearest(knobs));
+        // Unset controls had the defaults of the time.
+        let knob = |k: &str, d: f64| number(k).map_or(d, f64::from);
+        s.effects.compressor = Some(CompressorPreset::nearest(nori_player::compressor::CompressorSettings {
+            threshold_db: knob("compThresholdDb", -20.0),
+            ratio: knob("compRatio", 3.0),
+            attack_ms: knob("compAttackMs", 10.0),
+            release_ms: knob("compReleaseMs", 180.0),
+            makeup_db: knob("compMakeupDb", 4.5),
+            knee_db: knob("compKneeDb", 6.0),
+        }));
     }
-    if let Some(db) = old.number("bassBoostDb").filter(|db| *db >= 0.25) {
-        *s = with_bass_boost(s.clone(), db.min(12.0));
+    if let Some(db) = number("bassBoostDb").filter(|db| *db >= 0.25) {
+        add_bass_boost(s, db.min(12.0));
     }
 }
 
-/// `s` with the bass boost preset's shelf (`nori_player::dsp::bass_shelf`) at `db` added to the
-/// equalizer in use and the equalizer on; one that was off starts from flat.
-fn with_bass_boost(s: SoundSettings, db: f32) -> SoundSettings {
+/// Add the old bass shelf to the equalizer in use, starting from flat if it was off.
+fn add_bass_boost(s: &mut SoundSettings, db: f32) {
     let shelf = nori_player::dsp::bass_shelf(db);
-    // A pre-amp of the user's own makes room for the boost.
-    let eq_preamp_db = if s.eq_enabled { s.eq_preamp_db.map(|p| EQ_RANGES.preamp.hold(p - db)) } else { None };
+    s.eq_preamp_db = if s.eq_enabled { s.eq_preamp_db.map(|p| EQ_RANGES.preamp.hold(p - db)) } else { None };
     match s.eq_mode {
         EqMode::Graphic => {
-            let count = layout_of(&s);
+            let count = layout_of(s);
             let r = EQ_RANGES.gain;
             let boost = nori_player::graphic::sliders_for(&[nori_player::dsp::Band::from(&shelf)], count, r.max as f64);
-            let base = if s.eq_enabled { s.eq_graphic.clone() } else { vec![0.0; count] };
-            let eq_graphic = base.iter().zip(boost).map(|(g, b)| r.hold(*g + b as f32)).collect();
-            SoundSettings { eq_enabled: true, eq_graphic, eq_graphic_target: Vec::new(), eq_preamp_db, ..s }
+            let base = if s.eq_enabled { std::mem::take(&mut s.eq_graphic) } else { vec![0.0; count] };
+            s.eq_graphic = base.into_iter().zip(boost).map(|(g, b)| r.hold(g + b as f32)).collect();
+            s.eq_graphic_target.clear();
         }
         EqMode::Parametric => {
-            let mut eq_bands = if s.eq_enabled { s.eq_bands.clone() } else { Vec::new() };
-            eq_bands.push(band_of(&shelf));
-            SoundSettings { eq_enabled: true, eq_bands, eq_preamp_db, ..s }
+            if !s.eq_enabled {
+                s.eq_bands.clear();
+            }
+            s.eq_bands.push(band_of(&shelf));
         }
     }
+    s.eq_enabled = true;
 }
 
 /// One server from the stored list; None without an id.
@@ -1777,9 +1863,7 @@ pub fn server_from(v: &Value) -> Option<SavedServer> {
         Some(CHOSEN_LETTER) => ProfileIcon::Letter,
         icon => icon.and_then(ProfileIcon::from_id).unwrap_or_default(),
     };
-    // A picture shows only while its file is named, by a plain file name: without one, the letter.
-    let own_picture = o.get("ownPicture").and_then(Value::as_str).filter(|n| icon == ProfileIcon::Picture && crate::pictures::plain_picture_name(n)).map(String::from);
-    Some(SavedServer {
+    let mut profile = SavedServer {
         id: text(o.get("id")?),
         kind: kind.and_then(ServerKind::from_id).unwrap_or_default(),
         name: opt_string(o, "name"),
@@ -1800,9 +1884,9 @@ pub fn server_from(v: &Value) -> Option<SavedServer> {
         wifi_only: opt_bool(o, "wifiOnly"),
         music_folder_ids: folder_ids(o),
         alt_max_bit_rate: opt_i32(o, "altMaxBitRate"),
-        icon: if icon == ProfileIcon::Picture && own_picture.is_none() { ProfileIcon::Letter } else { icon },
+        icon,
         picture: o.get("picture").and_then(Value::as_str).map(String::from),
-        own_picture,
+        own_picture: o.get("ownPicture").and_then(Value::as_str).map(String::from),
         scrobble_off: opt_bool(o, "scrobbleOff"),
         scrobblers: o.get("scrobblers").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(scrobbler_from).collect()),
         folders: o.get("folders").and_then(Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(Value::as_str).map(String::from).collect()),
@@ -1813,15 +1897,19 @@ pub fn server_from(v: &Value) -> Option<SavedServer> {
         own_address: opt_bool(o, "ownAddress"),
         playback_provider: opt_bool(o, "playbackProvider"),
         provider_name: o.get("providerName").and_then(Value::as_str).filter(|n| !n.is_empty()).map(String::from),
-    })
+    };
+    profile.check();
+    Some(profile)
 }
 
-/// A profile's proxy, `{host, port, user, password}`, the last two only with a login; None without a host
-/// or a port, or with one its form would refuse (a connection could not be made through it).
+/// A profile's proxy, `{host, port, user, password}`, the last two only with a login.
 fn proxy_from(v: &Value) -> Option<SavedProxy> {
     let o = v.as_object()?;
     let login = o.get("user").map(|user| ProxyLogin { user: text(user), password: opt_string(o, "password") });
-    let stored = SavedProxy { host: o.get("host")?.as_str()?.to_string(), port: u16::try_from(o.get("port")?.as_u64()?).ok()?, login };
+    Some(SavedProxy { host: o.get("host")?.as_str()?.to_string(), port: u16::try_from(o.get("port")?.as_u64()?).ok()?, login })
+}
+
+fn checked_proxy(stored: SavedProxy) -> Option<SavedProxy> {
     let (user, password) = stored.login.clone().map(|l| (l.user, l.password)).unwrap_or_default();
     crate::proxy::proxy_from_form(crate::proxy::proxy_address(Some(stored)), user, password).ok().flatten()
 }
@@ -1883,17 +1971,18 @@ pub fn server_json(s: &SavedServer) -> Value {
     if s.kind == ServerKind::Local && s.name.trim().is_empty() && s.icon == ProfileIcon::Letter {
         v["icon"] = CHOSEN_LETTER.into();
     }
-    if !s.jam_user.is_empty() { v["jamUser"] = s.jam_user.as_str().into(); }
-    if !s.jam_password.is_empty() { v["jamPassword"] = s.jam_password.as_str().into(); }
-    if s.playback_provider { v["playbackProvider"] = true.into(); }
-    if let Some(n) = &s.provider_name {
-        v["providerName"] = n.as_str().into();
-    }
-    if let Some(p) = &s.picture {
-        v["picture"] = p.as_str().into();
-    }
-    if let Some(p) = &s.own_picture {
-        v["ownPicture"] = p.as_str().into();
+    let given = |text| Some(text).filter(|t: &&String| !t.is_empty());
+    let texts = [
+        ("jamUser", given(&s.jam_user)),
+        ("jamPassword", given(&s.jam_password)),
+        ("providerName", s.provider_name.as_ref()),
+        ("picture", s.picture.as_ref()),
+        ("ownPicture", s.own_picture.as_ref()),
+    ];
+    for (key, text) in texts {
+        if let Some(text) = text {
+            v[key] = text.as_str().into();
+        }
     }
     if let Some(p) = &s.proxy {
         v["proxy"] = proxy_json(p);
@@ -1913,42 +2002,55 @@ pub fn server_json(s: &SavedServer) -> Value {
             v["playbackOnly"] = s.playback_only.clone().into();
         }
     }
-    if s.is_group() && s.hides_sources {
-        v["hidesSources"] = true.into();
-    }
-    if s.sync_off {
-        v["syncOff"] = true.into();
-    }
-    if s.own_address {
-        v["ownAddress"] = true.into();
+    for (key, set) in [("hidesSources", s.is_group() && s.hides_sources), ("syncOff", s.sync_off), ("ownAddress", s.own_address), ("playbackProvider", s.playback_provider)] {
+        if set {
+            v[key] = true.into();
+        }
     }
     v
 }
 
 /// The profiles that merged other profiles in as their sources, before groups were (1.2.1): each with its
 /// sources' ids, in order.
-fn merged_profiles(raw: &HashMap<String, PrefValue>) -> Vec<(String, Vec<String>)> {
+pub(crate) fn merged_profiles(raw: &HashMap<String, PrefValue>) -> Vec<(String, Vec<String>)> {
     let Some(PrefValue::Text { v }) = raw.get("servers") else { return Vec::new() };
     let Ok(Value::Array(servers)) = serde_json::from_str::<Value>(v) else { return Vec::new() };
+    merged_sources(&servers)
+}
+
+fn merged_sources(servers: &[Value]) -> Vec<(String, Vec<String>)> {
     servers
         .iter()
         .filter_map(|s| {
+            let sources = s.get("sources")?.as_array()?;
             let id = text(s.get("id")?);
-            let sources: Vec<String> = s.get("sources")?.as_array()?.iter().map(text).filter(|x| *x != id).collect();
+            let sources: Vec<String> = sources.iter().map(text).filter(|x| *x != id).collect();
             (!sources.is_empty()).then_some((id, sources))
         })
         .collect()
 }
 
-/// Whether stored settings hold a profile that merged others in as its sources (1.2.1), which loads as a
-/// group ([`grouped`]).
-pub(crate) fn merged(raw: &HashMap<String, PrefValue>) -> bool {
-    !merged_profiles(raw).is_empty()
-}
-
-/// The ids of the profiles that merged others in as their sources (1.2.1).
-pub(crate) fn merged_ids(raw: &HashMap<String, PrefValue>) -> Vec<String> {
-    merged_profiles(raw).into_iter().map(|(id, _)| id).collect()
+/// Convert the old record strings once, before applying defaults. An unreadable record must
+/// not be replaced by an empty one. The old server list also names the rows to move into groups.
+pub(crate) fn upgrade_value(key: &str, value: PrefValue, merges: &mut Vec<(String, Vec<String>)>) -> Option<PrefValue> {
+    let text = || match &value {
+        PrefValue::Text { v } => Some(v.as_str()),
+        _ => None,
+    };
+    let record = match key {
+        "servers" => {
+            let servers: Vec<Value> = serde_json::from_str(text()?).ok()?;
+            let profiles = servers.iter().map(server_from).collect::<Option<_>>()?;
+            *merges = merged_sources(&servers);
+            PrefRecord::Servers(profiles)
+        }
+        "listPrefs" => PrefRecord::ListPrefs((LIST_PREFS.load)(text()?)?),
+        "downloadFolders" => PrefRecord::DownloadFolders((DOWNLOAD_FOLDERS.load)(text()?)?),
+        "autoDownloadLibraries" => PrefRecord::AutoDownloadLibraries((AUTO_DOWNLOAD_LIBRARIES.load)(text()?)?),
+        "support" => PrefRecord::Support((SUPPORT.load)(text()?)?),
+        _ => return Some(value),
+    };
+    Some(PrefValue::Record { v: Box::new(record) })
 }
 
 /// The id of the group made of profile `id` and the sources it merged in (1.2.1).
@@ -1971,8 +2073,8 @@ fn grouped(p: &mut StoredPrefs, merges: &[(String, Vec<String>)]) {
         let members: Vec<String> = std::iter::once(id.clone()).chain(sources.iter().filter(|s| p.servers.iter().any(|x| x.id == **s)).cloned()).collect();
         let name = match p.servers[at].name.trim().is_empty() {
             true => {
-                let saved: Vec<SavedServer> = members.iter().filter_map(|m| p.servers.iter().find(|s| s.id == *m).cloned()).collect();
-                saved.iter().map(|s| member_label_in(&saved, s)).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(", ")
+                let saved: Vec<_> = members.iter().filter_map(|m| p.servers.iter().find(|s| s.id == *m)).collect();
+                saved.iter().map(|s| member_label_in(saved.iter().copied(), s)).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(", ")
             }
             false => std::mem::take(&mut p.servers[at].name),
         };
@@ -1991,34 +2093,38 @@ fn grouped(p: &mut StoredPrefs, merges: &[(String, Vec<String>)]) {
 
 /// The settings from what is stored: defaults for missing or mistyped values, ranges enforced.
 pub fn load(raw: &HashMap<String, PrefValue>) -> StoredPrefs {
+    load_with_groups(raw, &merged_profiles(raw))
+}
+
+/// The database also needs the old profile ids to move their rows into the new groups.
+pub(crate) fn load_with_groups(raw: &HashMap<String, PrefValue>, merges: &[(String, Vec<String>)]) -> StoredPrefs {
     let r = Raw(raw);
-    let mut p = StoredPrefs::default();
-    for row in ROWS {
-        (row.load)(&mut p, &r);
-    }
+    let mut p = StoredPrefs::loaded(&r);
     // AutoMix, the compressor and autofill were each a switch, the last two with a pick of their own.
-    if let Some(PrefValue::Flag { v }) = raw.get("autoMix") {
-        p.auto_mix = if *v { AutoMixMode::Dj } else { AutoMixMode::Off };
+    if let Some(v) = r.get("autoMix") {
+        p.auto_mix = if v { AutoMixMode::Dj } else { AutoMixMode::Off };
     }
-    if let Some(PrefValue::Flag { v }) = raw.get("compressor") {
+    if let Some(v) = r.get::<bool>("compressor") {
         p.compressor = v.then(|| r.get::<i32>("compressorPreset").and_then(CompressorPreset::nth).unwrap_or(CompressorPreset::Light));
     }
-    if let Some(PrefValue::Flag { v }) = raw.get("autoFill") {
+    if let Some(v) = r.get::<bool>("autoFill") {
         p.auto_fill = v.then(|| r.get::<i32>("autoFillKind").and_then(AutoFillKind::nth).unwrap_or(AutoFillKind::Songs));
     }
-    if let Some(PrefValue::Flag { v: jam }) = raw.get("jam") {
-        let remote = matches!(raw.get("remoteControl"), Some(PrefValue::Flag { v: true }));
-        p.remote_control = remote || *jam;
+    if let Some(jam) = r.get::<bool>("jam") {
+        p.remote_control = jam || r.get("remoteControl").unwrap_or(false);
     }
     if !raw.contains_key(EQ_MODE_KEY) && parametric_set_up(&p) {
         p.eq_mode = EqMode::Parametric;
     }
     if legacy(raw) {
-        migrate(raw, &mut p);
+        p = migrate(&r, p);
     }
-    migrate_picks(raw, &mut p);
-    migrate_pure_black(raw, &mut p);
-    grouped(&mut p, &merged_profiles(raw));
+    migrate_picks(&r, &mut p);
+    // Pure black with the dark theme is Midnight. System stays System.
+    if r.get("amoled") == Some(true) && p.theme == ThemeMode::Dark {
+        p.theme = ThemeMode::Midnight;
+    }
+    grouped(&mut p, merges);
     // Before each profile had its own: one switch telling every profile's server.
     if let Some(PrefValue::Flag { v: false }) = raw.get(SCROBBLE_KEY) {
         p.servers.iter_mut().for_each(|s| s.scrobble_off = true);
@@ -2026,15 +2132,6 @@ pub fn load(raw: &HashMap<String, PrefValue>) -> StoredPrefs {
     // Settings stored before Home's rows were: the rows as that install has always shown them.
     if !raw.is_empty() && !raw.contains_key("homeRows") {
         p.home_rows = HomeRow::every().iter().copied().filter(|r| *r != HomeRow::NewReleases).collect();
-    }
-    // Home's row of favorite playlists (to 1.3.5): the playlists row in its place, where the sealed lead.
-    if let Some(PrefValue::Text { v }) = raw.get("homeRows") {
-        let names: Vec<&str> = v.split(',').filter(|n| *n == "PINNED" || HomeRow::named(n).is_some()).collect();
-        if let Some(at) = names.iter().position(|n| *n == "PINNED") {
-            if !p.home_rows.contains(&HomeRow::Playlists) {
-                p.home_rows.insert(at.min(p.home_rows.len()), HomeRow::Playlists);
-            }
-        }
     }
     // Old builds saved the automatic screen defaults without recording a listener's choice.
     if !raw.contains_key("dimIdle") {
@@ -2055,29 +2152,20 @@ pub(crate) fn switched(raw: &HashMap<String, PrefValue>) -> bool {
         || ["autoMix", "compressor", "autoFill"].iter().any(|k| matches!(raw.get(*k), Some(PrefValue::Flag { .. })))
 }
 
-pub(crate) fn old_screen_defaults(raw: &HashMap<String, PrefValue>) -> bool {
-    raw.contains_key("burnInProtection") || raw.contains_key("dimWhenIdle")
-}
-
-/// Keys of the settings that were one pick of combined conditions before each became a set of them.
+/// Old keys that must be dropped when the settings are written again, even if mistyped.
 pub(crate) const PICK_KEYS: &[&str] = &["keepAwake", "hideStatusBar", "hideGestureBar"];
 
-/// Whether stored settings hold any of [`PICK_KEYS`]: read once as sets ([`migrate_picks`]), then stored
-/// without them.
-pub(crate) fn picked(raw: &HashMap<String, PrefValue>) -> bool {
-    PICK_KEYS.iter().any(|k| raw.contains_key(*k))
+pub(crate) fn retired_keys(raw: &HashMap<String, PrefValue>) -> bool {
+    const OTHER: &[&str] = &["burnInProtection", "dimWhenIdle", "amoled", "coverColorsOn", "coverColorsWhere", "jam", "jamAlong", SCROBBLE_KEY];
+    PICK_KEYS.iter().chain(OTHER).any(|k| raw.contains_key(*k)) || pinned(raw) || switched(raw)
 }
 
 /// The picks of [`PICK_KEYS`] as the sets that hold where they held: "always" as both orientations, and
 /// "sideways and charging" as each of them (either now keeps the screen on).
-fn migrate_picks(raw: &HashMap<String, PrefValue>, p: &mut StoredPrefs) {
-    let old = |k: &str| match raw.get(k) {
-        Some(PrefValue::Number { v }) => Some(*v),
-        _ => None,
-    };
+fn migrate_picks(raw: &Raw, p: &mut StoredPrefs) {
     use AwakeWhen as A;
     use HideBarWhen as H;
-    if let Some(v) = old("keepAwake") {
+    if let Some(v) = raw.get::<i32>("keepAwake") {
         p.keep_awake = match v {
             1 => vec![A::Sideways],
             2 => vec![A::Charging],
@@ -2086,33 +2174,14 @@ fn migrate_picks(raw: &HashMap<String, PrefValue>, p: &mut StoredPrefs) {
             _ => Vec::new(),
         };
     }
-    let bar = |v: i32, d: Vec<H>| match v {
-        0 => Vec::new(),
-        1 => vec![H::Sideways],
-        2 => vec![H::Upright],
-        3 => vec![H::Sideways, H::Upright],
-        4 => vec![H::Protected],
-        _ => d,
+    p.hide_status_bar = match raw.get::<i32>("hideStatusBar") {
+        Some(0) => Vec::new(),
+        Some(1) => vec![H::Sideways],
+        Some(2) => vec![H::Upright],
+        Some(3) => vec![H::Sideways, H::Upright],
+        Some(4) => vec![H::Protected],
+        _ => return,
     };
-    if let Some(v) = old("hideStatusBar") {
-        p.hide_status_bar = bar(v, p.hide_status_bar.clone());
-    }
-}
-
-/// Keys of the settings dropped when Midnight became a theme: pure black (`amoled`) and where covers' colors
-/// are worn (`coverColorsOn`, `coverColorsWhere`).
-pub(crate) const PURE_BLACK_KEYS: &[&str] = &["amoled", "coverColorsOn", "coverColorsWhere"];
-
-/// Whether stored settings hold any of [`PURE_BLACK_KEYS`]; they are stored without them.
-pub(crate) fn pure_black(raw: &HashMap<String, PrefValue>) -> bool {
-    PURE_BLACK_KEYS.iter().any(|k| raw.contains_key(*k))
-}
-
-/// Pure black with the dark theme is Midnight; with the system's, it stays the system's.
-fn migrate_pure_black(raw: &HashMap<String, PrefValue>, p: &mut StoredPrefs) {
-    if raw.flag("amoled") == Some(true) && p.theme == ThemeMode::Dark {
-        p.theme = ThemeMode::Midnight;
-    }
 }
 
 /// The equalizer mode's key; absent in settings stored before the graphic equalizer existed.
@@ -2128,14 +2197,14 @@ pub(crate) fn parametric_set_up(p: &StoredPrefs) -> bool {
     p.eq_enabled || p.eq_preamp_db.is_some() || !(p.eq_bands.is_empty() || p.eq_bands == ten_flat_bands())
 }
 
-/// Whether a saved sound profile's JSON has a parametric equalizer set up.
-pub(crate) fn profile_parametric(json: &str) -> bool {
-    sound_from(json).is_some_and(|s| s.eq_enabled && (!(s.eq_bands.is_empty() || s.eq_bands == ten_flat_bands()) || s.eq_preamp_db.is_some()))
+/// Whether a saved sound profile has a parametric equalizer set up.
+pub(crate) fn profile_parametric(s: &SoundSettings) -> bool {
+    s.eq_enabled && (!(s.eq_bands.is_empty() || s.eq_bands == ten_flat_bands()) || s.eq_preamp_db.is_some())
 }
 
 /// Everything to write for these settings.
 pub fn save(p: &StoredPrefs) -> HashMap<String, PrefValue> {
-    let mut put = HashMap::with_capacity(96);
+    let mut put = HashMap::with_capacity(ROWS.len() + 3);
     for row in ROWS {
         (row.save)(p, &mut put);
     }
@@ -2160,128 +2229,114 @@ pub(crate) fn row(name: &str) -> Option<&'static Row> {
 /// "true"/"1" as on; an enum its name or ordinal; an unreadable number keeps the value. None for an
 /// unknown name or a refused value, so script typos fail loudly.
 pub fn set_by_name(p: &StoredPrefs, name: &str, value: &str) -> Option<SettingChange> {
-    let mut n = p.clone();
-    let mut server = false;
-    // The stored key, kept as an alias.
-    let name = match name {
-        "lyricsLrclib" => "lyricsOnline",
-        "autoEqDownload" => "autoEqEnabled",
-        _ => name,
-    };
-    match set_special(p, &mut n, &mut server, name, value) {
-        Some(done) => done?,
-        None => {
-            let row = row(name)?;
-            (row.set)(&mut n, value)?;
-            // Switching on an online lookup switches the master lookups switch on too.
-            if row.lookups && on(value) {
-                n.third_party_lookups = true;
-            }
-        }
-    }
-    Some(SettingChange { prefs: n, server, effect: 0 })
+    let mut prefs = p.clone();
+    let server = set_named(&mut prefs, name, value)?;
+    Some(SettingChange { prefs, server, effect: 0 })
 }
 
-/// Changes by name that are not a single table row: None for a table name, else whether the value was
-/// taken.
-fn set_special(p: &StoredPrefs, n: &mut StoredPrefs, server: &mut bool, name: &str, value: &str) -> Option<Option<()>> {
-    let service = |v: &str| {
-        let (service, at) = v.split_once(':')?;
-        Some((LyricsService::named(service)?, at.trim().to_string()))
-    };
-    Some(match name {
-        "downloadFolder" => n.download_folders.select(value),
+/// Apply one edit in place. A refusal leaves the settings untouched so a list of plugin
+/// overrides can share one copy. Only a change to the active server returns `Some(true)`.
+pub(crate) fn set_named(p: &mut StoredPrefs, name: &str, value: &str) -> Option<bool> {
+    match name {
+        "downloadFolder" => p.download_folders.select(value)?,
         // Test bridge: "raw" or "<format>:<kbps>" (e.g. "opus:128").
-        "wifiQuality" => match value.split_once(':') {
-            Some((format, kbps)) => kbps.parse().ok().map(|bit_rate| n.wifi = SavedQuality { bit_rate, format: format.to_string() }),
-            None if value == "raw" => {
-                n.wifi = SavedQuality::default();
-                Some(())
-            }
-            None => None,
-        },
-        // Also switches online lyrics, both ways.
-        "thirdPartyLookups" => Some((n.third_party_lookups, n.lyrics_online) = (on(value), on(value))),
-        // Test bridge: back to the defaults.
-        "lyricsSources" if value.trim().eq_ignore_ascii_case("default") => {
-            n.lyrics_order = lyrics_sources::default_order();
-            n.lyrics_on = lyrics_sources::default_on();
-            Some(())
-        }
-        // Test bridge: only these services, in this order (`lrclib,unison`).
-        "lyricsSources" => {
-            let on = lyrics_sources::parse(value);
-            let rest = p.lyrics_order.iter().filter(|s| !on.contains(s)).copied();
-            n.lyrics_order = on.iter().copied().chain(rest).collect();
-            n.lyrics_on = on;
-            Some(())
-        }
-        // A home row shown moved by places, as far as the ends: `NEWEST:-1`.
-        "homeMove" => value.split_once(':').and_then(|(row, by)| {
-            let at = p.home_rows.iter().position(|r| Some(*r) == HomeRow::named(row.trim()))?;
-            let to = (at as i64 + by.trim().parse::<i64>().ok()?).clamp(0, p.home_rows.len() as i64 - 1);
-            n.home_rows = home_rows_moved(p.home_rows.clone(), at as u32, to as u32);
-            Some(())
-        }),
-        // `homeRow:NEWEST`: one home row shown (at the end) or not.
-        _ if name.starts_with("homeRow:") => HomeRow::named(&name["homeRow:".len()..]).map(|r| n.home_rows = home_rows_toggled(p.home_rows.clone(), r, on(value))),
-        // One service moved to a rank (drag and drop): `NETEASE:3`.
-        "lyricsPlace" => service(value).and_then(|(s, to)| to.parse().ok().map(|to| n.lyrics_order = lyrics_sources::placed(p, s, to))),
-        // One service moved by places: `NETEASE:-1`.
-        "lyricsMove" => service(value).and_then(|(s, by)| by.parse().ok().map(|by| n.lyrics_order = lyrics_sources::moved(p, s, by))),
-        // `lyricsService:NETEASE`: one service on or off. One that needs a key is not switched on without
-        // it: the key is given with `lyricsKey:<name>`.
-        _ if name.starts_with("lyricsService:") => LyricsService::named(&name["lyricsService:".len()..]).filter(|s| !on(value) || lyrics_sources::can_be_on(p, *s)).map(|s| {
-            n.lyrics_on.retain(|x| *x != s);
-            if on(value) {
-                n.lyrics_on.push(s);
-            }
-        }),
-        // Adding a key switches the service on. Removing BetterLyrics' optional key leaves its
-        // switch alone. Removing the PaxSenix key switches off every service that needs it.
-        _ if name.starts_with("lyricsKey:") => LyricsService::named(&name["lyricsKey:".len()..]).filter(|s| s.takes_key()).map(|s| {
-            let key = value.trim();
-            if s == LyricsService::BetterLyrics {
-                n.better_lyrics_key = key.to_string();
+        "wifiQuality" => {
+            p.wifi = if value == "raw" {
+                SavedQuality::default()
             } else {
-                n.paxsenix_key = key.to_string();
-                if key.is_empty() {
-                    n.lyrics_on.retain(|x| !x.needs_key());
-                }
+                let (format, kbps) = value.split_once(':')?;
+                SavedQuality { bit_rate: kbps.parse().ok()?, format: format.into() }
+            };
+        }
+        // Also switches online lyrics, both ways.
+        "thirdPartyLookups" => {
+            p.third_party_lookups = on(value);
+            p.lyrics_online = p.third_party_lookups;
+        }
+        // Test bridge: only these services, in this order, or back to the defaults.
+        "lyricsSources" if value.trim().eq_ignore_ascii_case("default") => {
+            p.lyrics_order = lyrics_sources::default_order();
+            p.lyrics_on = lyrics_sources::default_on();
+        }
+        "lyricsSources" => {
+            p.lyrics_on = lyrics_sources::parse(value);
+            let rest = p.lyrics_order.iter().filter(|s| !p.lyrics_on.contains(s));
+            p.lyrics_order = p.lyrics_on.iter().chain(rest).copied().collect();
+        }
+        // A home row moved by places, as far as the ends: `NEWEST:-1`.
+        "homeMove" => {
+            let (row, by) = value.split_once(':')?;
+            let row = HomeRow::named(row.trim())?;
+            let at = p.home_rows.iter().position(|r| *r == row)?;
+            let to = (at as i64 + by.trim().parse::<i64>().ok()?).clamp(0, p.home_rows.len() as i64 - 1);
+            p.home_rows = home_rows_moved(std::mem::take(&mut p.home_rows), at as u32, to as u32);
+        }
+        // One service moved to a rank (drag and drop) or by places: `NETEASE:-1`.
+        "lyricsPlace" | "lyricsMove" => {
+            let (service, at) = value.split_once(':')?;
+            let service = LyricsService::named(service)?;
+            p.lyrics_order = if name == "lyricsPlace" {
+                lyrics_sources::placed(p, service, at.trim().parse().ok()?)
+            } else {
+                lyrics_sources::moved(p, service, at.trim().parse().ok()?)
+            };
+        }
+        // Graphic band count: redraw the curve or refit the correction.
+        "eqLayout" => {
+            let count = value.trim().parse().ok().filter(|c| nori_player::graphic::LAYOUTS.contains(c))?;
+            match fit_target(&p.eq_graphic_target, count) {
+                Some((sliders, preamp)) => (p.eq_graphic, p.eq_preamp_db) = (sliders, Some(preamp)),
+                None => p.eq_graphic = relayout_graphic(&p.eq_graphic, count),
             }
-            if !key.is_empty() && !n.lyrics_on.contains(&s) {
-                n.lyrics_on.push(s);
-            }
-        }),
-        // Graphic band count: the curve redrawn on the new layout, or refitted to the correction.
-        "eqLayout" => value.trim().parse::<usize>().ok().filter(|c| nori_player::graphic::LAYOUTS.contains(c)).map(|c| match fit_target(&p.eq_graphic_target, c) {
-            Some((sliders, preamp)) => (n.eq_graphic, n.eq_preamp_db) = (sliders, Some(preamp)),
-            None => n.eq_graphic = relayout_graphic(&p.eq_graphic, c),
-        }),
-        // The active server profile's own settings.
-        // The active server profile's own settings; `musicFolders` is a value of [`folder_switches`].
-        "musicFolders" | "altMaxBitRate" => n.servers.iter_mut().find(|s| s.id == p.active_server_id).map(|s| {
+        }
+        // The active server's own settings. `musicFolders` is a value of [`folder_switches`].
+        "musicFolders" | "altMaxBitRate" => {
+            let s = p.servers.iter_mut().find(|s| s.id == p.active_server_id)?;
             if name == "musicFolders" {
                 s.music_folder_ids = value.split(',').filter(|id| !id.is_empty()).map(str::to_string).collect();
-            } else {
-                s.alt_max_bit_rate = value.trim().parse::<i32>().map_or(s.alt_max_bit_rate, |v| v.max(0));
+            } else if let Ok(rate) = value.trim().parse::<i32>() {
+                s.alt_max_bit_rate = rate.max(0);
             }
-            *server = true;
-        }),
-        _ => return None,
-    })
-}
-
-/// Settings with derived values, including the [`SPECIAL_SPECS`] settings.
-pub(crate) fn value_of_special(p: &StoredPrefs, name: &str) -> Option<String> {
-    let server = || p.active_server();
-    Some(match name {
-        "autoEqEnabled" => p.autoeq_on().to_string(),
-        "autoEqAuto" => (p.auto_eq_auto && p.profile_per_output).to_string(),
-        "eqLayout" => p.eq_graphic.len().to_string(),
-        "altMaxBitRate" => server().map_or(0, |s| s.alt_max_bit_rate).to_string(),
-        _ => return None,
-    })
+            return Some(true);
+        }
+        _ => match name.split_once(':') {
+            Some(("homeRow", row)) => {
+                let row = HomeRow::named(row)?;
+                p.home_rows = home_rows_toggled(std::mem::take(&mut p.home_rows), row, on(value));
+            }
+            Some(("lyricsService", service)) => {
+                let enabled = on(value);
+                let service = LyricsService::named(service).filter(|s| !enabled || lyrics_sources::can_be_on(p, *s))?;
+                p.lyrics_on.retain(|s| *s != service);
+                if enabled {
+                    p.lyrics_on.push(service);
+                }
+            }
+            Some(("lyricsKey", service)) => {
+                let service = LyricsService::named(service).filter(|s| s.takes_key())?;
+                let key = value.trim();
+                let kept = if service == LyricsService::BetterLyrics { &mut p.better_lyrics_key } else { &mut p.paxsenix_key };
+                *kept = key.into();
+                // Adding a key switches the service on. Removing an optional one leaves its switch alone;
+                // the PaxSenix key takes every service that needs it along.
+                if key.is_empty() && service.needs_key() {
+                    p.lyrics_on.retain(|s| !s.needs_key());
+                } else if !key.is_empty() && !p.lyrics_on.contains(&service) {
+                    p.lyrics_on.push(service);
+                }
+            }
+            _ => {
+                // The stored keys, kept as aliases.
+                let name = match name {
+                    "lyricsLrclib" => "lyricsOnline",
+                    "autoEqDownload" => "autoEqEnabled",
+                    _ => name,
+                };
+                (row(name)?.set)(p, value)?;
+            }
+        },
+    }
+    Some(false)
 }
 
 /// One music folder's switch: whether the library shows it, and the `musicFolders` value a tap sets.
@@ -2317,10 +2372,6 @@ pub fn label(name: &str, url: &str) -> String {
     rest.split('/').next().unwrap_or_default().to_string()
 }
 
-fn with_bands(s: SoundSettings, eq_bands: Vec<SoundBand>) -> SoundSettings {
-    SoundSettings { eq_bands, ..s }
-}
-
 fn band_of(b: &nori_model::EqBand) -> SoundBand {
     SoundBand { kind: b.kind, freq: b.freq, gain_db: b.gain_db, q: b.q, channel: BandChannel::Both }
 }
@@ -2341,13 +2392,12 @@ pub(crate) fn relayout_graphic(sliders: &[f32], count: usize) -> Vec<f32> {
 
 /// One graphic slider moved, held to the gain range; an index past the end changes nothing. Clears the
 /// correction target.
-pub fn set_graphic(s: SoundSettings, index: u32, gain_db: f32) -> SoundSettings {
-    let mut g = s.eq_graphic.clone();
-    match g.get_mut(index as usize) {
-        Some(v) => *v = EQ_RANGES.gain.hold(gain_db),
-        None => return s,
+pub fn set_graphic(mut s: SoundSettings, index: u32, gain_db: f32) -> SoundSettings {
+    if let Some(v) = s.eq_graphic.get_mut(index as usize) {
+        *v = EQ_RANGES.gain.hold(gain_db);
+        s.eq_graphic_target.clear();
     }
-    SoundSettings { eq_graphic: g, eq_graphic_target: Vec::new(), ..s }
+    s
 }
 
 /// Sliders of a `count`-band layout fitted to a correction `target`, and the pre-amp that prevents
@@ -2364,7 +2414,7 @@ pub(crate) fn correction_target(text: &str) -> Option<Vec<f32>> {
     let target = match nori_player::eqfit::parse_graphic(text) {
         Some(points) => nori_player::graphic::target_from_points(&points),
         None => {
-            let preset = parse_eq_preset(text.to_string());
+            let preset = parametric_preset(text);
             if preset.bands.is_empty() {
                 return None;
             }
@@ -2434,7 +2484,7 @@ pub fn import(s: SoundSettings, text: &str) -> Result<SoundSettings, SoundError>
         let (eq_graphic, preamp) = fit_target(&target, count).ok_or(SoundError::NoFilters)?;
         return Ok(SoundSettings { eq_enabled: true, eq_graphic, eq_graphic_target: target, eq_preamp_db: Some(preamp), ..s });
     }
-    let preset = parse_eq_preset(text.to_string());
+    let preset = fitted_preset(text);
     if preset.bands.is_empty() {
         return Err(SoundError::NoFilters);
     }
@@ -2442,16 +2492,17 @@ pub fn import(s: SoundSettings, text: &str) -> Result<SoundSettings, SoundError>
 }
 
 /// Appends a flat 1 kHz peak.
-pub fn add_band(s: SoundSettings, freq: f32, gain_db: f32) -> SoundSettings {
-    let mut bands = s.eq_bands.clone();
-    bands.push(SoundBand { kind: EqKind::Peaking, freq, gain_db, q: 1.0, channel: BandChannel::Both });
-    with_bands(s, bands)
+pub fn add_band(mut s: SoundSettings, freq: f32, gain_db: f32) -> SoundSettings {
+    s.eq_bands.push(SoundBand { kind: EqKind::Peaking, freq, gain_db, q: 1.0, channel: BandChannel::Both });
+    s
 }
 
 /// Removes a band.
-pub fn remove_band(s: SoundSettings, index: u32) -> SoundSettings {
-    let bands: Vec<SoundBand> = s.eq_bands.iter().enumerate().filter(|(i, _)| *i != index as usize).map(|(_, b)| *b).collect();
-    with_bands(s, bands)
+pub fn remove_band(mut s: SoundSettings, index: u32) -> SoundSettings {
+    if (index as usize) < s.eq_bands.len() {
+        s.eq_bands.remove(index as usize);
+    }
+    s
 }
 
 /// A control's range; every edit through the core is held inside it.
@@ -2571,10 +2622,13 @@ pub struct EqModel {
     pub eq_ranges: EqRanges,
 }
 
+/// Band kinds in the ordinal order stored in a sound profile.
+pub const BAND_KINDS: &[EqKind] = EqKind::ALL;
+
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn eq_model_get() -> EqModel {
     EqModel {
-        band_kinds: EqKind::ALL
+        band_kinds: BAND_KINDS
             .iter()
             .map(|k| BandKindInfo { uses_gain: k.uses_gain(), slope: matches!(k, EqKind::LowShelfSlope | EqKind::HighShelfSlope) })
             .collect(),
@@ -2595,13 +2649,11 @@ fn held(b: SoundBand) -> SoundBand {
 }
 
 /// One band changed, held in range; an index past the end changes nothing.
-pub fn set_band(s: SoundSettings, index: u32, band: SoundBand) -> SoundSettings {
-    let mut bands = s.eq_bands.clone();
-    match bands.get_mut(index as usize) {
-        Some(b) => *b = held(band),
-        None => return s,
+pub fn set_band(mut s: SoundSettings, index: u32, band: SoundBand) -> SoundSettings {
+    if let Some(b) = s.eq_bands.get_mut(index as usize) {
+        *b = held(band);
     }
-    with_bands(s, bands)
+    s
 }
 
 impl SoundSettings {
@@ -2612,19 +2664,13 @@ impl SoundSettings {
 
 /// The pre-amp in effect for the equalizer in use: the manual one, or else automatic; 0 when it is off.
 pub fn mode_preamp_db(eq_enabled: bool, eq_preamp_db: Option<f32>, mode: EqMode, graphic: &[f32], bands: &[SoundBand]) -> f32 {
-    match mode {
-        EqMode::Graphic => effective_preamp_db(eq_enabled, eq_preamp_db, graphic.iter().map(|g| (EqKind::Peaking, *g))),
-        EqMode::Parametric => effective_preamp_db(eq_enabled, eq_preamp_db, bands.iter().map(|b| (b.kind, b.gain_db))),
-    }
-}
-
-/// The pre-amp in effect from the equalizer's parts: on or off, the manual pre-amp (None for
-/// automatic) and each band's kind and gain.
-fn effective_preamp_db(eq_enabled: bool, eq_preamp_db: Option<f32>, bands: impl IntoIterator<Item = (EqKind, f32)>) -> f32 {
     if !eq_enabled {
         return 0.0;
     }
-    eq_preamp_db.unwrap_or_else(|| nori_player::dsp::auto_preamp_db(bands))
+    eq_preamp_db.unwrap_or_else(|| match mode {
+        EqMode::Graphic => nori_player::dsp::auto_preamp_db(graphic.iter().map(|g| (EqKind::Peaking, *g))),
+        EqMode::Parametric => nori_player::dsp::auto_preamp_db(bands.iter().map(|b| (b.kind, b.gain_db))),
+    })
 }
 
 /// The automatic pre-amp on or off; switched off, the manual pre-amp starts at the current level.
@@ -2736,13 +2782,7 @@ pub struct ServerList {
 /// `profile` made active: it replaces the saved one with its id where that one stands, or is appended.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn servers_activated(list: ServerList, profile: SavedServer) -> ServerList {
-    let active_server_id = if profile.playback_provider { list.active_server_id } else { profile.id.clone() };
-    let mut servers = list.servers;
-    match servers.iter_mut().find(|s| s.id == profile.id) {
-        Some(saved) => *saved = profile,
-        None => servers.push(profile),
-    }
-    ServerList { servers, active_server_id }
+    profile_kept(list, profile, true)
 }
 
 /// `checked`, a profile its provider checked, with the icon and picture saved for it now: the user may
@@ -2765,18 +2805,21 @@ pub fn servers_updated(list: ServerList, profile: SavedServer) -> ServerList {
 /// Removing a profile can also leave the active group without a library.
 /// Preserve its settings and queue, but switch to the first available library.
 fn with_library(mut list: ServerList) -> ServerList {
-    if !list.servers.iter().any(|s| s.id == list.active_server_id && has_library(s, &list.servers)) {
-        list.active_server_id = library_profiles(list.servers.clone()).into_iter().next().map(|s| s.id).unwrap_or_default();
+    if !list.active().is_some_and(|s| has_library(s, &list.servers)) {
+        list.active_server_id = libraries(&list.servers).next().map(|s| s.id.clone()).unwrap_or_default();
     }
     list
 }
 
 /// A profile or group removed, and from every group's members.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn servers_removed(list: ServerList, id: String) -> ServerList {
-    let servers = list.servers.into_iter().filter(|s| s.id != id).map(|s| group_member_removed(s, id.clone())).collect();
-    let after = ServerList { servers, ..list };
-    if after.active_server_id.is_empty() { after } else { with_library(after) }
+pub fn servers_removed(mut list: ServerList, id: String) -> ServerList {
+    list.servers.retain_mut(|s| {
+        s.members.retain(|m| *m != id);
+        s.playback_only.retain(|m| *m != id);
+        s.id != id
+    });
+    if list.active_server_id.is_empty() { list } else { with_library(list) }
 }
 
 /// Whether the profile in use plays from other profiles once the saved ones are `after`, not `before`:
@@ -2784,36 +2827,62 @@ pub fn servers_removed(list: ServerList, id: String) -> ServerList {
 /// another order. A client opens the profile in use again then.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn in_use_remade(before: ServerList, after: ServerList) -> bool {
-    before.active_server_id != after.active_server_id || active_members(&before) != active_members(&after)
+    before.remade(&after)
 }
 
-fn active_members(list: &ServerList) -> Option<Vec<(bool, String)>> {
-    let in_use = list.servers.iter().find(|s| s.id == list.active_server_id)?;
-    let members = group_members(list.servers.clone(), in_use.clone());
-    let hidden = playback_members(&members, in_use);
-    Some(members.into_iter().map(|m| (hidden.contains(&m.id), m.id)).collect())
+impl ServerList {
+    fn active(&self) -> Option<&SavedServer> {
+        self.servers.iter().find(|s| s.id == self.active_server_id)
+    }
+
+    fn active_sources(&self) -> impl Iterator<Item = &SavedServer> {
+        self.active().into_iter().flat_map(move |s| std::iter::once(s).chain(members(&self.servers, s)))
+    }
+
+    /// What the profile in use plays from: each member, and whether it only supplies recordings.
+    fn active_members(&self) -> Option<Vec<(&str, bool)>> {
+        let group = self.active()?;
+        let members = group_members_in(&self.servers, group);
+        let playback = playback_ids(&members, group);
+        Some(members.iter().map(|m| (m.id.as_str(), playback.contains(&m.id.as_str()))).collect())
+    }
+
+    fn remade(&self, after: &Self) -> bool {
+        self.active_server_id != after.active_server_id || self.active_members() != after.active_members()
+    }
 }
 
 /// The saved profiles group `group` plays from, in its order: each found once, never a group
 /// ([`SavedServer::members`]). Empty for a profile that is no group.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn group_members(servers: Vec<SavedServer>, group: SavedServer) -> Vec<SavedServer> {
-    let mut found: Vec<SavedServer> = Vec::new();
-    for id in group.members.iter().filter(|_| group.is_group()) {
-        if !found.iter().any(|f| f.id == *id) {
-            found.extend(servers.iter().find(|s| s.id == *id && !s.is_group()).cloned());
-        }
-    }
-    found
+    members(&servers, &group).cloned().collect()
+}
+
+/// [`group_members`] for clients that already hold the saved profiles.
+pub fn group_members_in<'a>(servers: &'a [SavedServer], group: &'a SavedServer) -> Vec<&'a SavedServer> {
+    members(servers, group).collect()
+}
+
+fn members<'a>(servers: &'a [SavedServer], group: &'a SavedServer) -> impl Iterator<Item = &'a SavedServer> {
+    let ids = if group.is_group() { group.members.as_slice() } else { &[] };
+    ids.iter().enumerate()
+        .filter(move |(i, id)| !ids[..*i].contains(id))
+        .filter_map(move |(_, id)| servers.iter().find(|s| s.id == *id && !s.is_group()))
+}
+
+/// The members of `group` that only supply recordings.
+pub fn playback_members(members: &[SavedServer], group: &SavedServer) -> Vec<String> {
+    playback_ids(&members.iter().collect::<Vec<_>>(), group).into_iter().map(String::from).collect()
 }
 
 /// A group must always have a library, even when a member was deleted or has not synced here yet.
-pub fn playback_members(members: &[SavedServer], group: &SavedServer) -> Vec<String> {
-    let mut ids = members.iter().filter(|m| !m.is_group()
-        && (m.playback_provider || group.playback_only.contains(&m.id))).map(|m| m.id.clone()).collect::<Vec<_>>();
+fn playback_ids<'a>(members: &[&'a SavedServer], group: &SavedServer) -> Vec<&'a str> {
+    let hidden = |m: &SavedServer| !m.is_group() && (m.playback_provider || group.playback_only.contains(&m.id));
+    let mut ids: Vec<&str> = members.iter().filter(|m| hidden(m)).map(|m| m.id.as_str()).collect();
     if ids.len() == members.len() {
         if let Some(library) = members.iter().find(|m| !m.playback_provider) {
-            ids.retain(|id| id != &library.id);
+            ids.retain(|id| *id != library.id);
         }
     }
     ids
@@ -2833,12 +2902,16 @@ pub struct PlaybackChoice {
 /// A music provider can supply a recording using its song search and stream calls.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn group_playback_choices(servers: Vec<SavedServer>, group: SavedServer) -> Vec<PlaybackChoice> {
-    let members = group_members(servers, group.clone());
-    let ids = playback_members(&members, &group);
+    playback_choices(&servers, &group)
+}
+
+fn playback_choices(servers: &[SavedServer], group: &SavedServer) -> Vec<PlaybackChoice> {
+    let members = group_members_in(servers, group);
+    let ids = playback_ids(&members, group);
     members.iter().map(|m| {
-        let on = ids.contains(&m.id);
-        let label = member_label_in(&members, m);
-        let label = if label.is_empty() { plugin_called(m.clone()).unwrap_or_default() } else { label };
+        let on = ids.contains(&m.id.as_str());
+        let label = member_label_in(members.iter().copied(), m);
+        let label = if label.is_empty() { plugin_called_ref(m).unwrap_or_default() } else { label };
         PlaybackChoice {
             id: m.id.clone(), label, kind: m.kind.clone(), on,
             enabled: !m.playback_provider && (on || members.len() > ids.len() + 1),
@@ -2850,7 +2923,7 @@ pub fn group_playback_choices(servers: Vec<SavedServer>, group: SavedServer) -> 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn servers_playback_only(mut list: ServerList, group: String, member: String, on: bool) -> Option<ServerList> {
     let saved = list.servers.iter().find(|p| p.id == group && p.is_group())?;
-    let choices = group_playback_choices(list.servers.clone(), saved.clone());
+    let choices = playback_choices(&list.servers, saved);
     let choice = choices.iter().find(|c| c.id == member && c.enabled && c.on != on)?;
     let mut hidden = saved.playback_only.clone();
     // Normalize any recovered last library, but retain not-yet-synced members.
@@ -2864,10 +2937,11 @@ pub fn servers_playback_only(mut list: ServerList, group: String, member: String
 /// other address): what `server` among a plugin's hosts stands for.
 pub fn server_urls(servers: &[SavedServer], open: &str) -> Vec<String> {
     let Some(p) = servers.iter().find(|s| s.id == open) else { return Vec::new() };
-    std::iter::once(p.clone())
-        .chain(group_members(servers.to_vec(), p.clone()))
-        .flat_map(|s| [s.url, s.alt_url])
+    std::iter::once(p)
+        .chain(members(servers, p))
+        .flat_map(|s| [&s.url, &s.alt_url])
         .filter(|u| !u.is_empty())
+        .cloned()
         .collect()
 }
 
@@ -2876,8 +2950,13 @@ pub fn server_urls(servers: &[SavedServer], open: &str) -> Vec<String> {
 /// own, named by its members), so the line would only repeat its name.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn group_line(servers: Vec<SavedServer>, group: SavedServer) -> Option<Vec<SavedServer>> {
-    let members = group_members(servers, group.clone());
-    let called: Vec<String> = members.iter().map(|m| member_label_in(&members, m)).collect();
+    group_line_in(&servers, &group).map(|line| line.into_iter().cloned().collect())
+}
+
+/// [`group_line`] for a group in the client's saved profiles.
+pub fn group_line_in<'a>(servers: &'a [SavedServer], group: &'a SavedServer) -> Option<Vec<&'a SavedServer>> {
+    let members = group_members_in(servers, group);
+    let called: Vec<_> = members.iter().map(|m| member_label_in(members.iter().copied(), m)).collect();
     let named = !called.is_empty() && called.iter().all(|c| !c.is_empty()) && called.join(", ") == group.name.trim();
     (!named).then_some(members)
 }
@@ -2913,24 +2992,30 @@ pub enum SignIn {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn servers_signed_in(list: ServerList, mut profile: SavedServer, how: SignIn) -> ServerList {
     // Local files start out with the folder: no one signs in to them for a letter to stand for.
-    if profile.kind == ServerKind::Local && !list.servers.iter().any(|s| s.id == profile.id) && profile.icon == ProfileIcon::Letter {
+    if profile.kind == ServerKind::Local && profile.icon == ProfileIcon::Letter && !list.servers.iter().any(|s| s.id == profile.id) {
         profile.icon = ProfileIcon::Provider;
     }
-    match how {
-        SignIn::Added => servers_activated(list, profile),
-        SignIn::Edited => {
-            let active_server_id = list.active_server_id.clone();
-            ServerList { active_server_id, ..servers_activated(list, profile) }
-        }
+    profile_kept(list, profile, how == SignIn::Added)
+}
+
+/// `profile` in place of the saved one with its id, else last. `open` makes it the one in use, unless it
+/// only supplies recordings.
+fn profile_kept(mut list: ServerList, profile: SavedServer, open: bool) -> ServerList {
+    if open && !profile.playback_provider {
+        list.active_server_id.clone_from(&profile.id);
     }
+    match list.servers.iter_mut().find(|s| s.id == profile.id) {
+        Some(saved) => *saved = profile,
+        None => list.servers.push(profile),
+    }
+    list
 }
 
 /// Whether a change to saved profile `id` reaches the profile in use: it is that profile or one of its
 /// members, so the profile in use opens again with it.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn in_use_holds(list: ServerList, id: String) -> bool {
-    let Some(in_use) = list.servers.iter().find(|s| s.id == list.active_server_id) else { return false };
-    in_use.id == id || group_members(list.servers.clone(), in_use.clone()).iter().any(|m| m.id == id)
+    list.active_sources().any(|s| s.id == id)
 }
 
 /// What a saved profile's move does to the profile open ([`servers_profile_placed`]).
@@ -2954,38 +3039,40 @@ pub fn in_use_after(before: ServerList, after: ServerList, id: String, gone: Vec
     if before.active_server_id != after.active_server_id || gone.contains(&before.active_server_id) {
         return InUseAfter::Went;
     }
-    let old = active_members(&before);
-    let new = active_members(&after);
+    let old = before.active_members();
+    let new = after.active_members();
     if old == new {
         return InUseAfter::Same;
     }
     // Opening one source in place appends it. Adding a library can also return
     // the previous fallback library to playback only, which needs a full reopen.
     match (old.as_deref(), new.as_deref()) {
-        (Some(previous), Some([rest @ .., (_, last)])) if last == &id && rest == previous => InUseAfter::Joined,
+        (Some(previous), Some([rest @ .., (last, _)])) if *last == id && rest == previous => InUseAfter::Joined,
         _ => InUseAfter::Reopens,
     }
-}
-
-/// `group` without member `id`; anything else as it is.
-pub fn group_member_removed(mut group: SavedServer, id: String) -> SavedServer {
-    group.members.retain(|s| *s != id);
-    group.playback_only.retain(|s| *s != id);
-    group
 }
 
 /// The saved profiles a profile list or a switcher shows, in their order: the groups and the profiles in
 /// no group. A group's members are listed inside it ([`group_members`]).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profiles_listed(servers: Vec<SavedServer>) -> Vec<SavedServer> {
-    servers.iter().filter(|s| s.is_group() || groups_of(&servers, &s.id).next().is_none()).cloned().collect()
+    listed(&servers).cloned().collect()
+}
+
+/// The profiles and groups at the top level, in their saved order.
+pub fn listed(servers: &[SavedServer]) -> impl Iterator<Item = &SavedServer> {
+    servers.iter().filter(move |s| s.is_group() || groups_of(servers, &s.id).next().is_none())
 }
 
 /// The picker lists only profiles with a library. Settings keeps every row,
 /// including unattached playback providers and groups still being assembled.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn library_profiles(servers: Vec<SavedServer>) -> Vec<SavedServer> {
-    profiles_listed(servers.clone()).into_iter().filter(|s| has_library(s, &servers)).collect()
+    libraries(&servers).cloned().collect()
+}
+
+fn libraries(servers: &[SavedServer]) -> impl Iterator<Item = &SavedServer> {
+    listed(servers).filter(move |s| has_library(s, servers))
 }
 
 fn has_library(profile: &SavedServer, servers: &[SavedServer]) -> bool {
@@ -3000,7 +3087,7 @@ pub fn profile_group(servers: Vec<SavedServer>, id: String) -> Option<SavedServe
 }
 
 /// The groups holding saved profile `id`; a group is never in one.
-fn groups_of<'a>(servers: &'a [SavedServer], id: &'a str) -> impl Iterator<Item = &'a SavedServer> {
+pub fn groups_of<'a>(servers: &'a [SavedServer], id: &'a str) -> impl Iterator<Item = &'a SavedServer> {
     let profile = servers.iter().any(|s| s.id == id && !s.is_group());
     servers.iter().filter(move |g| profile && g.is_group() && g.members.iter().any(|m| m == id))
 }
@@ -3017,10 +3104,11 @@ pub struct ProfileRow {
 /// viewer folded it (`folded`, by id).
 pub fn profile_rows(servers: &[SavedServer], folded: &[String]) -> Vec<ProfileRow> {
     let mut rows = Vec::new();
-    for s in profiles_listed(servers.to_vec()) {
-        let members = if folded.contains(&s.id) { Vec::new() } else { group_members(servers.to_vec(), s.clone()) };
+    for s in listed(servers) {
         rows.push(ProfileRow { id: s.id.clone(), group: None });
-        rows.extend(members.into_iter().map(|m| ProfileRow { id: m.id, group: Some(s.id.clone()) }));
+        if !folded.contains(&s.id) {
+            rows.extend(members(servers, s).map(|m| ProfileRow { id: m.id.clone(), group: Some(s.id.clone()) }));
+        }
     }
     rows
 }
@@ -3041,42 +3129,53 @@ pub enum ProfilePlace {
 /// unrelated members after the target keep their place.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn group_member_place(servers: Vec<SavedServer>, group: String, member: String, index: u32) -> Option<ProfilePlace> {
-    let saved = servers.iter().find(|s| s.id == group && s.is_group())?.clone();
-    let members = group_members(servers, saved.clone());
-    let playback = playback_members(&members, &saved);
+    let saved = servers.iter().find(|s| s.id == group && s.is_group())?;
+    let members = group_members_in(&servers, saved);
+    let playback = playback_ids(&members, saved);
     let from = members.iter().position(|m| m.id == member)?;
-    let role = playback.contains(&member);
-    let (to, target) = members.iter().enumerate().filter(|(_, m)| playback.contains(&m.id) == role).nth(index as usize)?;
+    let role = playback.contains(&member.as_str());
+    let (to, target) = members.iter().enumerate().filter(|(_, m)| playback.contains(&m.id.as_str()) == role).nth(index as usize)?;
     let before = match from.cmp(&to) {
         std::cmp::Ordering::Equal => return None,
-        std::cmp::Ordering::Less => saved.members.iter().position(|id| id == &target.id).and_then(|i| saved.members.get(i + 1)).cloned(),
+        std::cmp::Ordering::Less => saved.members.iter().skip_while(|id| **id != target.id).nth(1).cloned(),
         std::cmp::Ordering::Greater => Some(target.id.clone()),
     };
     Some(ProfilePlace::Group { group, before })
 }
 
-/// `list` with saved profile `id` put at `to`: out of every group it is in, then among the members of the
-/// group `to` names, or among the profiles listed. None when nothing moves: it is there already, it isn't
-/// saved, the group to go into isn't, or it is a group told to go into one. What is in use stays in use.
-fn profile_moved(list: &ServerList, id: &str, to: &ProfilePlace) -> Option<ServerList> {
-    let held = list.servers.iter().find(|s| s.id == id)?;
-    let mut servers: Vec<SavedServer> = list.servers.iter().map(|s| group_member_removed(s.clone(), id.to_string())).collect();
+/// The profiles after the move and the groups it would empty, as they were before it.
+/// A stale or unchanged destination moves nothing. A group cannot go into another.
+fn profile_moved<'a>(before: &'a [SavedServer], id: &'a str, to: &ProfilePlace) -> Option<(Vec<SavedServer>, Vec<&'a SavedServer>)> {
+    let from = before.iter().position(|s| s.id == id)?;
+    let mut servers = before.to_vec();
+    for s in &mut servers {
+        let stays = matches!(to, ProfilePlace::Group { group, .. } if *group == s.id) && s.members.iter().any(|m| m == id);
+        s.members.retain(|m| m != id);
+        // Moving inside its group keeps the member's role there.
+        if !stays {
+            s.playback_only.retain(|m| m != id);
+        }
+    }
     match to {
         ProfilePlace::Group { group, before } => {
-            let into = servers.iter_mut().find(|g| g.id == *group && g.is_group()).filter(|_| !held.is_group())?;
+            if servers[from].is_group() {
+                return None;
+            }
+            let into = servers.iter_mut().find(|g| g.id == *group && g.is_group())?;
             let at = before.as_ref().and_then(|b| into.members.iter().position(|m| m == b)).unwrap_or(into.members.len());
             into.members.insert(at, id.to_string());
-            if let Some(old) = list.servers.iter().find(|g| g.id == *group && g.members.iter().any(|m| m == id)) {
-                into.playback_only.clone_from(&old.playback_only);
-            }
         }
         ProfilePlace::Alone { before } => {
-            let moved = servers.remove(servers.iter().position(|s| s.id == id)?);
+            let moved = servers.remove(from);
             let at = before.as_ref().and_then(|b| servers.iter().position(|s| s.id == *b)).unwrap_or(servers.len());
             servers.insert(at, moved);
         }
     }
-    (servers != list.servers).then(|| ServerList { servers, active_server_id: list.active_server_id.clone() })
+    if servers == before {
+        return None;
+    }
+    let empty = groups_of(before, id).filter(|g| servers.iter().any(|a| a.id == g.id && members(&servers, a).next().is_none())).collect();
+    Some((servers, empty))
 }
 
 /// The groups that moving saved profile `id` to `to` leaves without members: it is the last of each. The
@@ -3084,10 +3183,8 @@ fn profile_moved(list: &ServerList, id: &str, to: &ProfilePlace) -> Option<Serve
 /// mixes); empty when every group keeps a member.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn profile_place_empties(servers: Vec<SavedServer>, id: String, to: ProfilePlace) -> Vec<SavedServer> {
-    let list = ServerList { servers: servers.clone(), active_server_id: String::new() };
-    let Some(after) = profile_moved(&list, &id, &to) else { return Vec::new() };
-    let emptied = |g: &&SavedServer| after.servers.iter().any(|a| a.id == g.id && group_members(after.servers.clone(), a.clone()).is_empty());
-    groups_of(&servers, &id).filter(emptied).cloned().collect()
+    let Some((_, empty)) = profile_moved(&servers, &id, &to) else { return Vec::new() };
+    empty.into_iter().cloned().collect()
 }
 
 /// `list` with saved profile `id` moved to `to` ([`profile_moved`]), and without the groups it leaves
@@ -3098,16 +3195,12 @@ pub fn profile_place_empties(servers: Vec<SavedServer>, id: String, to: ProfileP
 /// the removed groups kept.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn servers_profile_placed(list: ServerList, id: String, to: ProfilePlace, agreed: Vec<String>) -> Option<ServerList> {
-    let set = |mut ids: Vec<String>| {
-        ids.sort();
-        ids.dedup();
-        ids
-    };
-    let empties = profile_place_empties(list.servers.clone(), id.clone(), to.clone()).into_iter().map(|g| g.id).collect();
-    if set(empties) != set(agreed.clone()) {
+    let (servers, empty) = profile_moved(&list.servers, &id, &to)?;
+    let ids: std::collections::HashSet<_> = empty.iter().map(|g| &g.id).collect();
+    if ids != agreed.iter().collect() {
         return None;
     }
-    let after = agreed.into_iter().fold(profile_moved(&list, &id, &to)?, servers_removed);
+    let after = agreed.into_iter().fold(ServerList { servers, ..list }, servers_removed);
     Some(if after.active_server_id.is_empty() { after } else { with_library(after) })
 }
 
@@ -3115,16 +3208,14 @@ pub fn servers_profile_placed(list: ServerList, id: String, to: ProfilePlace, ag
 /// Both must be saved profiles in no group, and two: otherwise (one went, or joined a group, while the
 /// name was asked) the list stays as it is. What is in use stays in use.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn servers_grouped(list: ServerList, onto: String, id: String, name: String) -> ServerList {
+pub fn servers_grouped(mut list: ServerList, onto: String, id: String, name: String) -> ServerList {
     let lone = |p: &str| list.servers.iter().any(|s| s.id == p && !s.is_group()) && groups_of(&list.servers, p).next().is_none();
     let Some(at) = list.servers.iter().position(|s| s.id == onto) else { return list };
     if onto == id || !lone(&onto) || !lone(&id) {
         return list;
     }
-    let group = group_new(name, vec![onto.clone(), id.clone()]);
-    let mut servers = list.servers;
-    servers.insert(at, group);
-    ServerList { servers, active_server_id: list.active_server_id }
+    list.servers.insert(at, group_new(name, vec![onto, id]));
+    list
 }
 
 /// The profiles once a backup's are restored: the backup's first, then those here, which stay as they
@@ -3256,16 +3347,21 @@ pub fn server_kind_restored(kept: String) -> Option<ServerKind> {
     ServerKind::from_id(&kept)
 }
 
-/// The add/edit form's profile as text a client keeps while its screen is made anew (Android's saved state).
+/// Android keeps the add/edit form in saved state while its screen is made anew.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn server_form_kept(profile: SavedServer) -> String {
-    server_json(&profile).to_string()
+pub fn server_form_kept(profile: SavedServer) -> Option<Vec<u8>> {
+    rmp_serde::to_vec_named(&profile).ok()
 }
 
-/// The form's profile from [`server_form_kept`]'s text; None when it does not read.
+/// Older screens saved the profile as a JSON string.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn server_form_restored(kept: String) -> Option<SavedServer> {
-    server_from(&serde_json::from_str(&kept).ok()?)
+pub fn server_form_restored(kept: Vec<u8>) -> Option<SavedServer> {
+    if kept.first() == Some(&b'{') {
+        return server_from(&serde_json::from_slice(&kept).ok()?);
+    }
+    let mut profile: SavedServer = rmp_serde::from_slice(&kept).ok()?;
+    profile.check();
+    Some(profile)
 }
 
 /// The profile as the form sends it: addresses trimmed, headers parsed.
@@ -3295,7 +3391,7 @@ pub fn profile_sources_shown(mut profile: SavedServer, on: bool) -> SavedServer 
 /// the group hides them, every item that names its source does.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn source_marks_shown(list: ServerList) -> bool {
-    list.servers.iter().find(|s| s.id == list.active_server_id).is_some_and(|s| s.is_group() && !s.hides_sources)
+    list.active().is_some_and(SavedServer::shows_sources)
 }
 
 /// `profile` with its server or provider told what plays, or not.
@@ -3321,6 +3417,11 @@ pub fn server_label(name: String, url: String) -> String {
 /// when it has none or is only named after who signs in. Empty when it has neither.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn server_called(profile: SavedServer) -> String {
+    server_called_ref(&profile)
+}
+
+/// [`server_called`] for a profile already held by the client.
+pub fn server_called_ref(profile: &SavedServer) -> String {
     let own = profile.name.trim() != profile.user.trim() || profile.url.trim().is_empty();
     label(if own { &profile.name } else { "" }, &profile.url)
 }
@@ -3349,27 +3450,42 @@ pub enum MemberUnder {
 /// What the row of `member` among `members`, its group's, says under its [`member_label`].
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn member_under(members: Vec<SavedServer>, member: SavedServer) -> MemberUnder {
+    member_under_in(&members, &member)
+}
+
+/// [`member_under`] for a member of a group already held by the client.
+pub fn member_under_in<'a>(members: impl IntoIterator<Item = &'a SavedServer>, member: &SavedServer) -> MemberUnder {
     let user = member.user.trim();
     let text = |text: String| if text.is_empty() { MemberUnder::Nothing } else { MemberUnder::Text { text } };
     if user.is_empty() {
         MemberUnder::NoUser
     } else if !member.name.trim().is_empty() {
         text(user.to_string())
-    } else if member_label_in(&members, &member) == user {
+    } else if member_label_in(members, member) == user {
         text(label("", &member.url))
     } else {
         MemberUnder::Nothing
     }
 }
 
-fn member_label_in(members: &[SavedServer], m: &SavedServer) -> String {
+/// [`member_label`] for an item's source without making a list of the group's members.
+pub fn member_label_in_group(servers: &[SavedServer], group: Option<&SavedServer>, member: &SavedServer) -> String {
+    member_label_in(group.into_iter().flat_map(|g| members(servers, g)), member)
+}
+
+/// [`member_label`] with the group's profiles borrowed for the lookup.
+pub fn member_label_in<'a>(members: impl IntoIterator<Item = &'a SavedServer>, m: &SavedServer) -> String {
     let user = m.user.trim();
     if !m.name.trim().is_empty() || user.is_empty() {
         return label(&m.name, &m.url);
     }
-    let host = label("", &m.url);
-    let shared = members.iter().any(|o| o.id != m.id && o.name.trim().is_empty() && o.user.trim() == user);
-    if shared && !host.is_empty() { format!("{user}@{host}") } else { user.to_string() }
+    if members.into_iter().any(|o| o.id != m.id && o.name.trim().is_empty() && o.user.trim() == user) {
+        let host = label("", &m.url);
+        if !host.is_empty() {
+            return format!("{user}@{host}");
+        }
+    }
+    user.to_string()
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -3380,11 +3496,6 @@ pub fn prefs_sound(prefs: StoredPrefs) -> SoundSettings {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn prefs_with_sound(prefs: StoredPrefs, sound: SoundSettings) -> StoredPrefs {
     prefs.with_sound(sound)
-}
-
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn sound_from_json(json: String) -> Option<SoundSettings> {
-    sound_from(&json)
 }
 
 /// The equalizer in use reset to flat with the automatic pre-amp: no bands (parametric) or every slider
@@ -3412,16 +3523,36 @@ pub fn storage_index_files(names: Vec<String>) -> Vec<u32> {
 /// A file with no filters but a `GraphicEQ:` curve is fitted with parametric filters (`nori_player::eqfit`).
 /// Other lines are ignored.
 pub fn parse_eq_preset(text: String) -> EqPreset {
+    fitted_preset(&text)
+}
+
+/// A valid graphic curve always fits to filters. A download check only needs to parse it.
+pub fn has_eq_curve(text: &str) -> bool {
+    !parametric_preset(text).bands.is_empty() || nori_player::eqfit::parse_graphic(text).is_some()
+}
+
+fn fitted_preset(text: &str) -> EqPreset {
+    let preset = parametric_preset(text);
+    if !preset.bands.is_empty() {
+        return preset;
+    }
+    let Some(points) = nori_player::eqfit::parse_graphic(text) else { return preset };
+    let fit = nori_player::eqfit::fit_graphic(&points);
+    EqPreset { preamp_db: fit.preamp_db, bands: fit.bands }
+}
+
+fn parametric_preset(text: &str) -> EqPreset {
     let mut preset = EqPreset::default();
     for line in text.lines() {
-        let t: Vec<&str> = line.split_whitespace().collect();
-        let after = |key: &str| t.iter().position(|w| w.eq_ignore_ascii_case(key)).and_then(|i| t.get(i + 1)).and_then(|v| v.parse::<f32>().ok());
-        if t.first().is_some_and(|w| w.eq_ignore_ascii_case("preamp:")) {
-            preset.preamp_db = t.get(1).and_then(|v| v.parse().ok()).unwrap_or(0.0);
-        } else if t.first().is_some_and(|w| w.eq_ignore_ascii_case("filter") || w.eq_ignore_ascii_case("filter:")) {
-            let Some(on) = t.iter().position(|w| w.eq_ignore_ascii_case("ON")) else { continue };
-            let token = t.get(on + 1).map(|k| k.to_ascii_uppercase()).unwrap_or_default();
-            let kind = match token.as_str() {
+        let mut words = line.split_whitespace();
+        let Some(first) = words.next() else { continue };
+        if first.eq_ignore_ascii_case("preamp:") {
+            preset.preamp_db = words.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        } else if first.trim_end_matches(':').eq_ignore_ascii_case("filter") {
+            let fields: Vec<_> = words.collect();
+            let after = |key: &str| fields.iter().position(|w| w.eq_ignore_ascii_case(key)).and_then(|i| fields.get(i + 1));
+            let Some(token) = after("ON") else { continue };
+            let kind = match token.to_ascii_uppercase().as_str() {
                 "PK" | "PEQ" | "MODAL" => EqKind::Peaking,
                 "LS" | "LSC" | "LSQ" => EqKind::LowShelf,
                 "HS" | "HSC" | "HSQ" => EqKind::HighShelf,
@@ -3434,19 +3565,13 @@ pub fn parse_eq_preset(text: String) -> EqPreset {
                 "AP" => EqKind::AllPass,
                 _ => continue,
             };
-            let Some(freq) = after("Fc") else { continue };
-            let gain_db = after("Gain").unwrap_or(0.0);
-            // Shelves and peaks need a gain; pass filters have none.
-            if kind.uses_gain() && after("Gain").is_none() {
+            let number = |key| after(key).and_then(|v| v.parse().ok());
+            let Some(freq) = number("Fc") else { continue };
+            let gain = number("Gain");
+            if kind.uses_gain() && gain.is_none() {
                 continue;
             }
-            preset.bands.push(EqBand { kind, freq, gain_db, q: after("Q").unwrap_or(0.71) });
-        }
-    }
-    if preset.bands.is_empty() {
-        if let Some(points) = nori_player::eqfit::parse_graphic(&text) {
-            let fit = nori_player::eqfit::fit_graphic(&points);
-            return EqPreset { preamp_db: fit.preamp_db, bands: fit.bands };
+            preset.bands.push(EqBand { kind, freq, gain_db: gain.unwrap_or(0.0), q: number("Q").unwrap_or(0.71) });
         }
     }
     preset
@@ -3501,7 +3626,7 @@ mod tests {
     fn keys_and_names_unique() {
         let saved = save(&StoredPrefs { eq_preamp_db: Some(0.0), ..StoredPrefs::default() });
         let mut keys: Vec<&str> = ROWS.iter().map(|r| r.key).collect();
-        let mut names: Vec<&str> = ROWS.iter().filter_map(|r| r.name).chain(SPECIAL_SPECS.iter().map(|(n, _)| *n)).collect();
+        let mut names: Vec<&str> = ROWS.iter().filter_map(|r| r.name).chain(SPECIAL_SPECS.iter().map(|(n, ..)| *n)).collect();
         for k in &keys {
             assert!(saved.contains_key(*k) || saved.contains_key(&format!("{k}BitRate")), "{k} is not stored under its key");
         }
@@ -3637,7 +3762,7 @@ mod tests {
     }
 
     #[test]
-    fn sound_json_shape() {
+    fn sound_profile_and_backup_format() {
         let s = SoundSettings {
             eq_enabled: true,
             eq_bands: vec![band_from(1, 105.0, -3.5, 0.7, 0)],
@@ -3655,20 +3780,21 @@ mod tests {
             max_rate: MaxRate::Khz96,
             bit_perfect: false,
         };
-        assert_eq!(sound_from(&sound_json(&s)).unwrap(), s);
-        assert_eq!(sound_from(&sound_json(&SoundSettings { eq_preamp_db: None, ..s.clone() })).unwrap().eq_preamp_db, None);
+        assert_eq!(rmp_serde::from_slice::<SoundSettings>(&nori_db::pack(&s).unwrap()).unwrap(), s);
+        assert_eq!(legacy_sound(&backup_sound(&s)).unwrap(), s);
+        assert_eq!(legacy_sound(&backup_sound(&SoundSettings { eq_preamp_db: None, ..s.clone() })).unwrap().eq_preamp_db, None);
 
-        // Sound json defaults.
-        let s = sound_from("{}").unwrap();
+        // Defaults in older profiles.
+        let s = legacy_sound("{}").unwrap();
         assert_eq!(s.eq_bands, [], "the parametric equalizer starts with no bands");
         assert_eq!(s.limiter_threshold_db, -1.0);
         assert_eq!(s.eq_preamp_db, None);
         assert_eq!(s.max_rate, MaxRate::Auto, "a profile saved before the maximum rate: the device's own");
-        assert_eq!(sound_from(r#"{"maxRate":9}"#).unwrap().max_rate, MaxRate::Auto);
-        assert_eq!(sound_from(r#"{"eqPreampDb":"x"}"#), None, "a pre-amp that is not a number");
-        assert_eq!(sound_from(r#"{"eqPreampDb":null}"#), None);
-        assert_eq!(sound_from("not json"), None);
-        assert_eq!(sound_from("[]"), None);
+        assert_eq!(legacy_sound(r#"{"maxRate":9}"#).unwrap().max_rate, MaxRate::Auto);
+        assert_eq!(legacy_sound(r#"{"eqPreampDb":"x"}"#), None, "a pre-amp that is not a number");
+        assert_eq!(legacy_sound(r#"{"eqPreampDb":null}"#), None);
+        assert_eq!(legacy_sound("not json"), None);
+        assert_eq!(legacy_sound("[]"), None);
 
         // Band wire format.
         let b = [band_from(0, 1000.0, -2.5, 1.41, 0), band_from(9, 31.0, 0.0, 0.00001, 2)];
@@ -3784,10 +3910,10 @@ mod tests {
         let wide = set_by_name(&p, "headphoneSound", "WIDE").unwrap().prefs;
         assert!(wide.sound_chain_on() && wide.effects().player().virtualizer > 0.0);
         let s = wide.sound();
-        assert_eq!(sound_from(&sound_json(&s)).unwrap().effects, s.effects, "a profile keeps it");
+        assert_eq!(legacy_sound(&backup_sound(&s)).unwrap().effects, s.effects, "a profile keeps it");
         let l = set_by_name(&p, "eqLayout", "31").unwrap().prefs;
         assert_eq!(l.eq_graphic.len(), 31);
-        assert_eq!(value_of_special(&l, "eqLayout").as_deref(), Some("31"));
+        assert_eq!(crate::settings_model::value_of(&l, "eqLayout").as_deref(), Some("31"));
         assert!(set_by_name(&p, "eqLayout", "12").is_none());
         // Five bands are every other one of the ten: moved there, those sliders stay as they were.
         let ten = StoredPrefs { eq_graphic: (1..=10).map(|v| v as f32).collect(), ..p.clone() };
@@ -3876,10 +4002,10 @@ mod tests {
         assert!(bypassed.eq_enabled && bypassed.compressor.is_some(), "the settings are kept for when it is off again");
         let s = bypassed.sound();
         assert!(s.bypass);
-        assert!(sound_from(&sound_json(&s)).unwrap().bypass, "a profile keeps it");
-        assert!(!sound_from("{}").unwrap().bypass, "an old profile has it off");
+        assert!(legacy_sound(&backup_sound(&s)).unwrap().bypass, "a profile keeps it");
+        assert!(!legacy_sound("{}").unwrap().bypass, "an old profile has it off");
         assert!(StoredPrefs::default().with_sound(s).sound_bypass);
-        assert!(!sound_json(&busy.sound()).contains("bypass"), "left out when off, as before");
+        assert!(!backup_sound(&busy.sound()).contains("bypass"), "left out when off, as before");
 
         // Auto preamp off keeps level.
         let mut s = SoundSettings { eq_bands: ten_flat_bands(), ..sound() };
@@ -4076,7 +4202,10 @@ mod tests {
         };
         let group = SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["a".into(), "b".into()], ..SavedServer::default() };
         for p in [typed, group, SavedServer { id: "p".into(), kind: ServerKind::Plugin { id: "fm.nori.x".into() }, ..SavedServer::default() }] {
-            assert_eq!(server_form_restored(server_form_kept(p.clone())), Some(p));
+            let bytes = server_form_kept(p.clone()).unwrap();
+            assert_eq!(server_form_restored(bytes[..bytes.len() - 1].to_vec()), None);
+            assert_eq!(server_form_restored(server_json(&p).to_string().into_bytes()), Some(p.clone()));
+            assert_eq!(server_form_restored(bytes), Some(p));
         }
         assert_eq!(server_form_restored("not a form".into()), None);
         for kind in [ServerKind::Subsonic, ServerKind::Jellyfin, ServerKind::Local, ServerKind::Group, ServerKind::Plugin { id: "fm.nori.x".into() }] {
@@ -4227,7 +4356,6 @@ mod tests {
     #[test]
     fn members_and_groups_are_removed() {
         let list = ServerList { servers: vec![group("g", &["a", "b"]), profile("a"), profile("b")], active_server_id: "g".into() };
-        assert_eq!(group_member_removed(list.servers[0].clone(), "a".into()).members, ["b"]);
         let removed = servers_removed(list.clone(), "a".into());
         assert_eq!((ids(&removed.servers), removed.servers[0].members.clone()), (vec!["g", "b"], vec!["b".to_string()]));
         let removed = servers_removed(list, "g".into());
@@ -4453,7 +4581,7 @@ mod tests {
             {"id": "c3", "kind": "subsonic", "url": "https://other", "user": "you"},
         ]).to_string();
         let old = raw(&[("servers", t(&stored)), ("activeServerId", t("a1")), ("pinnedPlaylists", t("p1"))]);
-        assert!(merged(&old));
+        assert!(!merged_profiles(&old).is_empty());
         let p = load(&old);
         let g = &p.servers[0];
         assert_eq!((g.id.as_str(), &g.kind, g.name.as_str(), g.icon, g.members.clone()), ("a1-group", &ServerKind::Group, "Home", ProfileIcon::Satisfied, vec!["a1".to_string(), "b2".to_string()]));
@@ -4466,7 +4594,7 @@ mod tests {
         let pin = |source: &str| nori_model::ItemKey { source: Some(source.into()), id: "p1".into() };
         assert_eq!(pinned_playlists(&old, &p.servers), [pin("a1-group"), pin("a1"), pin("b2"), pin("c3")]);
         assert_eq!(load(&save(&p)), p, "kept as a group from then on");
-        assert!(!merged(&save(&p)));
+        assert!(merged_profiles(&save(&p)).is_empty());
         let elsewhere = load(&raw(&[("servers", t(&stored)), ("activeServerId", t("c3"))]));
         assert_eq!(elsewhere.active_server_id, "c3", "another profile in use stays in use");
     }
@@ -4499,6 +4627,9 @@ mod tests {
         ];
         let called: Vec<String> = members.iter().map(|s| member_label(members.clone(), s.clone())).collect();
         assert_eq!(called, ["admin@10.0.2.2:4533", "bob", "admin@music.example", "Home", "other.example", ""]);
+        let group = SavedServer { kind: ServerKind::Group, members: members.iter().map(|m| m.id.clone()).collect(), ..Default::default() };
+        assert_eq!(called, members.iter().map(|m| member_label_in_group(&members, Some(&group), m)).collect::<Vec<_>>());
+        assert_eq!(member_label_in_group(&members, None, &members[0]), "admin");
         assert_eq!(member_label(members[..2].to_vec(), members[0].clone()), "admin", "no other member has that account");
         // Under what it is called, a group's row says the rest: the server of an account, the account of a name.
         let under: Vec<MemberUnder> = members.iter().map(|s| member_under(members.clone(), s.clone())).collect();
@@ -4542,14 +4673,14 @@ mod tests {
     #[test]
     fn built_in_youtube_music_becomes_the_plugin() {
         let stored = serde_json::json!([{"id": "a", "kind": "youtubeMusic", "name": "Mine", "user": "me"}, {"id": "b", "kind": "subsonic", "user": "u"}]).to_string();
-        let kept = (SERVERS.load)(Some(&stored), Vec::new());
+        let kept = (SERVERS.load)(&stored).unwrap();
         let plugin = ServerKind::Plugin { id: "fm.nori.youtube-music".into() };
         let read: Vec<_> = kept.iter().map(|s| (s.id.as_str(), &s.kind, s.name.as_str(), s.user.as_str())).collect();
         assert_eq!(read, vec![("a", &plugin, "Mine", ""), ("b", &ServerKind::Subsonic, "", "u")]);
     }
 
     fn sound() -> SoundSettings {
-        sound_from("{}").unwrap()
+        legacy_sound("{}").unwrap()
     }
 
     #[test]
@@ -4651,10 +4782,9 @@ mod tests {
         assert_eq!(load(&save(&chosen)).eq_mode, EqMode::Graphic);
         assert_eq!(load(&save(&StoredPrefs { eq_mode: EqMode::Parametric, ..d.clone() })).eq_mode, EqMode::Parametric);
         // A sound profile with a curve in it counts; a flat or switched-off one does not.
-        assert!(profile_parametric(&sound_json(&SoundSettings { eq_enabled: true, eq_bands: vec![band_from(1, 100.0, 6.0, 0.7, 0)], ..sound() })));
-        assert!(!profile_parametric(&sound_json(&SoundSettings { eq_enabled: false, eq_bands: vec![band_from(1, 100.0, 6.0, 0.7, 0)], ..sound() })));
-        assert!(!profile_parametric(&sound_json(&SoundSettings { eq_enabled: true, ..sound() })));
-        assert!(!profile_parametric("not json"));
+        assert!(profile_parametric(&SoundSettings { eq_enabled: true, eq_bands: vec![band_from(1, 100.0, 6.0, 0.7, 0)], ..sound() }));
+        assert!(!profile_parametric(&SoundSettings { eq_enabled: false, eq_bands: vec![band_from(1, 100.0, 6.0, 0.7, 0)], ..sound() }));
+        assert!(!profile_parametric(&SoundSettings { eq_enabled: true, ..sound() }));
 
         // Import parametric preset.
         let s = import(sound(), "Preamp: -6.2 dB\nFilter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70\n").unwrap();
@@ -4691,7 +4821,7 @@ mod tests {
         assert!(set_graphic(s.clone(), 0, 1.0).eq_graphic_target.is_empty());
         assert!(eq_reset_bands(s.clone()).eq_graphic_target.is_empty());
         // And it travels in a sound profile.
-        assert_eq!(sound_from(&sound_json(&s)).unwrap(), s);
+        assert_eq!(legacy_sound(&backup_sound(&s)).unwrap(), s);
         // How closely it is followed, for the screen.
         let f = crate::dsp::graphic_follow(s.eq_graphic.clone(), s.eq_graphic_target.clone()).unwrap();
         assert!(f.rms_db > 0.0 && f.rms_db < 2.0 && f.max_db >= f.rms_db);
@@ -4836,6 +4966,11 @@ mod tests {
         let group = |hides: bool| SavedServer { id: "g".into(), kind: ServerKind::Group, members: vec!["a".into()], hides_sources: hides, ..Default::default() };
         let a = SavedServer { id: "a".into(), hides_sources: true, ..Default::default() };
         for (servers, active, shown) in [(vec![group(false), a.clone()], "g", true), (vec![group(true), a.clone()], "g", false), (vec![group(false), a.clone()], "a", false)] {
+            let prefs = StoredPrefs { servers: servers.clone(), active_server_id: active.into(), ..Default::default() };
+            assert_eq!(prefs.source_profile(None).unwrap().id, active);
+            assert_eq!(prefs.source_profile(Some("a")), Some(&a));
+            assert_eq!(prefs.source_profile(Some("gone")), None);
+            assert_eq!(prefs.source_marks_shown(), shown, "{active}");
             assert_eq!(source_marks_shown(ServerList { servers, active_server_id: active.into() }), shown, "{active}");
         }
         assert!(server_from(&server_json(&group(true))).unwrap().hides_sources);

@@ -108,14 +108,19 @@ struct ProfileOrder {
 }
 
 /// Profiles and markers, as one device tells another.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Changes {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Changes<Profile = Shared, Removal = Marker> {
+    #[serde(skip_serializing_if = "Option::is_none")]
     order: Option<Box<ProfileOrder>>,
-    #[serde(default)]
-    pub profiles: Vec<Shared>,
-    #[serde(default)]
-    pub removed: Vec<Marker>,
+    pub profiles: Vec<Profile>,
+    pub removed: Vec<Removal>,
+}
+
+impl<Profile, Removal> Default for Changes<Profile, Removal> {
+    fn default() -> Self {
+        Self { order: None, profiles: Vec::new(), removed: Vec::new() }
+    }
 }
 
 impl Changes {
@@ -595,17 +600,24 @@ impl Book {
         self.aside.iter().position(|s| s.id == id).map_or(&[], |at| &self.aside[at..=at])
     }
 
+    fn shared_profiles(&self) -> impl Iterator<Item = &Shared> {
+        self.records.iter().filter(|r| !r.off && r.shared.stamp != Stamp::default()).map(|r| &r.shared)
+    }
+
+    /// The kept copy and its digest only need to order and serialize the records.
+    pub(crate) fn snapshot(&self) -> Changes<&Shared, &Marker> {
+        Changes { profiles: self.shared_profiles().collect(), removed: self.removed.iter().collect(), order: self.order.clone() }
+    }
+
     /// Everything this device holds, as a device that knows nothing would need it.
     pub(crate) fn state(&self) -> Changes {
-        let profiles = self.records.iter().filter(|r| !r.off && r.shared.stamp != Stamp::default()).map(|r| r.shared.clone()).collect();
-        Changes { profiles, removed: self.removed.clone(), order: self.order.clone() }
+        Changes { profiles: self.shared_profiles().cloned().collect(), removed: self.removed.clone(), order: self.order.clone() }
     }
 
     /// What this device holds newer than `theirs`, and when `theirs` is a whole state, what it lacks. Of a
     /// change alone it also asks for the pictures `theirs` only names, by its profile without them; a whole
     /// state's sender learns that from this device's own.
     pub(crate) fn answer(&self, theirs: &Changes, whole: bool) -> Changes {
-        let mine = self.state();
         let profile = |id: &str| theirs.profiles.iter().find(|p| p.id == id);
         let removal = |id: &str| theirs.removed.iter().find(|m| m.id == id);
         let stamp_of = |id: &str| profile(id).map(|p| &p.stamp).or_else(|| removal(id).map(|m| &m.stamp));
@@ -613,12 +625,12 @@ impl Book {
         // A removal wins over a change made without knowing it, whatever their counters.
         let removes = |m: &Marker| profile(&m.id).map_or_else(|| newer(&m.id, &m.stamp), |p| !p.knows(&m.stamp));
         Changes {
-            profiles: mine.profiles.into_iter().filter(|p| {
+            profiles: self.shared_profiles().filter(|p| {
                 newer(&p.id, &p.stamp) || removal(&p.id).is_some_and(|m| p.knows(&m.stamp))
                     || profile(&p.id).is_some_and(|theirs| p.completes(theirs) || !whole && p.wants(theirs))
-            }).collect(),
-            removed: mine.removed.into_iter().filter(removes).collect(),
-            order: mine.order.filter(|ours| theirs.order.as_ref().map_or(whole, |other| ours.stamp > other.stamp)),
+            }).cloned().collect(),
+            removed: self.removed.iter().filter(|m| removes(m)).cloned().collect(),
+            order: self.order.as_ref().filter(|ours| theirs.order.as_ref().map_or(whole, |other| ours.stamp > other.stamp)).cloned(),
         }
     }
 

@@ -22,7 +22,7 @@ fn rules() -> ProfileRules {
     with_session(|s| s.rules()).unwrap_or_default()
 }
 
-pub(super) fn pages(_dir: &Path) -> Value {
+pub(super) fn pages() -> Value {
     settings_pages::pages(CLIENT, &rules().settings).iter().map(|p| format!("{p:?}")).collect::<Vec<_>>().into()
 }
 
@@ -74,8 +74,12 @@ fn downloads_by_profile() -> Vec<Value> {
 
 fn row(r: &SettingsRow, state: &SettingsState, f: &PageFacts) -> Value {
     let item = match &r.item {
-        RowItem::Setting { spec, value, chips } => {
-            json!({ "kind": "setting", "name": spec.name, "type": format!("{:?}", spec.kind), "options": spec.options, "min": spec.min, "max": spec.max, "value": value, "chips": chips, "costs": state.uses_beat_model })
+        RowItem::Setting { name, control } => {
+            let mut item = json!(control);
+            item["kind"] = json!("setting");
+            item["name"] = json!(name);
+            item["costs"] = Value::Bool(state.uses_beat_model);
+            item
         }
         RowItem::Note { note } => json!({ "kind": "note", "note": format!("{note:?}") }),
         RowItem::Link { to } => json!({ "kind": "link", "to": format!("{to:?}"), "eq": format!("{:?}", state.eq_status), "sources": state.lyrics_sources.iter().filter(|s| s.on).count() }),
@@ -104,7 +108,7 @@ fn row(r: &SettingsRow, state: &SettingsState, f: &PageFacts) -> Value {
 }
 
 fn sections(page: SettingsPage, p: &StoredPrefs, state: &SettingsState, f: &PageFacts) -> Value {
-    settings_pages::page(page, CLIENT, p, state, f)
+    settings_pages::page(page, CLIENT, p, f)
         .into_iter()
         .map(|s| json!({ "id": format!("{:?}", s.id), "rows": s.rows.iter().map(|r| row(r, state, f)).collect::<Vec<_>>() }))
         .collect::<Vec<_>>()
@@ -123,12 +127,6 @@ pub(super) fn all(dir: &Path) -> Answer {
     let mut shown = settings_pages::pages(CLIENT, &f.parts);
     shown.push(SettingsPage::HomeRows);
     Ok(shown.into_iter().map(|page| json!({ "page": format!("{page:?}"), "sections": sections(page, &p, &state, &f) })).collect::<Vec<_>>().into())
-}
-
-/// The settings in effect, a plugin's overrides over the stored ones.
-pub(super) fn values(dir: &Path) -> Value {
-    let p = crate::app::app(dir).ok().and_then(|a| a.settings.effective()).unwrap_or_default();
-    settings_model::specs().into_iter().filter_map(|s| Some((s.name.clone(), Value::String(settings_model::value_of(&p, &s.name)?)))).collect::<serde_json::Map<_, _>>().into()
 }
 
 /// What the settings ask of the screen: Android's rules (`App.kt`), in one answer.
@@ -165,8 +163,7 @@ pub(super) fn sound_profile_save(name: String) -> Answer {
 }
 
 pub(super) fn sound_profile_apply(name: &str) -> Answer {
-    let profiles = open(|s| s.core.profiles())?.map_err(kept)?;
-    let Some(sound) = profiles.into_iter().find(|p| p.name == name).and_then(|p| nori_core::settings::sound_from_json(p.json)) else { return Ok(false.into()) };
+    let Some(sound) = open(|s| s.core.profile_sound(name))?.map_err(kept)? else { return Ok(false.into()) };
     open(|s| {
         if let Some(change) = s.core.session.settings.change(|p| nori_core::settings::prefs_with_sound(p.clone(), sound)) {
             s.applied(change.effect);

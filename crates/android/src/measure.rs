@@ -4,7 +4,6 @@
 //! post-download processing.
 
 use nori_core::ItemKey;
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use jni::objects::{GlobalRef, JByteArray, JClass, JMethodID, JObject, JObjectArray, JString, JValue};
@@ -68,7 +67,7 @@ extern "system" fn create_analyses(env: JNIEnv, _: JClass, current: jlong, sessi
         let current: Arc<CurrentClient> = unsafe { crate::uniffi_object(current) };
         let client = move || current.get();
         #[cfg(feature = "neural-beats")]
-        let analyses = Analyses::in_cache(client, crate::string(&env, &cache).map(PathBuf::from));
+        let analyses = Analyses::in_cache(client, crate::string(&env, &cache).map(Into::into));
         #[cfg(not(feature = "neural-beats"))]
         let analyses = {
             let _ = (env, cache);
@@ -103,7 +102,7 @@ struct Media3 {
 impl Shelf for Media3 {
     fn whole(&self, id: &ItemKey) -> Option<Whole> {
         let (java, mut env) = env()?;
-        let parts = env.with_local_frame(8, |env| -> jni::errors::Result<Option<Vec<String>>> {
+        let parts = env.with_local_frame(8, |env| {
             let source = match &id.source {
                 Some(s) => JObject::from(env.new_string(s)?),
                 None => JObject::null(),
@@ -111,33 +110,21 @@ impl Shelf for Media3 {
             let song = env.new_string(&id.id)?;
             // SAFETY: MeasureBridge.whole(String?, String): String[], looked up with this signature.
             let found = unsafe { env.call_method_unchecked(self.bridge.as_obj(), java.whole, ReturnType::Object, &[JValue::Object(&source).as_jni(), JValue::Object(&song).as_jni()]) }?.l()?;
-            if found.is_null() {
-                return Ok(None);
-            }
-            let found = JObjectArray::from(found);
-            let n = env.get_array_length(&found)?;
-            let mut parts = Vec::with_capacity(n as usize);
-            for i in 0..n {
-                let s = JString::from(env.get_object_array_element(&found, i)?);
-                parts.push(String::from(env.get_string(&s)?));
-                env.delete_local_ref(s)?;
-            }
-            Ok(Some(parts))
+            crate::strings::<String>(env, &JObjectArray::from(found))
         });
         cleared(&mut env);
-        let mut parts = parts.ok().flatten()?;
-        if parts.len() < 2 {
+        let mut parts = parts.ok()?.into_iter();
+        // The key comes first. Sniff downloads because they may be transcoded.
+        let key = parts.next()?;
+        if parts.as_slice().is_empty() {
             return None;
         }
-        // The cache key, then the files. A stream's key names its format; a download's does not (it may
-        // be transcoded), so its file is sniffed.
-        let key = parts.remove(0);
         let hint = if nori_core::stream::download_name_of(&key).is_some() {
             None
         } else {
             key_format(&key).or_else(|| self.session.song(id).map(|s| s.suffix)).filter(|s| !s.is_empty())
         };
-        Some(Whole { files: parts.into_iter().map(PathBuf::from).collect(), hint })
+        Some(Whole { files: parts.map(Into::into).collect(), hint })
     }
 }
 
@@ -184,20 +171,12 @@ extern "system" fn start(mut env: JNIEnv, _: JClass, bridge: JObject, analyses: 
 
 /// The upcoming songs may have changed: asks for the queue's `measure` (empty when the profile measures nothing).
 extern "system" fn update(h: jlong) {
-    nori_core::door::door(|| {
-        if let Some(r) = MEASURERS.get(h) {
-            r.measurer.ask(r.session.measure());
-        }
-    })
+    nori_core::door::door(|| MEASURERS.run(h, |r| r.measurer.ask(r.session.measure())))
 }
 
 /// A song became complete in one of the caches.
 extern "system" fn arrived(h: jlong) {
-    nori_core::door::door(|| {
-        if let Some(r) = MEASURERS.get(h) {
-            r.measurer.arrived();
-        }
-    })
+    nori_core::door::door(|| MEASURERS.run(h, |r| r.measurer.arrived()))
 }
 
 /// Playback service stopped: abandons the current song and drops the measurer.
@@ -216,8 +195,11 @@ extern "system" fn stop(h: jlong) {
 extern "system" fn download_open(env: JNIEnv, _: JClass, analyses: jlong, key: JString) -> jlong {
     nori_core::door::door_or(0, || {
         let Some(m) = measuring(analyses) else { return 0 };
-        let Some(key) = crate::string(&env, &key) else { return 0 };
-        let Some(id) = nori_core::stream::download_name_of(&key).and_then(|name| m.analyses.client()?.core().download_of_name(name)) else { return 0 };
+        let id = crate::with_str(&env, &key, |key| {
+            let name = nori_core::stream::download_name_of(key)?;
+            m.analyses.client()?.core().download_of_name(name)
+        });
+        let Some(id) = id.flatten() else { return 0 };
         let hint = m.session.song(&id).map(|s| s.suffix).filter(|s| !s.is_empty());
         match m.analyses.measure_download_as_it_comes(&id, hint.as_deref()) {
             Some(listening) => Box::into_raw(Box::new(Taking { listening, buf: Vec::new() })) as jlong,
@@ -241,9 +223,7 @@ extern "system" fn download_take(mut env: JNIEnv, _: JClass, h: jlong, bytes: JB
         // SAFETY: a handle download_open made and download_end has not taken back.
         let taking = unsafe { &mut *(h as *mut Taking) };
         taking.buf.resize(len as usize, 0);
-        // SAFETY: i8 and u8 have the same size and alignment.
-        let into = unsafe { std::slice::from_raw_parts_mut(taking.buf.as_mut_ptr() as *mut i8, taking.buf.len()) };
-        if env.get_byte_array_region(&bytes, 0, into).is_ok() {
+        if crate::read_bytes(&env, &bytes, &mut taking.buf).is_ok() {
             let to = || Some(Written { path: crate::string(&env, &file)?.into(), from: from.max(0) as u64, late: late.max(0) as u64 });
             taking.listening.take_written(&taking.buf, to);
         } else {
@@ -282,11 +262,10 @@ fn ids(env: &mut JNIEnv, array: &JObjectArray) -> Vec<ItemKey> {
     let mut out = Vec::with_capacity(n.max(0) as usize);
     for i in 0..n {
         let Ok(o) = env.get_object_array_element(array, i) else { break };
-        let s = JString::from(o);
-        if let Some(id) = crate::key_of_text(env, &s) {
+        let s = env.auto_local(JString::from(o));
+        if let Some(id) = crate::with_str(env, &s, ItemKey::from_text) {
             out.push(id);
         }
-        let _ = env.delete_local_ref(s);
     }
     cleared(env);
     out
@@ -295,9 +274,8 @@ fn ids(env: &mut JNIEnv, array: &JObjectArray) -> Vec<ItemKey> {
 /// Newly saved downloads: queues the processing each needs. Off the main thread.
 extern "system" fn process_saved(mut env: JNIEnv, _: JClass, analyses: jlong, array: JObjectArray) {
     nori_core::door::door(|| {
-        let ids = ids(&mut env, &array);
         if let Some(m) = measuring(analyses) {
-            m.analyses.saved(ids);
+            m.analyses.saved(ids(&mut env, &array));
         }
     })
 }
@@ -305,17 +283,15 @@ extern "system" fn process_saved(mut env: JNIEnv, _: JClass, analyses: jlong, ar
 /// "Analyse downloaded songs": queues `ids`, returns how many were queued.
 extern "system" fn process_analyse(mut env: JNIEnv, _: JClass, analyses: jlong, array: JObjectArray) -> jint {
     nori_core::door::door_or(0, || {
-        let ids = ids(&mut env, &array);
-        measuring(analyses).map_or(0, |m| m.analyses.analyse(ids) as jint)
+        measuring(analyses).map_or(0, |m| m.analyses.analyse(ids(&mut env, &array)) as jint)
     })
 }
 
 /// Probes newly finished or legacy unprobed downloads in `array` for their actual file quality.
 extern "system" fn probe_downloads(mut env: JNIEnv, _: JClass, analyses: jlong, array: JObjectArray) {
     nori_core::door::door(|| {
-        let ids = ids(&mut env, &array);
         if let Some(m) = measuring(analyses) {
-            m.analyses.probe_downloads(&ids);
+            m.analyses.probe_downloads(&ids(&mut env, &array));
         }
     })
 }
@@ -324,8 +300,8 @@ extern "system" fn probe_downloads(mut env: JNIEnv, _: JClass, analyses: jlong, 
 extern "system" fn probe_download(env: JNIEnv, _: JClass, analyses: jlong, source: JString, id: JString) {
     nori_core::door::door(|| {
         let Some(m) = measuring(analyses) else { return };
-        let Some(id) = crate::string(&env, &id) else { return };
-        let source = (!source.is_null()).then(|| crate::string(&env, &source)).flatten();
-        m.analyses.probe_download(&ItemKey { source, id });
+        if let Some(key) = crate::item_key(&env, &source, &id) {
+            m.analyses.probe_download(&key);
+        }
     })
 }

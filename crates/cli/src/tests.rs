@@ -1,6 +1,7 @@
 //! Screens drawn into a TestBackend with keys and clicks dispatched. `NORI_TUI_DUMP=<dir>` writes the
 //! drawn screens as text.
 
+use nori_words::tr;
 use nori_core::ItemKey;
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,7 @@ use ratatui::Terminal;
 
 use crate::app::{App, Button, Cmd, Focus, Hit, Item, ListRef, LoginLine, Overlay, Panel, Shelf, SyncCmd, Target, View};
 use crate::backend::{block_on, Data, Msg, Req};
-use crate::settings_view::{Facts, Line, Row, SettingsView, Switch, GROUPS};
+use crate::settings_view::{groups, Facts, Line, Row, SettingsView, Switch};
 
 /// An app over settings holding `prefs`, as the terminal opens them.
 fn app_over(prefs: StoredPrefs) -> App {
@@ -368,8 +369,8 @@ fn small_terminals() {
     a.song = Some(song("1", "One", 200));
     a.queue = Some(queue_of(5, 1));
     for (w, h) in [(20, 6), (40, 10), (1, 1), (80, 4), (60, 20), (200, 3)] {
-        for n in 0..9 {
-            a.do_action(crate::keys::Action::Go(n));
+        for n in '1'..='9' {
+            key(&mut a, KeyCode::Char(n));
             draw(&mut a, w, h);
         }
         a.devices.on = true;
@@ -539,7 +540,7 @@ fn an_album_opens_on_what_its_row_knew() {
     let known = Album { song_count: 12, duration: 2890, ..album("al-0", "Glass Harbour") };
     a.handle(Msg::Data(albums_req(), Ok(Data::Albums(vec![known]))));
     draw(&mut a, 160, 40);
-    let r = hit_rect(&a, Hit::Row(ListRef::Albums, a.library.lists.albums_sel.at));
+    let r = hit_rect(&a, Hit::Row(ListRef::Section(View::Albums), a.library.lists.albums_sel.at));
     click(&mut a, r.x + 2, r.y);
     let s = draw(&mut a, 160, 40);
     assert!(s.contains("Glass Harbour") && s.contains("Someone") && s.contains("2001 · 12 songs · 48:10") && !s.contains('░'), "no placeholders inside the quick-load time: {s}");
@@ -575,7 +576,7 @@ fn album_list_keys_and_clicks() {
     assert_eq!(id(&a), "al-1");
     assert!(a.cmds.iter().any(|c| matches!(c, Cmd::Seek(_))));
     // One click on an album opens it; esc comes back.
-    let r = hit_rect(&a, Hit::Row(ListRef::Albums, a.library.lists.albums_sel.at + 1));
+    let r = hit_rect(&a, Hit::Row(ListRef::Section(View::Albums), a.library.lists.albums_sel.at + 1));
     a.cmds.clear();
     click(&mut a, r.x + 2, r.y);
     assert!(a.cmds.contains(&Cmd::Load(Req::Album("al-2".into(), None))), "{:?}", a.cmds);
@@ -583,7 +584,7 @@ fn album_list_keys_and_clicks() {
     assert!(a.page().is_none());
     // The wheel moves three rows.
     draw(&mut a, 160, 40);
-    let list = hit_rect(&a, Hit::List(ListRef::Albums));
+    let list = hit_rect(&a, Hit::List(ListRef::Section(View::Albums)));
     let at = a.library.lists.albums_sel.at;
     let wheel = MouseEvent { kind: MouseEventKind::ScrollDown, column: list.x + 1, row: list.y + 1, modifiers: KeyModifiers::NONE };
     a.handle(Msg::Mouse(wheel, moment()));
@@ -706,15 +707,15 @@ fn the_library_has_its_places_and_orders() {
     assert!(a.cmds.contains(&Cmd::Load(songs_req())));
     a.cmds.clear();
     key(&mut a, KeyCode::Char('S'));
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: "ARTIST".into(), starred: false, filter: no_filter.clone(), offset: 0 })));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: nori_core::browse::SongSort::Artist, starred: false, filter: no_filter.clone(), offset: 0 })));
     for _ in 0..nori_core::browse::song_sorts().len() - 1 {
         key(&mut a, KeyCode::Char('S'));
     }
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: "TITLE".into(), starred: false, filter: no_filter.clone(), offset: 0 })), "round to the first");
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: nori_core::browse::SongSort::Title, starred: false, filter: no_filter.clone(), offset: 0 })), "round to the first");
     key(&mut a, KeyCode::Char('*'));
     key(&mut a, KeyCode::Char('S'));
-    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: "ARTIST".into(), starred: true, filter: no_filter.clone(), offset: 0 })));
-    a.handle(Msg::Data(Req::Songs { sort: "ARTIST".into(), starred: true, filter: no_filter, offset: 0 }, Ok(Data::Songs(vec![song("1", "Kept", 100)], true))));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Songs { sort: nori_core::browse::SongSort::Artist, starred: true, filter: no_filter.clone(), offset: 0 })));
+    a.handle(Msg::Data(Req::Songs { sort: nori_core::browse::SongSort::Artist, starred: true, filter: no_filter, offset: 0 }, Ok(Data::Songs(vec![song("1", "Kept", 100)], true))));
     assert!(draw(&mut a, 120, 30).contains("Favorites only   Sort by  Artist"));
 
     // Artists and playlists cycle their orders with S too.
@@ -846,6 +847,8 @@ fn albums_and_songs_filter_by_metadata_and_clear() {
     let mut a = app();
     a.go(View::Albums);
     assert!(a.cmds.contains(&Cmd::Load(Req::LibraryFacets { albums: true })), "{:?}", a.cmds);
+    a.do_action(crate::keys::Action::Filter);
+    assert_eq!(a.cmds.iter().filter(|cmd| matches!(cmd, Cmd::Load(Req::LibraryFacets { .. }))).count(), 1, "the first read is still in flight");
     let facets = LibraryFacets {
         genres: vec!["Jazz".into(), "Rock".into()],
         years: vec![2020, 1998],
@@ -854,7 +857,7 @@ fn albums_and_songs_filter_by_metadata_and_clear() {
         release_types: vec!["Album".into(), "EP".into()],
         has_compilations: true,
     };
-    a.handle(Msg::Data(Req::LibraryFacets { albums: true }, Ok(Data::LibraryFacets(facets))));
+    a.handle(Msg::Data(Req::LibraryFacets { albums: true }, Ok(Data::LibraryFacets(facets.into_choices(true)))));
     a.cmds.clear();
     // T opens the filter menu, the favorites first; Down and Enter pick Genre, Down picks Jazz, Enter applies.
     key(&mut a, KeyCode::Char('T'));
@@ -1107,7 +1110,7 @@ fn mouse() {
     assert!(line("Song 1").contains('▶') && line("Song 2").contains('好') && !line("Song 3").contains('好'), "the song heard and the favorite are marked:\n{s}");
     dump("songs", &s);
     // Under Shuffle and its gap.
-    let row = hit_rect(&a, Hit::Row(ListRef::Songs, 4 + 2));
+    let row = hit_rect(&a, Hit::Row(ListRef::Section(View::Songs), 4 + 2));
     a.cmds.clear();
     click(&mut a, row.x + 5, row.y);
     assert!(!a.cmds.iter().any(|c| matches!(c, Cmd::Play { .. })), "one click selects");
@@ -1123,7 +1126,7 @@ fn the_seasons_show_their_kanji_in_their_accent() {
     let mut a = app_over(StoredPrefs { theme: nori_core::settings::ThemeMode::Dark, season: nori_core::settings::ThemeSeason::Winter, ..StoredPrefs::default() });
     a.go(View::Settings);
     draw(&mut a, 100, 30);
-    let look = GROUPS.iter().position(|g| g.id == crate::settings_view::Gid::Core(nori_core::settings_pages::SettingsPage::Look)).expect("the look");
+    let look = groups().position(|g| g.id == crate::settings_view::Gid::Core(nori_core::settings_pages::SettingsPage::Look)).expect("the look");
     a.settings.jump(look);
     let s = draw(&mut a, 100, 30);
     dump("seasons", &s);
@@ -1145,7 +1148,7 @@ fn about_credits_the_libraries_and_data() {
     let mut a = app();
     a.go(View::Settings);
     draw(&mut a, 160, 40);
-    let about = GROUPS.iter().position(|g| g.id == crate::settings_view::Gid::About).expect("about");
+    let about = groups().position(|g| g.id == crate::settings_view::Gid::About).expect("about");
     a.settings.jump(about);
     let s = draw(&mut a, 160, 200);
     dump("about", &s);
@@ -1165,7 +1168,7 @@ fn the_download_folder_can_be_chosen_and_reset() {
     let mut a = app();
     a.go(View::Settings);
     draw(&mut a, 132, 32);
-    let data = GROUPS.iter().position(|g| g.id == crate::settings_view::Gid::Core(nori_core::settings_pages::SettingsPage::Data)).unwrap();
+    let data = groups().position(|g| g.id == crate::settings_view::Gid::Core(nori_core::settings_pages::SettingsPage::Data)).unwrap();
     a.settings.jump(data);
     select_row(&mut a, |r| matches!(r, Row::Action { action: crate::settings_view::Act::DownloadFolder(_), .. }));
     let page = draw(&mut a, 132, 32);
@@ -1310,11 +1313,10 @@ fn settings_page() {
     a.settings.set_facts(Facts { devices: vec!["hw:0".into()], ..Facts::default() });
     let s = draw(&mut a, 170, 260);
     dump("settings", &s);
-    let pages = a.settings.pages(&a.prefs.clone()).to_vec();
+    let pages = a.settings.pages(&a.prefs).to_vec();
     // Only builds configured with a support service have the final group.
-    let support = nori_core::support::support_offered();
-    assert_eq!(pages.len(), GROUPS.len() - usize::from(!support));
-    for (g, page) in GROUPS.iter().zip(&pages) {
+    assert_eq!(pages.len(), 11 + usize::from(nori_core::support::support_offered()));
+    for (g, page) in groups().zip(&pages) {
         assert!(s.contains(g.title), "{}: group missing", g.title);
         for section in &page.sections {
             if !section.title.is_empty() {
@@ -1335,7 +1337,7 @@ fn settings_page() {
     }
     // The page never rests on a heading; a switch shows its state, and enter asks the core to change it by
     // its own name.
-    let lines = SettingsView::lines(&pages);
+    let lines: Vec<_> = SettingsView::lines(&pages).collect();
     assert!(matches!(lines[a.settings.row.at], Line::Row(_)));
     // ← and → change a choice (AutoMix's mode); here they do not seek.
     let at = lines.iter().position(|l| matches!(l, Line::Row(Row::Choice { target: Target::Setting(name), .. }) if name == "autoMix")).unwrap();
@@ -1859,7 +1861,7 @@ fn equalizer_sheets() {
     assert!(matches!(&a.overlay, Some(Overlay::Confirm { .. })), "a manual pre-amp is asked about");
     key(&mut a, KeyCode::Esc);
 
-    let studio = nori_core::SoundProfile { name: "Studio".into(), json: String::new(), outputs: vec!["USB: K3".into()] };
+    let studio = nori_core::SoundProfile { name: "Studio".into(), sound: nori_core::settings::StoredPrefs::default().sound(), outputs: vec!["USB: K3".into()] };
     a.eq_sel.at = at(&a, EqRow::SaveAs);
     key(&mut a, KeyCode::Enter);
     assert!(matches!(&a.overlay, Some(Overlay::Input { title, text, .. }) if title == "Save the sound as…" && text.is_empty()));
@@ -2094,7 +2096,7 @@ fn the_account_sheet_signs_in_with_a_code() {
     assert!(matches!(a.cmds.pop(), Some(Cmd::CopyLink(url)) if url == "https://a.example/activate/AB12"));
     key(&mut a, KeyCode::Char('o'));
     assert!(matches!(a.cmds.pop(), Some(Cmd::OpenSignInLink(url)) if url == "https://a.example/activate/AB12"));
-    a.handle(Msg::Note { text: crate::text::browser_unavailable().into(), error: true });
+    a.handle(Msg::Note { text: tr("Couldn’t open the browser. Copy the link to open it yourself.").into(), error: true });
     let failed = draw(&mut a, 100, 30);
     assert!(failed.contains("Couldn’t open the browser") && failed.contains("l copy link") && a.checks_code(), "{failed}");
     a.handle(Msg::CodeStep { code: 1, event: SignInEvent::CodeExpired });
@@ -2735,7 +2737,7 @@ fn a_double_clicked_search_result_takes_the_keys() {
 /// stays on its item as results come in above.
 #[test]
 fn plugin_groups_show_below_the_answer_and_keep_the_selection() {
-    use nori_core::search::{Answer, SearchFallback, SearchGroup, SearchKind, Session};
+    use nori_core::search::{Answer, SearchGroup, SearchKind, Session};
     use nori_core::SearchResult;
     let mut a = app();
     a.go(View::Search);
@@ -2751,7 +2753,7 @@ fn plugin_groups_show_below_the_answer_and_keep_the_selection() {
     let shown = show(&mut a, &s);
     assert!(shown.contains("Moods") && shown.contains("Umbrella") && shown.contains("Rainy") && shown.contains("Asking the server"), "before the server answers:\n{shown}");
     assert_eq!(on(&a), "a", "the first item, not the heading");
-    s.answer = Answer::Failed { index: None, fallback: SearchFallback { reason: None } };
+    s.answer = Answer::Failed { index: None, error: None };
     let shown = show(&mut a, &s);
     assert!(shown.contains("Server search failed") && shown.contains("Drizzle"), "{shown}");
     s.answer = Answer::Server(SearchResult::default());
@@ -3228,7 +3230,7 @@ fn paired_host_keeps_the_invite_and_names_the_device_under_the_jam() {
     key(&mut a, KeyCode::Char('C'));
     let screen = draw(&mut a, 160, 30);
     let mut lines = screen.lines().skip_while(|line| !line.contains("Your Jam"));
-    assert!(lines.next().unwrap().contains(crate::text::jam_invite()), "{screen}");
+    assert!(lines.next().unwrap().contains(tr("invite")), "{screen}");
     assert!(lines.next().unwrap().contains("On Studio Mac"), "{screen}");
 }
 
@@ -3480,7 +3482,7 @@ fn a_jam_starts_around_the_song_picked() {
     key(&mut a, KeyCode::Down);
     a.cmds.clear();
     key(&mut a, KeyCode::Char('i'));
-    assert!(a.cmds.is_empty() && a.note.as_ref().is_some_and(|n| n.0 == crate::text::jams_off()), "jams off");
+    assert!(a.cmds.is_empty() && a.note.as_ref().is_some_and(|n| n.0 == tr("Turn on Jams in Settings → Devices.")), "jams off");
     a.devices.on = true;
     a.devices.jam_start = Some(nori_core::remote::JamStart::Unsupported);
     key(&mut a, KeyCode::Char('i'));
@@ -3773,9 +3775,9 @@ fn joining_a_jam_with_its_invite_link() {
 
     // And from the settings, under Other devices.
     a.go(View::Settings);
-    let pages = a.settings.pages(&a.prefs.clone()).to_vec();
-    let lines = SettingsView::lines(&pages);
-    let at = lines.iter().position(|l| matches!(l, Line::Row(Row::Button { title, .. }) if title == crate::text::jam_join())).expect("the button");
+    let pages = a.settings.pages(&a.prefs).to_vec();
+    let lines: Vec<_> = SettingsView::lines(&pages).collect();
+    let at = lines.iter().position(|l| matches!(l, Line::Row(Row::Button { title, .. }) if title == tr("Join a Jam"))).expect("the button");
     down_to_setting(&mut a, &lines, at);
     key(&mut a, KeyCode::Enter);
     assert!(matches!(a.overlay, Some(Overlay::Join { .. })));
@@ -3992,7 +3994,7 @@ fn the_main_screens() {
         a.go(View::Settings);
         out.push(shot(a, "settings"));
         // The look's group: its season and appearance.
-        let look = GROUPS.iter().position(|g| g.id == crate::settings_view::Gid::Core(nori_core::settings_pages::SettingsPage::Look)).expect("the look");
+        let look = groups().position(|g| g.id == crate::settings_view::Gid::Core(nori_core::settings_pages::SettingsPage::Look)).expect("the look");
         a.settings.jump(look);
         out.push(shot(a, "appearance"));
         a.go(View::Search);
@@ -4032,7 +4034,7 @@ fn albums_req() -> Req {
 
 /// The songs' first page by title.
 fn songs_req() -> Req {
-    Req::Songs { sort: "TITLE".into(), starred: false, filter: Default::default(), offset: 0 }
+    Req::Songs { sort: nori_core::browse::SongSort::Title, starred: false, filter: Default::default(), offset: 0 }
 }
 
 /// Home: the queue another device left first, to carry on with or close, as the phone's Continue card;
@@ -4225,11 +4227,12 @@ fn the_players_menu_sets_the_sleep_timer() {
     a.full = true;
     let pick = |a: &mut App, line: MenuLine| {
         key(a, KeyCode::Char('m'));
-        let Some(Overlay::Menu { lines, folded, sel, .. }) = &mut a.overlay else { panic!("no menu") };
+        let Some(Overlay::Menu { lines, sel, .. }) = &mut a.overlay else { panic!("no menu") };
         if !lines.contains(&line) {
-            let more = lines.iter().position(|l| *l == MenuLine::More).expect("more");
-            lines.splice(more..=more, folded.drain(..));
+            sel.at = lines.iter().position(|l| matches!(l, MenuLine::More(_))).expect("more");
+            key(a, KeyCode::Enter);
         }
+        let Some(Overlay::Menu { lines, sel, .. }) = &mut a.overlay else { panic!("no menu") };
         sel.at = lines.iter().position(|l| *l == line).unwrap_or_else(|| panic!("{line:?} in {lines:?}"));
         key(a, KeyCode::Enter);
     };
@@ -4279,14 +4282,14 @@ fn the_menu_lists_what_the_core_offers() {
     let songs = vec![Song { album_id: Some("al-1".into()), artist_id: Some("ar-1".into()), ..song("1", "One", 200) }, song("2", "Two", 200)];
     a.handle(Msg::Data(Req::Album("al-1".into(), None), Ok(Data::Album(Box::new(nori_core::AlbumDetail::new(album("al-1", "Record"), songs.clone(), vec![]))))));
     key(&mut a, KeyCode::Char('m'));
-    let Some(Overlay::Menu { lines, folded, .. }) = &a.overlay else { panic!("no menu") };
+    let Some(Overlay::Menu { lines, .. }) = &a.overlay else { panic!("no menu") };
     let core: Vec<MenuLine> = nori_core::menus::song_menu(songs[0].clone(), false, false, nori_core::menus::SongDownload::None, false, false, true, true, true, true, true, a.rules.radio, false, Some(nori_core::PageOrigin::new(nori_core::OriginKind::Album, "al-1")))
         .into_iter()
         .filter(|i| !i.more && !matches!(i.action, SongAction::Details | SongAction::Share | SongAction::AddToLibrary))
         .map(|i| MenuLine::Act(MenuAct::Song(i.action)))
         .collect();
     assert_eq!(lines[..core.len()], core[..], "the core's lines, in its order");
-    assert_eq!(lines[core.len()], MenuLine::More);
+    let MenuLine::More(folded) = &lines[core.len()] else { panic!("missing More") };
     assert!(lines.contains(&MenuLine::Act(MenuAct::Song(SongAction::Radio))) && folded.contains(&MenuLine::Act(MenuAct::Song(SongAction::ExcludeFromMixes { on: true }))), "{folded:?}");
     assert_eq!(lines[core.len() + 1], MenuLine::Heading("Record".into()), "then the page's");
     let s = draw(&mut a, 120, 40);
@@ -4321,13 +4324,13 @@ fn the_menu_lists_what_the_core_offers() {
     let asked = Req::PlaylistChoices(songs.clone());
     assert_eq!(songs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["1"], "the song whole");
     let one = songs[0].clone();
-    let choice = |id: &str, name: &str, adds: &[&str], holds| nori_core::menus::PlaylistChoice {
+    let choice = |id: &str, name: &str, adds, holds| nori_core::menus::PlaylistChoice {
         playlist: nori_core::Playlist { id: id.into(), name: name.into(), song_count: Some(3), ..Default::default() },
-        adds: adds.iter().map(|_| one.clone()).collect(),
+        adds,
         holds,
         refused: None,
     };
-    a.handle(Msg::Data(asked, Ok(Data::PlaylistChoices(vec![choice("pl-0", "Road trip", &[], 1), choice("pl-1", "Rain", &["1"], 0)]))));
+    a.handle(Msg::Data(asked, Ok(Data::PlaylistChoices(vec![choice("pl-0", "Road trip", vec![], 1), choice("pl-1", "Rain", vec![0], 0)]))));
     assert!(matches!(&a.overlay, Some(Overlay::Picker { options, .. }) if options.iter().map(|o| o.0.as_str()).collect::<Vec<_>>() == ["New playlist", "Road trip · has it ✓", "Rain · 3 songs"]));
     key(&mut a, KeyCode::Down);
     let before = a.cmds.len();
@@ -4403,8 +4406,8 @@ fn plugins_app(plugins: Vec<nori_plugins::PluginCard>, repos: Vec<nori_plugins::
 
 /// Selects the first settings row `pick` matches.
 pub(crate) fn select_row(a: &mut App, pick: impl Fn(&Row) -> bool) {
-    let pages = a.settings.pages(&a.prefs.clone()).to_vec();
-    let at = SettingsView::lines(&pages).iter().position(|l| matches!(l, Line::Row(r) if pick(r))).expect("the row is listed");
+    let pages = a.settings.pages(&a.prefs).to_vec();
+    let at = SettingsView::lines(&pages).position(|l| matches!(l, Line::Row(r) if pick(r))).expect("the row is listed");
     a.settings.row.at = at;
 }
 
@@ -4469,8 +4472,8 @@ fn no_plugins_offers_the_browser_then_repos_and_a_file() {
     assert!(a.settings.browsing());
     key(&mut a, KeyCode::Esc);
     assert!(!a.settings.deep());
-    let pages = a.settings.pages(&a.prefs.clone()).to_vec();
-    assert!(matches!(SettingsView::lines(&pages)[a.settings.row.at], Line::Row(Row::Link { .. })), "back on Get plugins");
+    let pages = a.settings.pages(&a.prefs).to_vec();
+    assert!(matches!(SettingsView::lines(&pages).nth(a.settings.row.at).unwrap(), Line::Row(Row::Link { .. })), "back on Get plugins");
 }
 
 /// A plugin's page shows its assets and the way to fetch them on mobile data, and a row it turned off as
@@ -5021,7 +5024,7 @@ fn a_plugins_action_ends_a_songs_menu() {
     dump("menu-plugin", &s);
     let Some(Overlay::Menu { lines, sel, .. }) = &mut a.overlay else { panic!("no menu") };
     let at = lines.iter().position(|l| matches!(l, MenuLine::Act(MenuAct::Plugin(e, _)) if e.label == "Count letters")).unwrap_or_else(|| panic!("{s}"));
-    assert_eq!(lines[at - 1], MenuLine::More, "after nori's own");
+    assert!(matches!(lines[at - 1], MenuLine::More(_)), "after nori's own");
     assert_eq!(lines[at + 1], MenuLine::Heading("Record".into()), "before the page's");
     assert!(s.contains(" Count letters"), "{s}");
     sel.at = at;
@@ -5682,7 +5685,7 @@ fn back_clears_a_kept_songs_find_for_rows_and_shuffle() {
         let filter = LibraryFilter { genre: Some("Jazz".into()), ..Default::default() };
         a.library.lists.songs_filter = filter.clone();
         a.library.lists.songs_favorites = true;
-        let asked = |find: &str| Req::Songs { sort: "TITLE".into(), starred: true, filter: LibraryFilter { find: find.into(), ..filter.clone() }, offset: 0 };
+        let asked = |find: &str| Req::Songs { sort: nori_core::browse::SongSort::Title, starred: true, filter: LibraryFilter { find: find.into(), ..filter.clone() }, offset: 0 };
         let favorite = |id, title| Song { starred: true, genre: Some("Jazz".into()), ..song(id, title, 100) };
         let songs = vec![favorite("1", "Night"), favorite("2", "River")];
         a.go(View::Songs);
@@ -5918,7 +5921,7 @@ fn choosing_an_offer_installs_or_turns_it_on() {
 
 #[test]
 fn a_backup_asks_for_its_file_then_its_password() {
-    for (restore, title) in [(false, crate::text::back_up()), (true, crate::text::restore())] {
+    for (restore, title) in [(false, tr("Back up")), (true, crate::text::restore())] {
         let mut a = plugins_app(Vec::new(), vec![official()], Default::default());
         select_row(&mut a, |r| matches!(r, Row::Action { title: t, .. } if t == title));
         key(&mut a, KeyCode::Enter);
@@ -6018,8 +6021,8 @@ fn a_profile_moves_into_and_out_of_a_group() {
     a.go(View::Settings);
     a.settings.set_facts(crate::settings_view::Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() });
     let listed = |a: &mut App| {
-        let pages = a.settings.pages(&a.prefs.clone()).to_vec();
-        SettingsView::lines(&pages).iter().filter_map(|l| match l { Line::Row(Row::Server { id, .. }) => Some(id.clone()), _ => None }).collect::<Vec<_>>()
+        let pages = a.settings.pages(&a.prefs).to_vec();
+        SettingsView::lines(&pages).filter_map(|l| match l { Line::Row(Row::Server { id, .. }) => Some(id.clone()), _ => None }).collect::<Vec<_>>()
     };
     assert_eq!(listed(&mut a), ["g", "b"], "members start in the group menu");
     select_row(&mut a, |r| matches!(r, Row::Server { id, .. } if id == "g"));
@@ -6386,7 +6389,7 @@ fn support_types_other_picks_a_currency_and_gives_in_the_browser() {
     assert!(matches!(a.overlay, Some(Overlay::Thanks { season: nori_look::theme::Season::Autumn })));
     let s = draw(&mut a, 90, 50);
     dump("support-thanks", &s);
-    assert!(s.contains(crate::text::support_thanks()));
+    assert!(s.contains(tr("Thank you")));
     key(&mut a, KeyCode::Esc);
     assert!(a.overlay.is_none());
     a.handle(Msg::SupportRefreshed);
@@ -6595,7 +6598,7 @@ fn several_sources_sign_in_from_a_list() {
     assert_eq!(a.welcome.page, WelcomePage::SigningIn);
     let s = draw(&mut a, 90, 30);
     dump("welcome-sign-in", &s);
-    assert!(s.contains(crate::text::welcome_sign_in()) && s.contains("Couldn't install Radio") && s.matches(crate::text::welcome_connect()).count() == 3, "{s}");
+    assert!(s.contains(tr("Sign in")) && s.contains("Couldn't install Radio") && s.matches(crate::text::welcome_connect()).count() == 3, "{s}");
     key(&mut a, KeyCode::Char('c'));
     assert_eq!(a.welcome.page, WelcomePage::SigningIn, "no Continue before a profile is in");
     key(&mut a, KeyCode::Enter);
@@ -6935,8 +6938,8 @@ fn a_genres_lists_filter_find_and_sort_as_the_librarys() {
     open_jazz(&mut a, jazz_page(Some(jazz_summary())));
     a.handle(Msg::Data(jazz(library_albums.clone()), Ok(Data::Albums(jazz_albums()))));
     let facets = LibraryFacets { years: vec![1960, 1959], moods: vec!["Calm".into()], release_types: vec!["Album".into()], ..Default::default() };
-    a.handle(Msg::Data(jazz(Req::LibraryFacets { albums: true }), Ok(Data::LibraryFacets(facets))));
-    assert_eq!(a.library.lists.albums_facets, None, "the page's own");
+    a.handle(Msg::Data(jazz(Req::LibraryFacets { albums: true }), Ok(Data::LibraryFacets(facets.into_choices(true)))));
+    assert!(a.library.lists.albums_facets.ready().is_none(), "the page's own");
 
     // T: Favorites, then what its albums carry; no genre, the page's.
     a.cmds.clear();
@@ -7169,7 +7172,7 @@ fn library_lists_filter_as_typed() {
         let s = draw(&mut a, 120, 36);
         assert!(s.contains(kept) && !s.contains(gone), "{view:?}:\n{s}");
         if view == View::Playlists {
-            assert!(!s.contains(crate::text::shared_playlists()), "no heading over none:\n{s}");
+            assert!(!s.contains(tr("Shared playlists")), "no heading over none:\n{s}");
         }
         if view == View::Favorites {
             key(&mut a, KeyCode::Enter);
@@ -7426,7 +7429,7 @@ fn filter_value_picker_filters_long_lists_with_slash() {
             genres: (0..12).map(|i| if i == 9 { "Post-Punk".into() } else { format!("Genre {i:02}") }).collect(),
             has_compilations: true,
             ..Default::default()
-        })),
+        }.into_choices(true))),
     ));
     a.do_action(crate::keys::Action::Filter);
     // Pick Genre (after Favorites in the filter menu).
@@ -7456,7 +7459,7 @@ fn a_double_click_is_timed_by_the_clicks() {
         a.handle(Msg::Data(songs_req(), Ok(Data::Songs((0..30).map(|i| song(&format!("s{i}"), &format!("Song {i}"), 200)).collect(), true))));
         draw(&mut a, 160, 40);
         // Under Shuffle and its gap.
-        let r = hit_rect(&a, Hit::Row(ListRef::Songs, 4 + 2));
+        let r = hit_rect(&a, Hit::Row(ListRef::Section(View::Songs), 4 + 2));
         let down = |at| Msg::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: r.x + 5, row: r.y, modifiers: KeyModifiers::NONE }, at);
         a.cmds.clear();
         a.handle(down(moment()));
@@ -7606,7 +7609,7 @@ fn english_on(screen: &str, words: &[(String, String)]) -> Vec<String> {
 #[test]
 #[ignore = "run by every_screen_reads_in_spanish, in a process of its own"]
 fn screens_in_spanish() {
-    crate::i18n_gen::set_language("es");
+    nori_words::set_language("es");
     let words = english_words();
     let spanish = spanish_words();
     // The test's own data, key names, and names no language changes.
@@ -7976,7 +7979,7 @@ fn the_pair_sheet_shows_this_computers_code() {
         for words in ["Pair a device", "K 7 M   2 Q X   9 H D", "Scan or type this on your other device", "y copy link"] {
             assert!(s.contains(words), "{words}:\n{s}");
         }
-        assert!(s.contains(crate::text::paste_link()), "a new install can take a code:\n{s}");
+        assert!(s.contains(tr("Another device")), "a new install can take a code:\n{s}");
         let (w, h, px) = photographed(&buf, 4);
         let mut image = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| px[y * w + x]);
         let grids = image.detect_grids();
@@ -8021,7 +8024,7 @@ fn the_pair_sheet_asks_for_the_users_own_sync_server() {
     let mut a = pair_open(crate::pairing::SyncShown { pairing: code_view(), ..Default::default() }, Vec::new());
     let s = draw(&mut a, 100, 44);
     dump("pair-own-server", &s);
-    assert!(s.contains(crate::text::pair_own_server_key()), "{s}");
+    assert!(s.contains(tr("s use your own sync server")), "{s}");
     a.cmds.clear();
     key(&mut a, KeyCode::Char('s'));
     chars(&mut a, "sync.example");
@@ -8528,7 +8531,7 @@ fn downloads_menu_opens_storage_in_settings() {
     assert_eq!(a.view, View::Settings);
     assert!(a.overlay.is_none());
     let data = crate::settings_view::Gid::Core(nori_core::settings_pages::SettingsPage::Data);
-    assert_eq!(GROUPS[a.settings.group_at()].id, data);
+    assert_eq!(groups().nth(a.settings.group_at()).map(|g| g.id), Some(data));
     let screen = draw(&mut a, 100, 30);
     assert!(screen.contains("Download location"), "{screen}");
 }

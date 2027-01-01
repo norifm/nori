@@ -27,7 +27,7 @@ const POINT: &str = "deciders";
 
 impl Plugins {
     fn deciding_workers(&self) -> Vec<(String, Worker)> {
-        self.extending(POINT).into_iter().filter_map(|id| Some((id.clone(), self.worker(&id)?))).collect()
+        self.workers_for(self.extending(POINT)).collect()
     }
 
     /// `nori` passed through each deciding plugin's `ask` in turn, within `budget`; an answer `fits`
@@ -45,55 +45,11 @@ impl Plugins {
     }
 }
 
-fn port_out(p: OutputPort) -> t::Route {
-    match p {
-        OutputPort::Speaker => t::Route::Speaker,
-        OutputPort::Wired => t::Route::Wired,
-        OutputPort::Usb => t::Route::Usb,
-        OutputPort::Bluetooth => t::Route::Bluetooth,
-        OutputPort::Other => t::Route::Other,
-    }
-}
-
-fn press_out(p: Press) -> w::Press {
-    match p {
-        Press::PlayPause => w::Press::PlayPause,
-        Press::Next => w::Press::Next,
-        Press::Previous => w::Press::Previous,
-        Press::Double => w::Press::Double,
-        Press::Triple => w::Press::Triple,
-        Press::Long => w::Press::Long,
-    }
-}
-
-fn focus_out(f: Focus) -> w::Focus {
-    match f {
-        Focus::Lost => w::Focus::Lost,
-        Focus::LostTransient => w::Focus::LostTransient,
-        Focus::Duck => w::Focus::Duck,
-        Focus::Gained => w::Focus::Gained,
-    }
-}
-
-fn focus_act_out(a: FocusAct) -> w::FocusAct {
-    match a {
-        FocusAct::Pause => w::FocusAct::Pause,
-        FocusAct::Duck => w::FocusAct::Duck,
-        FocusAct::KeepPlaying => w::FocusAct::KeepPlaying,
-        FocusAct::Resume => w::FocusAct::Resume,
-        FocusAct::Nothing => w::FocusAct::Nothing,
-    }
-}
-
-fn focus_act_in(a: w::FocusAct) -> FocusAct {
-    match a {
-        w::FocusAct::Pause => FocusAct::Pause,
-        w::FocusAct::Duck => FocusAct::Duck,
-        w::FocusAct::KeepPlaying => FocusAct::KeepPlaying,
-        w::FocusAct::Resume => FocusAct::Resume,
-        w::FocusAct::Nothing => FocusAct::Nothing,
-    }
-}
+crate::convert::map_enum!(port_out: OutputPort => t::Route, [Speaker, Wired, Usb, Bluetooth, Other]);
+crate::convert::map_enum!(press_out: Press => w::Press, [PlayPause, Next, Previous, Double, Triple, Long]);
+crate::convert::map_enum!(focus_out: Focus => w::Focus, [Lost, LostTransient, Duck, Gained]);
+crate::convert::map_enum!(focus_act_out, focus_act_in: FocusAct => w::FocusAct, [Pause, Duck, KeepPlaying, Resume, Nothing]);
+crate::convert::map_enum!(button_out: ButtonAct => w::ButtonAct, [PlayPause, Next, Previous, Nothing]);
 
 fn shown_out(s: &Shown) -> w::Shown {
     w::Shown { title: s.title.clone(), artist: s.artist.clone(), album: s.album.clone() }
@@ -186,15 +142,7 @@ impl Deciders for Plugins {
         let mut answer = None;
         for (id, worker) in self.deciding_workers() {
             let so_far = answer.unwrap_or(nori);
-            let asked = worker.decide(move |s, p| {
-                let n = match so_far {
-                    ButtonAct::PlayPause => w::ButtonAct::PlayPause,
-                    ButtonAct::Next => w::ButtonAct::Next,
-                    ButtonAct::Previous => w::ButtonAct::Previous,
-                    ButtonAct::Nothing => w::ButtonAct::Nothing,
-                };
-                p.nori_plugin_deciders().call_media_button(s, press_out(press), n)
-            });
+            let asked = worker.decide(move |s, p| p.nori_plugin_deciders().call_media_button(s, press_out(press), button_out(so_far)));
             answer = match self.within(SHORT, asked).flatten() {
                 Some(w::ButtonAct::PlayPause) => Some(ButtonAct::PlayPause),
                 Some(w::ButtonAct::Next) => Some(ButtonAct::Next),
@@ -202,7 +150,7 @@ impl Deciders for Plugins {
                 Some(w::ButtonAct::Nothing) => Some(ButtonAct::Nothing),
                 // Its own action runs; the player does nothing.
                 Some(w::ButtonAct::Plugin) => {
-                    if self.installed().iter().any(|i| i.manifest.id == id && i.manifest.extends("lifecycle")) {
+                    if self.running_manifest(&id).is_some_and(|m| m.extends("lifecycle")) {
                         worker.post(|s, p| p.nori_plugin_lifecycle().call_action(s, BUTTON_ACTION));
                     }
                     Some(ButtonAct::Nothing)

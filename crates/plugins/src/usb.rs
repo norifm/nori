@@ -343,9 +343,9 @@ impl Plugins {
 
 impl Plugins {
     fn unallowed(&self, id: &str) -> Vec<UsbDevice> {
-        let Some(i) = self.running().into_iter().find(|i| i.manifest.id == id) else { return Vec::new() };
+        let Some(manifest) = self.running_manifest(id) else { return Vec::new() };
         let Ok(platform) = self.usb.platform() else { return Vec::new() };
         // A device can disappear between enumeration and the permission check.
-        self.usb.attached(&i.manifest).into_iter().filter(|d| matches!(platform.allowed(d.id.clone()), Err(UsbFailure::Refused))).collect()
+        self.usb.attached(&manifest).into_iter().filter(|d| matches!(platform.allowed(d.id.clone()), Err(UsbFailure::Refused))).collect()
     }
 }

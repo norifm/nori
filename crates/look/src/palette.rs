@@ -1,8 +1,8 @@
-//! Line-for-line port of AndroidX Palette 1.0.0 (Apache-2.0, The Android Open Source Project). The
+//! Port of AndroidX Palette 1.0.0 (Apache-2.0, The Android Open Source Project). The
 //! accent was tuned against its swatches, so its quirks are kept: unfiltered 112 px downscale, 5-bit
 //! colours, and Java `PriorityQueue` array order deciding ties.
 
-use crate::color::{blue, color_to_hsl, green, red, rgb, rgb_to_hsl, round};
+use crate::color::{blue, color_to_hsl, green, red, rgb, round};
 
 const RESIZE_AREA: usize = 112 * 112;
 const WORD: u32 = 5;
@@ -12,12 +12,6 @@ const WORD_MASK: i32 = (1 << WORD) - 1;
 pub struct Swatch {
     pub rgb: u32,
     pub population: i32,
-}
-
-impl Swatch {
-    fn hsl(&self) -> [f32; 3] {
-        rgb_to_hsl(red(self.rgb), green(self.rgb), blue(self.rgb))
-    }
 }
 
 /// Swatches picked by Palette's default targets, in pick order.
@@ -36,30 +30,29 @@ pub struct Palette {
 
 /// `Palette.from(bitmap).maximumColorCount(max_colors).generate()` over `w` x `h` ARGB pixels.
 pub fn generate(pixels: &[u32], w: usize, h: usize, max_colors: usize) -> Palette {
-    let scaled = scale_down(pixels, w, h);
-    let sampled = scaled.as_deref().unwrap_or(pixels);
-    score(quantize(sampled, max_colors), sampled.len() as i32)
+    let (swatches, area) = quantize(pixels, w, h, max_colors);
+    score(swatches, area)
 }
 
 /// `Palette.Builder.scaleBitmapDown`: above 112² pixels, nearest-neighbour downscale to that area, as
 /// `Bitmap.createScaledBitmap(..., filter = false)` samples (centre rounded down; verified on device).
-/// None when no scaling is needed.
-fn scale_down(pixels: &[u32], w: usize, h: usize) -> Option<Vec<u32>> {
+/// Feed each sample to the histogram directly and return the number of pixels sampled.
+fn sample(pixels: &[u32], w: usize, h: usize, mut take: impl FnMut(u32)) -> i32 {
     let area = w * h;
     if area <= RESIZE_AREA {
-        return None;
+        pixels.iter().copied().for_each(take);
+        return pixels.len() as i32;
     }
     let ratio = (RESIZE_AREA as f64 / area as f64).sqrt();
     let (dw, dh) = ((w as f64 * ratio).ceil() as usize, (h as f64 * ratio).ceil() as usize);
     let at = |d: usize, dst: usize, src: usize| (((2 * d + 1) * src).saturating_sub(1) / (2 * dst)).min(src - 1);
-    let mut out = Vec::with_capacity(dw * dh);
     for y in 0..dh {
         let sy = at(y, dh, h);
         for x in 0..dw {
-            out.push(pixels[sy * w + at(x, dw, w)]);
+            take(pixels[sy * w + at(x, dw, w)]);
         }
     }
-    Some(out)
+    (dw * dh) as i32
 }
 
 fn quantized_red(c: i32) -> i32 {
@@ -72,18 +65,13 @@ fn quantized_blue(c: i32) -> i32 {
     c & WORD_MASK
 }
 
-fn modify_word_width(value: i32, current: u32, target: u32) -> i32 {
-    let v = if target > current { value << (target - current) } else { value >> (current - target) };
-    v & ((1 << target) - 1)
-}
-
 fn quantize_from_rgb888(c: u32) -> i32 {
-    let (r, g, b) = (modify_word_width(red(c), 8, WORD), modify_word_width(green(c), 8, WORD), modify_word_width(blue(c), 8, WORD));
-    (r << (WORD + WORD)) | (g << WORD) | b
+    let narrow = |channel: i32| channel >> (8 - WORD);
+    (narrow(red(c)) << (2 * WORD)) | (narrow(green(c)) << WORD) | narrow(blue(c))
 }
 
 fn approximate_to_rgb888(r: i32, g: i32, b: i32) -> u32 {
-    rgb(modify_word_width(r, WORD, 8), modify_word_width(g, WORD, 8), modify_word_width(b, WORD, 8))
+    rgb(r << (8 - WORD), g << (8 - WORD), b << (8 - WORD))
 }
 
 fn approximate(c: i32) -> u32 {
@@ -98,242 +86,165 @@ fn allowed(hsl: [f32; 3]) -> bool {
     !white && !black && !red_i_line
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Copy)]
+enum Channel {
+    Red,
+    Green,
+    Blue,
+}
+
+/// A range of quantized colors. Only the volume and longest channel survive fitting.
+#[derive(Clone, Copy)]
 struct Vbox {
     lower: usize,
     upper: usize,
     population: i32,
-    min_r: i32,
-    max_r: i32,
-    min_g: i32,
-    max_g: i32,
-    min_b: i32,
-    max_b: i32,
-}
-
-impl Vbox {
-    fn volume(&self) -> i32 {
-        (self.max_r - self.min_r + 1) * (self.max_g - self.min_g + 1) * (self.max_b - self.min_b + 1)
-    }
-
-    fn color_count(&self) -> usize {
-        1 + self.upper - self.lower
-    }
+    volume: i32,
+    longest: Channel,
 }
 
 struct Quantizer {
     colors: Vec<i32>,
     hist: Vec<i32>,
-    boxes: Vec<Vbox>,
 }
 
-const COMPONENT_RED: i32 = -3;
-const COMPONENT_GREEN: i32 = -2;
-const COMPONENT_BLUE: i32 = -1;
-
 impl Quantizer {
-    fn new_box(&mut self, lower: usize, upper: usize) -> usize {
-        self.boxes.push(Vbox { lower, upper, population: 0, min_r: 0, max_r: 0, min_g: 0, max_g: 0, min_b: 0, max_b: 0 });
-        let i = self.boxes.len() - 1;
-        self.fit(i);
-        i
-    }
-
-    fn fit(&mut self, i: usize) {
-        let (mut min_r, mut min_g, mut min_b) = (i32::MAX, i32::MAX, i32::MAX);
-        let (mut max_r, mut max_g, mut max_b) = (i32::MIN, i32::MIN, i32::MIN);
-        let mut count = 0;
-        let (lower, upper) = (self.boxes[i].lower, self.boxes[i].upper);
+    fn fit(&self, lower: usize, upper: usize) -> Vbox {
+        let (mut min, mut max) = ([WORD_MASK; 3], [0; 3]);
+        let mut population = 0;
         for &c in &self.colors[lower..=upper] {
-            count += self.hist[c as usize];
-            let (r, g, b) = (quantized_red(c), quantized_green(c), quantized_blue(c));
-            max_r = max_r.max(r);
-            min_r = min_r.min(r);
-            max_g = max_g.max(g);
-            min_g = min_g.min(g);
-            max_b = max_b.max(b);
-            min_b = min_b.min(b);
-        }
-        let v = &mut self.boxes[i];
-        (v.min_r, v.max_r, v.min_g, v.max_g, v.min_b, v.max_b, v.population) = (min_r, max_r, min_g, max_g, min_b, max_b, count);
-    }
-
-    fn longest_dimension(&self, i: usize) -> i32 {
-        let v = &self.boxes[i];
-        let (r, g, b) = (v.max_r - v.min_r, v.max_g - v.min_g, v.max_b - v.min_b);
-        if r >= g && r >= b {
-            COMPONENT_RED
-        } else if g >= r && g >= b {
-            COMPONENT_GREEN
-        } else {
-            COMPONENT_BLUE
-        }
-    }
-
-    fn modify_significant_octet(&mut self, dimension: i32, lower: usize, upper: usize) {
-        for c in &mut self.colors[lower..=upper] {
-            let v = *c;
-            *c = match dimension {
-                COMPONENT_GREEN => (quantized_green(v) << (WORD + WORD)) | (quantized_red(v) << WORD) | quantized_blue(v),
-                COMPONENT_BLUE => (quantized_blue(v) << (WORD + WORD)) | (quantized_green(v) << WORD) | quantized_red(v),
-                _ => return,
-            };
-        }
-    }
-
-    fn split_point(&mut self, i: usize) -> usize {
-        let dim = self.longest_dimension(i);
-        let (lower, upper, population) = (self.boxes[i].lower, self.boxes[i].upper, self.boxes[i].population);
-        // Sort by the longest channel by swapping it into the top bits and back (the swap is its own
-        // inverse).
-        self.modify_significant_octet(dim, lower, upper);
-        self.colors[lower..=upper].sort_unstable();
-        self.modify_significant_octet(dim, lower, upper);
-        let mid = population / 2;
-        let mut count = 0;
-        for j in lower..=upper {
-            count += self.hist[self.colors[j] as usize];
-            if count >= mid {
-                return (upper - 1).min(j);
+            population += self.hist[c as usize];
+            for (i, v) in [quantized_red(c), quantized_green(c), quantized_blue(c)].into_iter().enumerate() {
+                min[i] = min[i].min(v);
+                max[i] = max[i].max(v);
             }
         }
-        lower
+        let [r, g, b] = std::array::from_fn(|i| max[i] - min[i]);
+        let volume = (r + 1) * (g + 1) * (b + 1);
+        let longest = if r >= g && r >= b { Channel::Red } else if g >= b { Channel::Green } else { Channel::Blue };
+        Vbox { lower, upper, population, volume, longest }
     }
 
-    fn split(&mut self, i: usize) -> usize {
-        let at = self.split_point(i);
-        let upper = self.boxes[i].upper;
-        let new = self.new_box(at + 1, upper);
-        self.boxes[i].upper = at;
-        self.fit(i);
-        new
+    fn split(&mut self, v: Vbox) -> (Vbox, Vbox) {
+        // Sort by the longest channel by swapping it into the top bits and back.
+        let swap = |colors: &mut [i32]| {
+            for c in colors {
+                *c = match v.longest {
+                    Channel::Red => return,
+                    Channel::Green => (quantized_green(*c) << (2 * WORD)) | (quantized_red(*c) << WORD) | quantized_blue(*c),
+                    Channel::Blue => (quantized_blue(*c) << (2 * WORD)) | (quantized_green(*c) << WORD) | quantized_red(*c),
+                };
+            }
+        };
+        let colors = &mut self.colors[v.lower..=v.upper];
+        swap(colors);
+        colors.sort_unstable();
+        swap(colors);
+        // Keep at least one color on each side of the population median.
+        let mut count = 0;
+        let mut at = v.lower;
+        while at < v.upper - 1 {
+            count += self.hist[self.colors[at] as usize];
+            if count >= v.population / 2 {
+                break;
+            }
+            at += 1;
+        }
+        (self.fit(v.lower, at), self.fit(at + 1, v.upper))
     }
 
-    fn average(&self, i: usize) -> Swatch {
-        let v = &self.boxes[i];
-        let (mut rs, mut gs, mut bs, mut pop) = (0i32, 0i32, 0i32, 0i32);
+    fn average(&self, v: Vbox) -> Swatch {
+        let (mut rs, mut gs, mut bs) = (0, 0, 0);
         for &c in &self.colors[v.lower..=v.upper] {
             let p = self.hist[c as usize];
-            pop += p;
             rs += p * quantized_red(c);
             gs += p * quantized_green(c);
             bs += p * quantized_blue(c);
         }
-        let mean = |s: i32| round(s as f32 / pop as f32);
-        Swatch { rgb: approximate_to_rgb888(mean(rs), mean(gs), mean(bs)), population: pop }
+        let mean = |s: i32| round(s as f32 / v.population as f32);
+        Swatch { rgb: approximate_to_rgb888(mean(rs), mean(gs), mean(bs)), population: v.population }
     }
 }
 
-/// Java's `PriorityQueue` ordered by `rhs.volume - lhs.volume`, with identical sifts so iteration
-/// order matches Java's.
-struct Heap {
-    items: Vec<usize>,
+/// Java PriorityQueue's sifts. Equal volumes stay put and the left child wins ties,
+/// since the final array order decides which swatch wins a tie.
+fn offer(heap: &mut Vec<Vbox>, item: Vbox) {
+    let mut at = heap.len();
+    heap.push(item);
+    while at > 0 {
+        let parent = (at - 1) / 2;
+        if item.volume <= heap[parent].volume {
+            break;
+        }
+        heap[at] = heap[parent];
+        at = parent;
+    }
+    heap[at] = item;
 }
 
-impl Heap {
-    fn cmp(q: &Quantizer, a: usize, b: usize) -> i32 {
-        q.boxes[b].volume() - q.boxes[a].volume()
+fn poll(heap: &mut Vec<Vbox>) -> Vbox {
+    let root = heap.swap_remove(0);
+    let mut at = 0;
+    while at < heap.len() / 2 {
+        let left = at * 2 + 1;
+        let right = left + 1;
+        let child = if right < heap.len() && heap[right].volume > heap[left].volume { right } else { left };
+        if heap[at].volume >= heap[child].volume {
+            break;
+        }
+        heap.swap(at, child);
+        at = child;
     }
+    root
+}
 
-    fn offer(&mut self, q: &Quantizer, x: usize) {
-        let mut k = self.items.len();
-        self.items.push(x);
-        while k > 0 {
-            let parent = (k - 1) >> 1;
-            let e = self.items[parent];
-            if Self::cmp(q, x, e) >= 0 {
-                break;
+/// Occupied histogram buckets, in ascending order.
+pub(crate) fn occupied(bits: &[u64]) -> impl Iterator<Item = usize> + '_ {
+    bits.iter().copied().enumerate().flat_map(|(word, mut mask)| {
+        std::iter::from_fn(move || {
+            if mask == 0 {
+                return None;
             }
-            self.items[k] = e;
-            k = parent;
-        }
-        self.items[k] = x;
-    }
-
-    fn poll(&mut self, q: &Quantizer) -> Option<usize> {
-        if self.items.is_empty() {
-            return None;
-        }
-        let result = self.items[0];
-        let x = self.items.pop().expect("not empty");
-        let n = self.items.len();
-        if n > 0 {
-            let mut k = 0;
-            let half = n >> 1;
-            while k < half {
-                let mut child = (k << 1) + 1;
-                let mut c = self.items[child];
-                let right = child + 1;
-                if right < n && Self::cmp(q, c, self.items[right]) > 0 {
-                    child = right;
-                    c = self.items[child];
-                }
-                if Self::cmp(q, x, c) <= 0 {
-                    break;
-                }
-                self.items[k] = c;
-                k = child;
-            }
-            self.items[k] = x;
-        }
-        Some(result)
-    }
+            let i = word * 64 + mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            Some(i)
+        })
+    })
 }
 
 /// `ColorCutQuantizer`.
-fn quantize(pixels: &[u32], max_colors: usize) -> Vec<Swatch> {
+fn quantize(pixels: &[u32], w: usize, h: usize, max_colors: usize) -> (Vec<Swatch>, i32) {
     let mut hist = vec![0i32; 1 << (WORD * 3)];
     // 512 u64s cover all 32,768 5-bit buckets, letting us iterate only occupied buckets in ascending order.
     let mut present = [0u64; (1 << (WORD * 3)) / 64];
-    for &p in pixels {
+    let area = sample(pixels, w, h, |p| {
         let q = quantize_from_rgb888(p) as usize;
         hist[q] += 1;
         present[q >> 6] |= 1u64 << (q & 63);
-    }
+    });
     let mut colors = Vec::new();
-    for (word_idx, &bits) in present.iter().enumerate() {
-        let mut mask = bits;
-        let base = word_idx << 6;
-        while mask != 0 {
-            let bit = mask.trailing_zeros() as usize;
-            let c = base + bit;
-            if allowed(color_to_hsl(approximate(c as i32))) {
-                colors.push(c as i32);
-            } else {
-                hist[c] = 0;
-            }
-            mask &= mask - 1;
+    for c in occupied(&present) {
+        if allowed(color_to_hsl(approximate(c as i32))) {
+            colors.push(c as i32);
         }
     }
     if colors.len() <= max_colors {
-        return colors.iter().map(|&c| Swatch { rgb: approximate(c), population: hist[c as usize] }).collect();
+        return (colors.iter().map(|&c| Swatch { rgb: approximate(c), population: hist[c as usize] }).collect(), area);
     }
-    let mut q = Quantizer { colors, hist, boxes: Vec::new() };
-    let first = q.new_box(0, q.colors.len() - 1);
-    let mut heap = Heap { items: Vec::new() };
-    heap.offer(&q, first);
-    while heap.items.len() < max_colors {
-        match heap.poll(&q) {
-            Some(b) if q.boxes[b].color_count() > 1 => {
-                let new = q.split(b);
-                heap.offer(&q, new);
-                heap.offer(&q, b);
-            }
-            _ => break,
+    let mut q = Quantizer { colors, hist };
+    let mut heap = Vec::with_capacity(max_colors.max(1));
+    heap.push(q.fit(0, q.colors.len() - 1));
+    while heap.len() < max_colors {
+        let largest = poll(&mut heap);
+        if largest.lower == largest.upper {
+            break;
         }
+        let (left, right) = q.split(largest);
+        offer(&mut heap, right);
+        offer(&mut heap, left);
     }
-    heap.items.iter().map(|&b| q.average(b)).filter(|s| allowed(s.hsl())).collect()
-}
-
-/// A Palette `Target`: [min, target, max] saturation and lightness, and scoring weights.
-struct Target {
-    sat: [f32; 3],
-    light: [f32; 3],
-    weights: [f32; 3],
-}
-
-const fn target(light: [f32; 3], sat: [f32; 3]) -> Target {
-    Target { sat, light, weights: [0.24, 0.52, 0.24] }
+    let swatches = heap.into_iter().map(|b| q.average(b)).filter(|s| allowed(color_to_hsl(s.rgb))).collect();
+    (swatches, area)
 }
 
 const LIGHT: [f32; 3] = [0.55, 0.74, 1.0];
@@ -344,32 +255,20 @@ const MUTED: [f32; 3] = [0.0, 0.3, 0.4];
 
 /// Scores each target in Palette's order; a picked swatch is excluded from later targets.
 fn score(swatches: Vec<Swatch>, area: i32) -> Palette {
-    let dominant = swatches.iter().fold(None::<Swatch>, |best, s| match best {
-        Some(b) if s.population <= b.population => Some(b),
-        _ => Some(*s),
-    });
+    let dominant = swatches.iter().rev().max_by_key(|s| s.population).copied();
     let max_population = dominant.map_or(1, |d| d.population);
-    let mut used: Vec<u32> = Vec::new();
-    let mut pick = |t: Target| {
-        let sum: f32 = t.weights.iter().filter(|w| **w > 0.0).sum();
-        let w = t.weights.map(|x| if sum != 0.0 && x > 0.0 { x / sum } else { x });
+    let mut used = Vec::new();
+    let mut pick = |light: [f32; 3], sat: [f32; 3]| {
         let mut best: Option<(Swatch, f32)> = None;
         for s in &swatches {
-            let hsl = s.hsl();
-            let fits = hsl[1] >= t.sat[0] && hsl[1] <= t.sat[2] && hsl[2] >= t.light[0] && hsl[2] <= t.light[2] && !used.contains(&s.rgb);
-            if !fits {
+            let [_, saturation, lightness] = color_to_hsl(s.rgb);
+            if !(sat[0]..=sat[2]).contains(&saturation) || !(light[0]..=light[2]).contains(&lightness) || used.contains(&s.rgb) {
                 continue;
             }
-            let mut score = 0.0;
-            if w[0] > 0.0 {
-                score += w[0] * (1.0 - (hsl[1] - t.sat[1]).abs());
-            }
-            if w[1] > 0.0 {
-                score += w[1] * (1.0 - (hsl[2] - t.light[1]).abs());
-            }
-            if w[2] > 0.0 {
-                score += w[2] * (s.population as f32 / max_population as f32);
-            }
+            // All six Android targets use the same normalized weights.
+            let score = 0.24 * (1.0 - (saturation - sat[1]).abs())
+                + 0.52 * (1.0 - (lightness - light[1]).abs())
+                + 0.24 * (s.population as f32 / max_population as f32);
             if best.is_none_or(|(_, b)| score > b) {
                 best = Some((*s, score));
             }
@@ -382,12 +281,12 @@ fn score(swatches: Vec<Swatch>, area: i32) -> Palette {
     };
     Palette {
         dominant,
-        light_vibrant: pick(target(LIGHT, VIBRANT)),
-        vibrant: pick(target(NORMAL, VIBRANT)),
-        dark_vibrant: pick(target(DARK, VIBRANT)),
-        light_muted: pick(target(LIGHT, MUTED)),
-        muted: pick(target(NORMAL, MUTED)),
-        dark_muted: pick(target(DARK, MUTED)),
+        light_vibrant: pick(LIGHT, VIBRANT),
+        vibrant: pick(NORMAL, VIBRANT),
+        dark_vibrant: pick(DARK, VIBRANT),
+        light_muted: pick(LIGHT, MUTED),
+        muted: pick(NORMAL, MUTED),
+        dark_muted: pick(DARK, MUTED),
         area,
     }
 }
@@ -415,8 +314,7 @@ mod tests {
 
         // Quantizes to at most max colors.
         let px: Vec<u32> = (0..160 * 160).map(|i| rgb(i * 7 % 256, i * 13 % 256, i * 29 % 256)).collect();
-        let scaled = scale_down(&px, 160, 160);
-        let swatches = quantize(scaled.as_deref().unwrap_or(&px), 16);
+        let (swatches, _) = quantize(&px, 160, 160, 16);
         assert!((2..=16).contains(&swatches.len()), "{} swatches", swatches.len());
         let p = generate(&px, 160, 160, 16);
         assert!(p.dominant.is_some() && p.vibrant.is_some(), "{p:?}");
@@ -428,7 +326,8 @@ mod tests {
         // device.
         let xs: Vec<u32> = (0..320).map(|x: i32| rgb(0, x / 256, x % 256)).collect();
         let row: Vec<u32> = (0..320 * 320).map(|i| xs[i % 320]).collect();
-        let small = scale_down(&row, 320, 320).unwrap();
+        let mut small = Vec::new();
+        assert_eq!(sample(&row, 320, 320, |p| small.push(p)), 112 * 112);
         let got: Vec<u32> = small[..112].iter().map(|&p| (p & 0xFF) + ((p >> 8) & 0xFF) * 256).collect();
         assert_eq!(&got[..12], &[1, 4, 7, 9, 12, 15, 18, 21, 24, 27, 29, 32]);
         assert_eq!(&got[108..], &[309, 312, 315, 318]);

@@ -4,7 +4,7 @@ import dev.nori.music.ffi.Client
 import dev.nori.music.ffi.LibraryWait
 import dev.nori.music.ffi.Picked
 import android.app.Application
-import dev.nori.music.data.StarKind
+import dev.nori.music.ffi.model.Starrable
 import dev.nori.music.downloads.DownloadState
 import dev.nori.music.downloads.DownloadSubmission
 import dev.nori.music.downloads.DownloadMark
@@ -37,7 +37,6 @@ import dev.nori.music.ffi.model.ItemKey
 import dev.nori.music.ffi.model.Song
 import dev.nori.music.data.key
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,7 +57,7 @@ import dev.nori.music.app.ui.say
 import dev.nori.music.settings.server
 
 /** Removing a song from its original playlist position, even on a sorted page. */
-class RowEdits(val remove: () -> Unit)
+typealias RemoveFromPlaylist = () -> Unit
 
 /** A list of songs as it was asked ([asked]) and as the core sealed it ([songs]) at star version [stars]. */
 class Sealed(val asked: List<Song>, val songs: List<Song>, val stars: Int) {
@@ -123,7 +122,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun sealed(songs: List<Song>, before: Sealed?): Flow<Sealed> = if (songs.isEmpty()) kotlinx.coroutines.flow.flowOf(Sealed(songs, songs, -1)) else nori.library.starsVersion.mapLatest { stars ->
         val known = if (before?.stars == stars) before.shared(songs) else 0
         val rest = songs.subList(known, songs.size)
-        val seals = if (rest.isEmpty()) emptyList() else nori.library.seals(StarKind.SONG, rest.map { dev.nori.music.ffi.library.SealAsk(it.key, it.starred) })
+        val seals = if (rest.isEmpty()) emptyList() else nori.library.seals(Starrable.SONG, rest.map { dev.nori.music.ffi.library.SealAsk(it.key, it.starred) })
         val alike = (known == 0 || before?.alike == true) && rest.indices.all { rest[it].starred == seals[it] }
         Sealed(songs, if (alike) songs else songs.mapIndexed { i, s ->
             if (i < known) before!!.songs[i]
@@ -133,7 +132,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     /** Whether item [key] of [kind], its record saying [record], shows sealed as the core has it; asked again whenever a star moves. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun sealed(kind: StarKind, key: ItemKey, record: Boolean): Flow<Boolean> =
+    fun sealed(kind: Starrable, key: ItemKey, record: Boolean): Flow<Boolean> =
         nori.library.starsVersion.mapLatest { nori.library.seals(kind, listOf(dev.nori.music.ffi.library.SealAsk(key, record))).first() }.flowOn(Dispatchers.IO)
     val downloads: StateFlow<DownloadState> = nori.downloads.state
 
@@ -303,21 +302,26 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         viewModelScope.launch { nori.plugins.waiting.collect { names -> _messages.trySend(say.pluginsWaiting(names)) } }
     }
 
-    internal fun attempt(done: String?, block: suspend () -> Unit) = viewModelScope.launch {
-        try {
+    internal fun attempt(done: String? = null, block: suspend () -> Unit) = viewModelScope.launch {
+        reporting {
             block()
-            done?.let { _messages.send(it) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            dev.nori.music.NoriLog.w("action", e)
-            _messages.send(e.said ?: say.saidFailed)
+            done?.let(::tell)
         }
+    }
+
+    private inline fun <T> reporting(block: () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        dev.nori.music.NoriLog.w("action", e)
+        tell(e.said ?: say.saidFailed)
+        null
     }
 
     // ---- selection mode: long-press a song anywhere, then act on the whole selection ----
 
-    private val picked = Selection<Song> { it.key }
+    private val picked = Selection { song: Song -> song.key }
     val selection: StateFlow<List<Song>> = picked.items
     /** A jam guest has nothing to do with a selection: a long press selects nothing. */
     fun toggleSelected(song: Song) { if (!nori.rules.asks) picked.toggle(song) }
@@ -343,15 +347,14 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** [attempt] of a Play that reads its songs first: another one, or a song tapped meanwhile, is what the user wants now. */
     private fun starts(block: suspend () -> Unit) {
         starting?.cancel()
-        starting = attempt(null, block)
+        starting = attempt(block = block)
     }
 
     /** Something plays now: a Play still reading its songs is not to replace it. */
     private fun startedNow() {
-        val reading = starting ?: return
+        val reading = starting
         starting = null
-        // The one that read the songs being played ends here itself.
-        if (reading.isActive) reading.cancel()
+        reading?.cancel()
     }
 
     /** Plays [songs] from [index], or shuffled; a jam guest's goes to the jam (`Remote::jam_play`). */
@@ -374,23 +377,25 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
      * start it again: the list becomes the queue around it and it goes on. True when the player should
      * open on it.
      */
-    fun tap(songs: List<Song>, index: Int, from: PageOrigin? = null, playing: Boolean = false, stream: Song? = null): Boolean {
+    fun tap(songs: List<Song>, index: Int, from: PageOrigin?, playing: Song?): Boolean {
         if (guest) return false.also { start(songs, index) }
-        val keep = playing && !nori.player.ended
+        val kept = playing?.takeUnless { nori.player.ended }
         val plan = nori.session.tapPlan(picked.items.value.isNotEmpty())
-        if (plan == TapPlan.PLAY_LIST || plan == TapPlan.PLAY_ONE) startedNow()
+        val plays = plan == TapPlan.PLAY_LIST || plan == TapPlan.PLAY_ONE
+        if (plays) startedNow()
         when (plan) {
             TapPlan.SELECT -> toggleSelected(songs[index])
-            TapPlan.PLAY_LIST -> if (keep) {
+            TapPlan.PLAY_LIST -> if (kept == null) nori.player.play(songs, index, from = from)
+            else {
                 // keepPlaying checks the live media key. Only the playing slot keeps its original id.
-                val queue = if (stream == null) songs else songs.toMutableList().apply { set(index, stream) }
+                val queue = if (kept === songs[index]) songs else songs.toMutableList().apply { set(index, kept) }
                 nori.player.keepPlaying(queue, index, from)
-            } else nori.player.play(songs, index, from = from)
-            TapPlan.PLAY_ONE -> if (!keep) nori.player.play(listOf(songs[index]))
+            }
+            TapPlan.PLAY_ONE -> if (kept == null) nori.player.play(listOf(songs[index]))
             TapPlan.QUEUE -> enqueue(listOf(songs[index]))
             TapPlan.PLAY_NEXT -> playNext(listOf(songs[index]))
         }
-        return keep && (plan == TapPlan.PLAY_LIST || plan == TapPlan.PLAY_ONE)
+        return plays && kept != null
     }
 
     /** What swiping a song row right and left does, as set in Settings. */
@@ -401,14 +406,14 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun playArtist(artist: Artist, shuffle: Boolean = false) = starts {
         start(nori.library.artistSongs(artist.id, artist.source), shuffle = shuffle, from = PageOrigin(OriginKind.ARTIST, artist.id, artist.source))
     }
-    fun queueArtist(artist: Artist) = attempt(null) { enqueue(nori.library.artistSongs(artist.id, artist.source)) }
-    fun downloadArtist(artist: Artist) = attempt(null) { download(nori.library.artistSongs(artist.id, artist.source)) }
+    fun queueArtist(artist: Artist) = attempt { enqueue(nori.library.artistSongs(artist.id, artist.source)) }
+    fun downloadArtist(artist: Artist) = attempt { download(nori.library.artistSongs(artist.id, artist.source)) }
 
     /** A manual append cannot follow a partial page. Keep the playlist and order from the tap. */
     fun queuePlaylist(shown: PlaylistShown) {
         val owner = nori.clientNow ?: return
         if (!shown.detail.filling) return add(shown.songs, next = false, say.addedToQueue, owner)
-        attempt(null) {
+        attempt {
             val songs = nori.library.playlistSongs(shown.detail.playlist, owner)
             val ordered = if (shown.own) songs else withContext(Dispatchers.Default) {
                 dev.nori.music.ffi.library.playlistSongsOrdered(songs, shown.order).places.map { songs[it.toInt()] }
@@ -423,8 +428,8 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         val songs = songsOf(c)
         if (songs.isEmpty()) _messages.send(say.nothingToPlay) else shuffle(songs, from = originOf(c))
     }
-    fun queue(c: CardItem, next: Boolean) = attempt(null) { songsOf(c).let { if (next) playNext(it) else enqueue(it) } }
-    fun download(c: CardItem) = attempt(null) {
+    fun queue(c: CardItem, next: Boolean) = attempt { songsOf(c).let { if (next) playNext(it) else enqueue(it) } }
+    fun download(c: CardItem) = attempt {
         val songs = songsOf(c)
         if (songs.isEmpty()) _messages.send(say.nothingToPlay) else download(songs)
     }
@@ -468,14 +473,14 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun excludeFromMixes(song: Song, on: Boolean) = attempt(if (on) say.excludedFromMixes else say.backInMixes) { nori.library.excludeFromMixes(song.key, on) }
 
     /** The lists in the picked file [uri] (`m3u::playlist_file_read`), handed to [read]; said when it holds none. */
-    fun readImportFile(uri: android.net.Uri, read: (List<dev.nori.music.ffi.library.ImportList>) -> Unit) = attempt(null) {
+    fun readImportFile(uri: android.net.Uri, read: (List<dev.nori.music.ffi.library.ImportList>) -> Unit) = attempt {
         val lists = withContext(Dispatchers.IO) {
             val bytes = getApplication<Application>().contentResolver.openInputStream(uri)?.use { readAtMost(it, PICKED_MOST) } ?: ByteArray(0)
             dev.nori.music.ffi.library.playlistFileRead(uri.lastPathSegment, bytes)
         }
         if (lists.isEmpty()) _messages.send(say.importFileEmpty) else read(lists)
     }
-    fun exportPlaylist(uri: android.net.Uri, playlist: Playlist, songs: List<Song>) = attempt(null) {
+    fun exportPlaylist(uri: android.net.Uri, playlist: Playlist, songs: List<Song>) = attempt {
         withContext(Dispatchers.IO) {
             val text = checkNotNull(dev.nori.music.ffi.library.playlistM3u(playlist, songs))
             checkNotNull(getApplication<Application>().contentResolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(text) }
@@ -501,7 +506,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
      * Imported [playlist] synced from its link: what changed is said, and the songs it could not find are
      * handed to [missed] to choose songs for.
      */
-    fun syncImported(playlist: Playlist, missed: (dev.nori.music.data.ImportSource.Missed) -> Unit) = attempt(null) {
+    fun syncImported(playlist: Playlist, missed: (dev.nori.music.data.ImportSource.Missed) -> Unit) = attempt {
         _messages.send(say.syncing)
         when (val done = nori.library.syncImported(playlist)) {
             is dev.nori.music.ffi.ImportUpdated.Done -> {
@@ -544,54 +549,46 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** An artist's instant mix, played from its start; an artist with none says so. */
     fun startArtistRadio(artist: Artist) = starts { start(nori.library.artistRadio(artist)) }
 
-    /**
-     * octo-fiesta downloads a provider item into the library when it is starred: a song on its own, an album
-     * or playlist in full, on the server, without streaming it to the phone.
-     */
-    fun addToLibrary(key: dev.nori.music.ffi.model.ItemKey, isAlbum: Boolean) = attempt(say.serverDownloading) {
-        nori.library.star(if (isAlbum) StarKind.ALBUM else StarKind.SONG, key.id, true, key.source)
+    /** Starring a provider song asks octo-fiesta to fetch it without streaming it to the phone. */
+    fun addToLibrary(key: ItemKey) = attempt(say.serverDownloading) {
+        nori.library.star(Starrable.SONG, key.id, true, key.source)
     }
 
-    fun star(song: Song, on: Boolean) = attempt(null) {
+    fun star(song: Song, on: Boolean) = attempt {
         nori.remotes.starWherePlaying(on) { song.key }
     }
-    fun starAlbum(album: Album, on: Boolean) = attempt(null) { nori.library.star(StarKind.ALBUM, album.id, on, album.source) }
-    fun starArtist(artist: Artist, on: Boolean) = attempt(null) { nori.library.star(StarKind.ARTIST, artist.id, on, artist.source) }
+    fun starAlbum(album: Album, on: Boolean) = attempt { nori.library.star(Starrable.ALBUM, album.id, on, album.source) }
+    fun starArtist(artist: Artist, on: Boolean) = attempt { nori.library.star(Starrable.ARTIST, artist.id, on, artist.source) }
     /**
      * Seals [playlist] or lets it go: saved to the account's library where its source keeps others', else sealed on
      * this phone (the core's `favorites.rs`). nori's own is kept in the profile open.
      */
-    fun sealPlaylist(playlist: dev.nori.music.ffi.model.Playlist, on: Boolean) = attempt(null) { nori.library.star(StarKind.PLAYLIST, playlist.id, on, playlist.source) }
+    fun sealPlaylist(playlist: dev.nori.music.ffi.model.Playlist, on: Boolean) = attempt { nori.library.star(Starrable.PLAYLIST, playlist.id, on, playlist.source) }
 
     private val _shares = Channel<String>(Channel.BUFFERED)
     /** Links ready to hand to the system share sheet. */
     val shares = _shares.receiveAsFlow()
 
-    private val _sharing = MutableStateFlow<ShareItem?>(null)
+    data class ShareRequest(val item: ShareItem, val inNori: Boolean)
+
+    private val _sharing = MutableStateFlow<ShareRequest?>(null)
     /** What the share sheet is open on. */
-    val sharing: StateFlow<ShareItem?> = _sharing.asStateFlow()
+    val sharing = _sharing.asStateFlow()
     private val _shareMaking = MutableStateFlow(false)
     /** The server is making the share sheet's link. */
     val shareMaking: StateFlow<Boolean> = _shareMaking.asStateFlow()
 
-    private val _shareInNori = MutableStateFlow(true)
-    /** The share sheet's "Open in nori", as it was last left (the core's `share_in_nori`). */
-    val shareInNori: StateFlow<Boolean> = _shareInNori.asStateFlow()
-
     fun askShare(item: ShareItem) {
-        viewModelScope.launch {
-            _shareInNori.value = nori.library.shareInNori()
-            _sharing.value = item
-        }
+        viewModelScope.launch { _sharing.value = ShareRequest(item, nori.library.shareInNori()) }
     }
     fun closeShare() { _sharing.value = null }
 
     /** A link to [item] made as the sheet set it, handed to the system share sheet; the sheet closes once it is. */
-    fun share(item: ShareItem, lasts: dev.nori.music.ffi.ShareLasts, downloads: Boolean, inNori: Boolean) = attempt(null) {
+    fun share(item: ShareItem, lasts: dev.nori.music.ffi.ShareLasts, downloads: Boolean, inNori: Boolean) = attempt {
         _shareMaking.value = true
         try {
             _shares.send(nori.library.share(item.kind, item.key, item.title, lasts, downloads, inNori))
-            if (_sharing.value == item) _sharing.value = null
+            if (_sharing.value?.item == item) _sharing.value = null
         } finally {
             _shareMaking.value = false
         }
@@ -610,7 +607,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     fun stopAutomaticDownloads(profile: String) {
         if (nori.settings.value.activeServerId != profile) return
         val owner = nori.coreNow ?: return
-        attempt(null) { nori.downloads.stopAutomatic(owner) }
+        attempt { nori.downloads.stopAutomatic(owner) }
     }
 
     data class LibraryReview(val detail: String?, val empty: Boolean = false, val start: ((Boolean) -> Unit)? = null)
@@ -634,7 +631,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
                 else -> null
             }
             LibraryReview(detail, empty) { automatic ->
-                attempt(null) {
+                attempt {
                     if (nori.clientNow !== owner || nori.settings.value.activeServerId != profile || _downloadQuestion.value != null) return@attempt
                     val start: suspend () -> Unit = {
                         if (nori.clientNow === owner) {
@@ -682,10 +679,8 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         if (yes) viewModelScope.launch { q.start() }
     }
 
-    private suspend fun downloadNow(songs: List<Song>, playlist: String?) {
-        val result = nori.downloads.download(songs, playlist)
-        tellDownloadSubmission(result)
-    }
+    private suspend fun downloadNow(songs: List<Song>, playlist: String? = null) =
+        tellDownloadSubmission(nori.downloads.download(songs, playlist))
 
     fun tellDownloadSubmission(result: DownloadSubmission) {
         say.downloadSubmission(result)?.let(::tell)
@@ -754,12 +749,12 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
 
     // The submission has its failure in its result.
     fun retryDownloads(songs: List<Song>) = viewModelScope.launch {
-        tellDownloadSubmission(nori.downloads.download(songs))
+        downloadNow(songs)
     }
     /** Every failed download again, those the screen lists and those it only counts. */
     fun retryFailedDownloads() = viewModelScope.launch {
         val failed = withContext(Dispatchers.IO) { runCatching { nori.core.downloadFailed() }.getOrDefault(emptyList()) }
-        if (failed.isNotEmpty()) tellDownloadSubmission(nori.downloads.download(failed))
+        if (failed.isNotEmpty()) downloadNow(failed)
     }
     fun cancelDownloads(songs: List<Song>) = nori.downloads.cancel(songs.map { it.key })
     fun cancelAllDownloads() = nori.downloads.cancelAll()
@@ -767,25 +762,15 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     val playlistsVersion get() = nori.library.playlistsVersion
 
     /** The server's answer when the stored one is stale: the first is the stored one, which a playlist just made is not in yet. */
-    suspend fun playlists(): List<Playlist> = runCatching { nori.library.playlists().last() }.getOrDefault(emptyList())
+    private suspend fun playlists(): List<Playlist> = runCatching { nori.library.playlists().last() }.getOrDefault(emptyList())
     /** Where [songs] can be added, each playlist with what it already has of them; null, said why, when they cannot be read. */
-    suspend fun playlistChoices(songs: List<Song>): List<PlaylistChoice>? = playlistRead { nori.library.playlistChoices(songs) }
+    suspend fun playlistChoices(songs: List<Song>): List<PlaylistChoice>? = reporting { nori.library.playlistChoices(songs) }
 
-    suspend fun songsForPlaylist(card: CardItem): List<Song>? = playlistRead {
+    suspend fun songsForPlaylist(card: CardItem): List<Song>? = reporting {
         songsOf(card).ifEmpty { _messages.send(say.nothingToPlay); null }
     }
 
-    private suspend fun <T> playlistRead(read: suspend () -> T): T? = try {
-        read()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        dev.nori.music.NoriLog.w("playlist choices", e)
-        _messages.send(e.said ?: say.saidFailed)
-        null
-    }
-
-    private fun changePlaylist(playlist: Playlist, done: String? = null, failed: () -> Unit = {}, change: () -> PlaylistChange) = attempt(null) {
+    private fun changePlaylist(playlist: Playlist, done: String? = null, failed: () -> Unit = {}, change: () -> PlaylistChange) = attempt {
         var changed = false
         try {
             when (val result = nori.library.playlistChange(playlist, change)) {
@@ -797,8 +782,9 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
-    /** Adds what [c] lacks of the songs it was offered for. */
-    fun addToPlaylist(c: PlaylistChoice) = changePlaylist(c.playlist, say.addedToPlaylist(c.playlist.name)) { PlaylistChange.Add(c.adds) }
+    /** Adds what [c] lacks of [songs], which it was offered for. */
+    fun addToPlaylist(c: PlaylistChoice, songs: List<Song>) =
+        changePlaylist(c.playlist, say.addedToPlaylist(c.playlist.name)) { PlaylistChange.Add(c.adds.map { songs[it.toInt()] }) }
 
     /** Why [playlist] does not take some songs, in words. */
     private fun refusal(playlist: Playlist, why: dev.nori.music.ffi.library.PlaylistRefusal): String = when (why) {
@@ -811,7 +797,6 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     /** The saved profile the profile's source [source] is (null: the profile's own). */
     private fun sourceProfile(source: String?): dev.nori.music.ffi.settings.SavedServer? =
         nori.settings.value.let { p -> dev.nori.music.ffi.settings.sourceProfile(p.servers, p.activeServerId, source) }
-    /** Keeps a mix as a playlist on the account, named by the core (`saved_mix_name`) so a second save does not repeat a name. */
     /**
      * Whether the profile may change [p]: nori's own always, a source's as that source's account (the core's
      * `playlist_editable_in`). Asked as a page draws: false while the profile is not open.
@@ -851,13 +836,11 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
      * What row [at] of [playlist], which holds [songs] in its own order, offers to change (the core's `playlist_edits`);
      * null for nothing. The menu only offers removal.
      */
-    fun rowEdits(playlist: Playlist, songs: List<Song>, at: Int): RowEdits? {
+    fun rowRemoval(playlist: Playlist, songs: List<Song>, at: Int): RemoveFromPlaylist? {
         val edits = dev.nori.music.ffi.library.playlistEdits(at.toUInt(), songs.size.toUInt(), editable(playlist), false)
         val remove = dev.nori.music.ffi.library.PlaylistEdit.REMOVE
         if (remove !in edits) return null
-        return RowEdits {
-            changePlaylist(playlist) { PlaylistChange.Edit(playlistRowIds(playlist, songs), at.toUInt(), remove) }
-        }
+        return { changePlaylist(playlist) { PlaylistChange.Edit(playlistRowIds(playlist, songs), at.toUInt(), remove) } }
     }
 
     /** [failed] when the playlist keeps its order after all. */
@@ -866,21 +849,16 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         changePlaylist(playlist, failed = failed) { PlaylistChange.Move(playlistRowIds(playlist, songs), from.toUInt(), to.toUInt()) }
     }
 
-    fun saveAsPlaylist(title: String, songs: List<Song>) = viewModelScope.launch {
-        try {
-            val name = dev.nori.music.ffi.library.savedMixName(title, playlists().map { it.name })
-            nori.library.createPlaylist(name, songs)
-            _messages.send(say.playlistCreated(name))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            dev.nori.music.NoriLog.w("saving a playlist", e)
-            _messages.send(e.said ?: say.saidFailed)
-        }
+    /** The core chooses a name that won't repeat an earlier save. */
+    fun saveAsPlaylist(title: String, songs: List<Song>) = attempt {
+        val name = dev.nori.music.ffi.library.savedMixName(title, playlists().map { it.name })
+        nori.library.createPlaylist(name, songs)
+        tell(say.playlistCreated(name))
     }
+
     /** A radio station kept on the server, or one taken off it; [done] once it was. Only an admin of the server may: a refusal is said. */
-    fun addStation(name: String, url: String, done: () -> Unit) = attempt(null) { nori.library.createRadio(name, url); done() }
-    fun deleteStation(station: dev.nori.music.ffi.model.RadioStation, done: () -> Unit) = attempt(null) { nori.library.deleteRadio(station); done() }
+    fun addStation(name: String, url: String, done: () -> Unit) = attempt { nori.library.createRadio(name, url); done() }
+    fun deleteStation(station: dev.nori.music.ffi.model.RadioStation, done: () -> Unit) = attempt { nori.library.deleteRadio(station); done() }
     fun addToNewPlaylist(name: String, songs: List<Song>) = attempt(say.playlistCreated(name)) { nori.library.createPlaylist(name, songs) }
 }
 
@@ -895,7 +873,11 @@ sealed interface CardItem {
 
 /** The albums, playlists and artists of a source's or a plugin's shelf, in that order. */
 internal fun dev.nori.music.ffi.model.FeedShelf.cards(): List<CardItem> =
-    albums.map(CardItem::OfAlbum) + playlists.map(CardItem::OfPlaylist) + artists.map(CardItem::OfArtist)
+    buildList(albums.size + playlists.size + artists.size) {
+        albums.mapTo(this, CardItem::OfAlbum)
+        playlists.mapTo(this, CardItem::OfPlaylist)
+        artists.mapTo(this, CardItem::OfArtist)
+    }
 
 /** What a share sheet is about: the [kind] [key], shown as [title] over [line] beside [cover]. */
 data class ShareItem(val kind: dev.nori.music.ffi.ShareKind, val key: ItemKey, val title: String, val line: String, val cover: String?)

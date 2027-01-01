@@ -22,7 +22,7 @@
 
   /** Reset pairing, asked first. */
   async function askReset() {
-    if (!(await ask<string | null>("sync_reset_notice"))) return;
+    if (!(await ask("sync_reset_notice"))) return;
     if (await ui.confirm(W.syncResetTitle, W.syncResetText, W.syncResetConfirm)) await sync.act("sync_reset");
   }
 
@@ -30,13 +30,13 @@
   async function rename(d: DeviceNames, name: string, other: boolean) {
     const typed = await ui.rename(name, d, other ? () => void unpair(d.device, name) : undefined);
     if (typed === null) return;
-    await ask<boolean>("sync_rename_device", d.device, typed);
+    await ask("sync_rename_device", d.device, typed);
     await sync.read();
   }
 
   async function unpair(device: string, name: string) {
     if (!(await ui.confirm(W.syncRemoveTitle(name), sync.view?.authKey ? W.syncRemoveNoteAuthKey : W.syncRemoveNote, W.syncResetConfirm))) return;
-    if (!(await ask<boolean>("sync_remove_device", device))) ui.say(W.syncRemoveFailed);
+    if (!(await ask("sync_remove_device", device))) ui.say(W.syncRemoveFailed);
     await sync.read();
   }
 </script>

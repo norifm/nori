@@ -5,6 +5,7 @@
   // lookups are Settings' own switches (the core's `SetupOnline` page) and the look is Settings' own, each
   // taken as it is picked; Start listening ends the run.
   // An unpaired browser offers pairing on the last page.
+  import { unpack } from "../records";
   import { Tween } from "svelte/motion";
   import { cubicOut } from "svelte/easing";
   import { ask } from "../rpc";
@@ -42,7 +43,7 @@
 
   /** The online lookups' switches, read again after each flip. */
   let online = $state<SettingsSection[]>([]);
-  const readOnline = async () => (online = JSON.parse(await ask<string>("settings_page", "SetupOnline")) as SettingsSection[]);
+  const readOnline = async () => (online = unpack(await ask("settings_page", "SetupOnline")) as SettingsSection[]);
   $effect(() => {
     if (shown.step === "Online") void readOnline();
   });
@@ -63,7 +64,7 @@
 
   /** The covers the preview plays (`setup_covers`), the same on every client; plates until they come. */
   let played = $state<(string | null)[]>(Array(4).fill(null));
-  void ask<Uint8Array<ArrayBuffer>[]>("setup_covers").then((covers) => (played = covers.map((c) => URL.createObjectURL(new Blob([c], { type: "image/webp" })))));
+  void ask("setup_covers").then((covers) => (played = covers.map((c) => URL.createObjectURL(new Blob([c], { type: "image/webp" })))));
 
   /** Where each of `style`'s songs starts after the last, as a share of a cover's side, and how much of each
    * cover fades in over the one before it. AutoMix blends the covers. Otherwise they stay apart. */
@@ -142,12 +143,12 @@
           <div class="group-label">{W.sections[sec.id] ?? sec.id}</div>
           <div class="group">
             {#each sec.rows.filter((r) => r.shown) as r, i (i)}
-              {#if r.item.kind === "setting"}
+              {#if r.item.kind === "setting" && r.item.type === "Switch"}
                 {@const it = r.item}
                 <label class="group-row" class:off={!r.enabled} data-setting={it.name}>
                   {#if W.settingLines[it.name]}<span class="words"><span>{W.settingNames[it.name] ?? it.name}</span><span class="sub">{W.settingLines[it.name]}</span></span>
                   {:else}<span class="words">{W.settingNames[it.name] ?? it.name}</span>{/if}
-                  <input type="checkbox" class="switch" aria-label={W.settingNames[it.name] ?? it.name} checked={it.value === "true"} disabled={!r.enabled} onchange={(e) => void flip(it.name, e.currentTarget.checked)} />
+                  <input type="checkbox" class="switch" aria-label={W.settingNames[it.name] ?? it.name} checked={it.value} disabled={!r.enabled} onchange={(e) => void flip(it.name, e.currentTarget.checked)} />
                 </label>
               {/if}
             {/each}

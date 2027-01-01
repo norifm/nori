@@ -1,3 +1,4 @@
+import { same, unpack } from "../records.ts";
 import type { Now, QueueSong } from "./types";
 
 /** What changed in the rows the page holds: how many of them stay at the start and at the end, the rows
@@ -36,26 +37,33 @@ export function oneAtATime(read: () => Promise<void>): () => Promise<void> {
 export class PlaybackReads {
   private asked = 0;
   private accepted = 0;
+  private redraw = 0;
+  private status?: Omit<Now, "queue"> & { queue: number };
   private queue?: { request: number; revision: number; rows: QueueSong[] };
 
   /** A change to the library or its seals can change a row without moving the queue. */
-  async read(revision: number, ask: (request: number, held?: number) => Promise<{ value: string } | null>) {
+  async read(revision: number, ask: (request: number, held?: number) => Promise<{ value: Uint8Array } | null>) {
     const request = ++this.asked;
     const held = this.queue?.revision === revision ? this.queue : undefined;
     const got = await ask(request, held?.request);
     if (!got || request < this.accepted) return;
     this.accepted = request;
-    const report = JSON.parse(got.value) as Report | null;
+    const report = unpack<Report | null>(got.value);
     if (!report) {
       this.queue = undefined;
-      return { now: null, key: "null" };
+      this.status = undefined;
+      return { now: null, key: 0 };
     }
     // A reply without rows refers to the request it acknowledged, even when reads overlap.
     const sent = report.queue;
     if (!held && !Array.isArray(sent)) return;
     const queue = sent ? { request, revision, rows: Array.isArray(sent) ? sent : changed(held!.rows, sent) } : held!;
     this.queue = queue;
-    const key = JSON.stringify({ ...report, positionMs: 0, queue: queue.request });
-    return { now: { ...report, queue: queue.rows }, key };
+    const status = { ...report, positionMs: 0, queue: queue.request };
+    if (!same(this.status, status)) {
+      this.status = status;
+      this.redraw++;
+    }
+    return { now: { ...report, queue: queue.rows }, key: this.redraw };
   }
 }

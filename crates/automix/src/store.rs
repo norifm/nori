@@ -2,7 +2,8 @@
 
 use nori_model::{BarProfile, Beat, Edge, TrackAnalysis, VocalSpan};
 use nori_player::automix::vocal::VocalCurve;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use std::sync::LazyLock;
 
 use super::analysis::Analyzer;
 use super::plan::matches_duration;
@@ -53,28 +54,28 @@ columns! {
 const BARS: [&str; 5] = ["intro_bars", "outro_bars", "intro_beats", "outro_beats", "edges"];
 
 pub fn put(c: &Connection, a: &TrackAnalysis) -> rusqlite::Result<()> {
-    let marks: Vec<String> = (1..=COLUMNS.len() + BARS.len()).map(|i| format!("?{i}")).collect();
+    static INSERT: LazyLock<String> = LazyLock::new(|| {
+        let marks = vec!["?"; COLUMNS.len() + BARS.len()].join(",");
+        format!("INSERT OR REPLACE INTO track_analysis(server, {}, {}) VALUES(sid(), {marks})", COLUMNS.join(", "), BARS.join(", "))
+    });
     let bars = [encode_bars(&a.intro_bars, a.analysis_version), encode_bars(&a.outro_bars, a.analysis_version), encode_beats(&a.intro_beats), encode_beats(&a.outro_beats), encode_edges(a)];
-    let mut all: Vec<&dyn rusqlite::ToSql> = values(a).to_vec();
-    all.extend(bars.iter().map(|b| b as &dyn rusqlite::ToSql));
-    c.prepare_cached(&format!("INSERT OR REPLACE INTO track_analysis(server, {}, {}) VALUES(sid(), {})", COLUMNS.join(", "), BARS.join(", "), marks.join(",")))?
-        .execute(&all[..])
-        .map(|_| ())
+    let all = values(a).into_iter().chain(bars.iter().map(|b| b as &dyn rusqlite::ToSql));
+    c.prepare_cached(&INSERT)?.execute(params_from_iter(all)).map(|_| ())
 }
 
 pub fn get(c: &Connection, song_id: &str) -> rusqlite::Result<Option<TrackAnalysis>> {
-    c.prepare_cached(&format!("SELECT {}, {} FROM track_analysis WHERE server=sid() AND song_id=?1", COLUMNS.join(", "), BARS.join(", ")))?
+    static SELECT: LazyLock<String> = LazyLock::new(|| format!("SELECT {}, {} FROM track_analysis WHERE server=sid() AND song_id=?1", COLUMNS.join(", "), BARS.join(", ")));
+    c.prepare_cached(&SELECT)?
         .query_row([song_id], |r| {
             let mut a = row(r)?;
-            let blob = |i: usize| r.get::<_, Vec<u8>>(COLUMNS.len() + i).map(|b| decode_bars(&b, a.analysis_version)).unwrap_or_default();
-            (a.intro_bars, a.outro_bars) = (blob(0), blob(1));
-            let beats = |i: usize| r.get::<_, Vec<u8>>(COLUMNS.len() + i).map(|b| decode_beats(&b)).unwrap_or_default();
-            (a.intro_beats, a.outro_beats) = (beats(2), beats(3));
-            if let Ok(bytes) = r.get_ref(COLUMNS.len() + 4)?.as_blob() {
-                let (edges, overview) = split_overview(bytes);
-                (a.head, a.tail) = decode_edges(edges);
-                a.overview = overview.to_vec();
-            }
+            let blob = |i: usize| r.get_ref(COLUMNS.len() + i).ok().and_then(|v| v.as_blob().ok()).unwrap_or_default();
+            a.intro_bars = decode_bars(blob(0), a.analysis_version);
+            a.outro_bars = decode_bars(blob(1), a.analysis_version);
+            a.intro_beats = decode_beats(blob(2));
+            a.outro_beats = decode_beats(blob(3));
+            let (edges, overview) = split_overview(blob(4));
+            (a.head, a.tail) = decode_edges(edges);
+            a.overview = overview.to_vec();
             Ok(a)
         })
         .optional()
@@ -171,31 +172,36 @@ fn encode_ends(a: &TrackAnalysis) -> Vec<u8> {
     }
     let mut bytes: Vec<u8> = [h, t].into_iter().flat_map(|e| core::iter::once(e.db).chain(e.bands.iter().chain(&e.chroma).copied())).flat_map(f32::to_le_bytes).collect();
     let n = h.levels.len();
-    if (1..=Edge::LEVELS).contains(&n) && n == t.levels.len() {
-        bytes.extend((n as u16).to_le_bytes());
-        bytes.extend_from_slice(&h.levels);
-        bytes.extend_from_slice(&t.levels);
-        if h.bass_percent.len() == n {
-            bytes.extend_from_slice(&h.bass_percent);
-            if t.bass_percent.len() == n {
-                bytes.extend_from_slice(&t.bass_percent);
-                if h.harmony.len() == 12 && t.harmony.len() == 12 {
-                    bytes.extend(h.harmony.iter().chain(&t.harmony).chain([&h.tuning, &t.tuning]).copied().flat_map(f32::to_le_bytes));
-                    let tones = [&h.mids, &t.mids, &h.highs, &t.highs];
-                    if tones.iter().all(|x| x.len() == n) {
-                        tones.iter().for_each(|x| bytes.extend_from_slice(x));
-                        // The beat model listens to one end at a time: an end it has not heard yet has none.
-                        for x in [&h.parts, &t.parts] {
-                            bytes.push(u8::from(x.len() == 4 * n));
-                            bytes.extend_from_slice(if x.len() == 4 * n { x } else { &[] });
-                        }
-                        if [h, t].iter().all(|e| e.waveform.len() == n * Edge::WAVE_PER_LEVEL) {
-                            bytes.extend_from_slice(&h.waveform);
-                            bytes.extend_from_slice(&t.waveform);
-                        }
-                    }
-                }
+    if !(1..=Edge::LEVELS).contains(&n) || n != t.levels.len() {
+        return bytes;
+    }
+    bytes.extend((n as u16).to_le_bytes());
+    bytes.extend_from_slice(&h.levels);
+    bytes.extend_from_slice(&t.levels);
+    for bass in [&h.bass_percent, &t.bass_percent] {
+        if bass.len() != n {
+            return bytes;
+        }
+        bytes.extend_from_slice(bass);
+    }
+    if h.harmony.len() != 12 || t.harmony.len() != 12 {
+        return bytes;
+    }
+    bytes.extend(h.harmony.iter().chain(&t.harmony).chain([&h.tuning, &t.tuning]).copied().flat_map(f32::to_le_bytes));
+    let tones = [&h.mids, &t.mids, &h.highs, &t.highs];
+    if tones.iter().all(|x| x.len() == n) {
+        tones.iter().for_each(|x| bytes.extend_from_slice(x));
+        // The beat model listens to one end at a time: an end it has not heard yet has none.
+        for parts in [&h.parts, &t.parts] {
+            let present = parts.len() == 4 * n;
+            bytes.push(u8::from(present));
+            if present {
+                bytes.extend_from_slice(parts);
             }
+        }
+        if [h, t].iter().all(|e| e.waveform.len() == n * Edge::WAVE_PER_LEVEL) {
+            bytes.extend_from_slice(&h.waveform);
+            bytes.extend_from_slice(&t.waveform);
         }
     }
     bytes
@@ -234,49 +240,61 @@ struct Curves<'a> {
 impl<'a> Curves<'a> {
     fn read(b: &'a [u8]) -> Self {
         let mut c = Self::default();
-        let Some(&[lo, hi, ref data @ ..]) = b.get(2 * EDGE_FLOATS * 4..) else { return c };
-        let n = u16::from_le_bytes([lo, hi]) as usize;
-        if !(1..=Edge::LEVELS).contains(&n) || data.len() < 2 * n { return c; }
-        c.levels = [&data[..n], &data[n..2 * n]];
-        let mut rest = &data[2 * n..];
-        for bass in &mut c.bass {
-            let Some((curve, after)) = rest.split_at_checked(n) else { return c };
-            (*bass, rest) = (curve, after);
+        // Old and damaged rows both end early. Keep every complete field before that point.
+        let _ = c.fill(b.get(2 * EDGE_FLOATS * 4..).unwrap_or_default());
+        c
+    }
+
+    fn fill(&mut self, data: &'a [u8]) -> Option<()> {
+        let (&count, mut data) = data.split_first_chunk()?;
+        let n = u16::from_le_bytes(count) as usize;
+        if !(1..=Edge::LEVELS).contains(&n) {
+            return None;
         }
-        let Some((notes, rest)) = rest.split_at_checked(HARMONY_BYTES) else { return c };
-        (c.harmony[0], c.harmony[1]) = notes.split_at(HARMONY_BYTES / 2);
-        let Some((tuning, rest)) = rest.split_at_checked(TUNING_BYTES) else { return c };
-        c.tuning = std::array::from_fn(|i| f32::from_le_bytes(tuning.as_chunks::<4>().0[i]));
-        let Some((tones, mut rest)) = rest.split_at_checked(4 * n) else { return c };
-        c.tones = std::array::from_fn(|i| &tones[i * n..(i + 1) * n]);
-        for part in &mut c.parts {
-            let Some((&there @ (0 | 1), after)) = rest.split_first() else { return c };
-            let Some((curves, after)) = after.split_at_checked(if there == 1 { 4 * n } else { 0 }) else { return c };
-            (*part, rest) = (curves, after);
+        self.levels = data.split_off(..2 * n)?.split_at(n).into();
+        // Version 35 stored the opening bass curve alone.
+        for bass in &mut self.bass {
+            *bass = data.split_off(..n)?;
+        }
+        self.harmony = data.split_off(..HARMONY_BYTES)?.split_at(HARMONY_BYTES / 2).into();
+        let tuning = data.split_off(..TUNING_BYTES)?.as_chunks::<4>().0;
+        self.tuning = std::array::from_fn(|i| f32::from_le_bytes(tuning[i]));
+        let tones = data.split_off(..4 * n)?;
+        self.tones = std::array::from_fn(|i| &tones[i * n..(i + 1) * n]);
+        for part in &mut self.parts {
+            let size = match *data.split_off_first()? {
+                0 => 0,
+                1 => 4 * n,
+                _ => return None,
+            };
+            *part = data.split_off(..size)?;
         }
         let size = n * Edge::WAVE_PER_LEVEL;
-        if let Some(waves) = rest.get(..2 * size) {
-            c.waves = [&waves[..size], &waves[size..]];
-        }
-        c
+        self.waves = data.split_off(..2 * size)?.split_at(size).into();
+        Some(())
     }
 }
 
+fn floats(bytes: &[u8]) -> Vec<f32> {
+    bytes.as_chunks::<4>().0.iter().copied().map(f32::from_le_bytes).collect()
+}
+
 fn decode_edges(b: &[u8]) -> (Option<Edge>, Option<Edge>) {
-    let Some(fingerprints) = b.get(..2 * EDGE_FLOATS * 4) else { return (None, None) };
+    if b.len() < 2 * EDGE_FLOATS * 4 {
+        return (None, None);
+    }
     let c = Curves::read(b);
-    let values = fingerprints.as_chunks::<4>().0;
     let edge = |end: usize| {
-        let e = &values[end * EDGE_FLOATS..][..EDGE_FLOATS];
+        let f = &b[end * EDGE_FLOATS * 4..][..EDGE_FLOATS * 4];
         Some(Edge {
-            db: f32::from_le_bytes(e[0]),
-            bands: e[1..9].iter().copied().map(f32::from_le_bytes).collect(),
-            chroma: e[9..].iter().copied().map(f32::from_le_bytes).collect(),
+            db: f32::from_le_bytes([f[0], f[1], f[2], f[3]]),
+            bands: floats(&f[4..36]),
+            chroma: floats(&f[36..]),
             waveform: c.waves[end].to_vec(),
             levels: c.levels[end].to_vec(), bass_percent: c.bass[end].to_vec(),
             mids: c.tones[end].to_vec(), highs: c.tones[2 + end].to_vec(),
             parts: c.parts[end].to_vec(),
-            harmony: c.harmony[end].as_chunks::<4>().0.iter().copied().map(f32::from_le_bytes).collect(),
+            harmony: floats(c.harmony[end]),
             tuning: if c.tuning[end].is_finite() { c.tuning[end] } else { 0.0 },
         })
     };
@@ -391,11 +409,10 @@ pub fn loudness_missing(c: &Connection, songs: &[(&str, i64)]) -> rusqlite::Resu
 
 /// Stores a measured song: its analysis ([`put_measured`]) and vocal curve.
 pub fn put_finished(c: &Connection, track: TrackAnalysis, curve: &VocalCurve, expected_ms: i64) -> rusqlite::Result<TrackAnalysis> {
-    let song_id = track.song_id.clone();
     let stored = put_measured(c, track, expected_ms)?;
-    put_voice(c, &song_id, curve)?;
+    put_voice(c, &stored.song_id, curve)?;
     // Of an earlier recording, maybe.
-    c.prepare_cached("DELETE FROM song_loudness WHERE server=sid() AND song_id=?1")?.execute([&song_id])?;
+    c.prepare_cached("DELETE FROM song_loudness WHERE server=sid() AND song_id=?1")?.execute([&stored.song_id])?;
     Ok(stored)
 }
 
@@ -406,8 +423,9 @@ pub fn put_voice(c: &Connection, song_id: &str, curve: &VocalCurve) -> rusqlite:
 
 /// A song's vocal activity curve; None when absent or stored in an old format.
 pub fn get_voice(c: &Connection, song_id: &str) -> rusqlite::Result<Option<VocalCurve>> {
-    let blob: Option<Vec<u8>> = c.prepare_cached("SELECT curve FROM vocal_curve WHERE server=sid() AND song_id=?1")?.query_row([song_id], |r| r.get(0)).optional()?;
-    Ok(blob.and_then(|b| VocalCurve::decode(&b)))
+    c.prepare_cached("SELECT curve FROM vocal_curve WHERE server=sid() AND song_id=?1")?
+        .query_row([song_id], |r| Ok(VocalCurve::decode(r.get_ref(0)?.as_blob()?)))
+        .optional().map(Option::flatten)
 }
 
 /// Store the time pairs and whether their releases are estimates. An empty set restores the measured vocal.
@@ -492,7 +510,8 @@ fn current(r: &rusqlite::Row, expected_ms: i64) -> rusqlite::Result<bool> {
 
 /// Which songs (id, expected ms or 0) lack a current analysis or a readable vocal curve.
 pub fn missing(c: &Connection, songs: &[(&str, i64)]) -> rusqlite::Result<Vec<bool>> {
-    let mut st = c.prepare_cached(&format!("{ROWS_AND_CURVES} AND t.song_id=?1"))?;
+    static SELECT: LazyLock<String> = LazyLock::new(|| format!("{ROWS_AND_CURVES} AND t.song_id=?1"));
+    let mut st = c.prepare_cached(&SELECT)?;
     songs.iter().map(|&(id, ms)| Ok(!st.query_row(params![id, COMPLETE_ENDING], |r| current(r, ms)).optional()?.unwrap_or(false))).collect()
 }
 

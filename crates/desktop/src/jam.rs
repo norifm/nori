@@ -108,7 +108,7 @@ pub fn shown(v: &JamView) -> Shown {
     let strip = match () {
         _ if !calling.is_empty() => words::jam_called(&calling),
         _ if v.hosting => words::jam_strip(people.len()),
-        _ if v.lists_people() => words::jam_guest_strip(&host, people.len()),
+        _ if v.lists_people() => words::jam_guest_strip(&host, &listening),
         _ => words::jam_outside(v.waiting),
     };
     // A request still appears in the player strip. Keep the host device in both Jam rows.

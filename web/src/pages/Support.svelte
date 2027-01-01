@@ -10,6 +10,7 @@
   // page is open is thanked for: the page veiled, the seal stamped in the middle with the thanks under it, then
   // carried to its place in the book and pressed there. `tabbed`: in Settings' column beside its rail, which
   // gives it its title.
+  import { unpack } from "../records";
   import { tick } from "svelte";
   import { ask } from "../rpc";
   import { route } from "../state/route.svelte";
@@ -35,7 +36,7 @@
   async function read() {
     const [month, day] = today();
     try {
-      const b = JSON.parse(await ask<string>("support", month, day, zone(), region)) as Book | null;
+      const b = unpack(await ask("support", month, day, zone(), region)) as Book | null;
       if (!b) return void (failed = W.supportFailed);
       const fresh = seen >= 0 && b.seals.length > seen ? b.seals.length - 1 : -1;
       seen = b.seals.length;
@@ -68,7 +69,7 @@
       if (mine !== newest) return;
       if (seen > given) given = -1;
       if (given < 0) return;
-      const ms = await ask<number | undefined>("support_look_again", again);
+      const ms = await ask("support_look_again", again);
       if (ms == null) return void (given = -1);
       await wait(ms);
       if (mine !== newest) return;
@@ -96,7 +97,7 @@
   });
 
   async function choose(currency: string, monthly: boolean, pick: number, other: string) {
-    choice = JSON.parse(await ask<string>("support_choice", currency, monthly, pick, other)) as Choice;
+    choice = unpack(await ask("support_choice", currency, monthly, pick, other)) as Choice;
   }
   const pick = (i: number) => choice && void choose(choice.currency, choice.monthly, i, choice.other);
   const type = (text: string) => choice && void choose(choice.currency, choice.monthly, -1, text);
@@ -134,10 +135,11 @@
   }
   async function give() {
     const c = choice;
-    if (!book || !c?.amount || starting) return;
+    const amount = c?.amount;
+    if (!book || !c || !amount || starting) return;
     starting = true;
     await open(async () => {
-      const url = await ask<string>("support_start", c.currency, c.amount, c.monthly, zone());
+      const url = await ask("support_start", c.currency, amount, c.monthly, zone());
       given = seen;
       return url;
     });
@@ -251,7 +253,7 @@
   const day = (s: number, short = false) => new Date(s * 1000).toLocaleDateString(navigator.language, { month: short ? "short" : "long", day: "numeric" });
   /** Stripe's page for the monthly payment's card and receipts. */
   async function card() {
-    await open(() => ask<string>("support_manage"));
+    await open(() => ask("support_manage"));
     if (said || blocked) monthlySheet?.close();
   }
   /** Stops the monthly payment (`stop`) or keeps one set to stop going; the book then reads what changed. */
@@ -259,7 +261,7 @@
     if (asking) return;
     asking = true;
     try {
-      if (stop) thankedMonths = await ask<number>("support_stop");
+      if (stop) thankedMonths = await ask("support_stop");
       else {
         await ask("support_keep");
         thankedMonths = 0;

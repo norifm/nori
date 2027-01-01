@@ -267,17 +267,21 @@ impl Client {
         let prefix = share_prefix(device);
         let db = self.core.db.lock();
         let mut query = db.prepare_cached("SELECT key,value FROM kv WHERE server=sid() AND key GLOB 'jam_share:*'")?;
-        let rows = query.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        Ok(crate::db::decoded(rows, "unfinished jams")?.into_iter().filter_map(|(key, json)| {
-            let left: Left = serde_json::from_str(&json).ok()?;
-            let suffix = left.playlist.clone().or_else(|| Some(format!("track:{}", left.share.as_ref()?)))?;
-            (key.strip_prefix(&prefix) == Some(&suffix)).then_some((key, left))
-        }).collect())
+        let rows = query.query_map([], |r| {
+            let key: String = r.get(0)?;
+            let left: Left = crate::db::unpack(r, 1)?;
+            Ok((key, left))
+        })?;
+        let mut left = crate::db::decoded(rows, "unfinished jams")?;
+        left.retain(|(key, left)| key.strip_prefix(&prefix).is_some_and(|key| match (&left.playlist, &left.share) {
+            (Some(playlist), _) => key == playlist,
+            (None, share) => key.strip_prefix("track:").is_some_and(|key| Some(key) == share.as_deref()),
+        }));
+        Ok(left)
     }
 
     fn keep_left(&self, key: &str, left: &Left) -> NetResult<()> {
-        let json = serde_json::to_string(left).map_err(|e| NetError::Parse { reason: e.to_string() })?;
-        Ok(crate::db::kv_put(&self.core.db.lock(), key, &json)?)
+        Ok(crate::db::kv_store(&self.core.db.lock(), key, left)?)
     }
 }
 

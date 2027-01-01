@@ -55,7 +55,7 @@ export type Playlist = { id: string; name: string; /** Unknown where its source 
 /** Items of each kind, as a shelf or a search holds them. */
 export type Found = { artists: Artist[]; albums: Album[]; playlists: Playlist[]; songs: Song[] };
 /** A playlist songs can go into: `adds`, the ones it lacks; `holds`, how many it has already. */
-export type PlaylistChoice = { playlist: Playlist; adds: SongAt[]; holds: number };
+export type PlaylistChoice = { playlist: Playlist; adds: number[]; holds: number };
 /** Where an album, artist or playlist is kept: a merged source, or nori's own (`mixed`); neither for the profile's own.
  * `source` is required, so an item's address or menu can't be made without saying where it is kept. */
 export type Kept = { source: string | null | undefined; mixed?: boolean };
@@ -90,24 +90,18 @@ export type LibraryFilter = {
   releaseType?: string | null;
   find?: string;
 };
-/** Distinct metadata values present in the offline index (`browse::LibraryFacets`). */
-export type LibraryFacets = {
-  genres: string[];
-  years: number[];
-  groupings: string[];
-  moods: string[];
-  releaseTypes: string[];
-  hasCompilations: boolean;
-};
+/** One picker in the core's display order. Any is supplied by the page. */
+export type FilterField = "genre" | "year" | "grouping" | "mood" | "releaseType" | "compilation";
+export type FilterFacet = { field: FilterField; values: string[]; searchable: boolean };
 
-/** A song of the queue the player shows, in play order: its list `index`, who asked for it in a jam. */
 /** The queue played before this one, and the addresses of its first covers. */
 export type PreviousQueue = { id: number; songs: number; covers: string[] };
 
+/** A song of the queue the player shows, in play order: its list `index`, who asked for it in a jam. */
 export type QueueSong = Partial<Song> & { index: number; by?: string };
 
 export type Now = {
-  state: "Idle" | "Loading" | "Playing" | "Paused" | "Stopped" | string;
+  state: "Idle" | "Playing" | "Paused" | "Ended";
   /** The play button shows playing. */
   playing: boolean;
   index: number | null;
@@ -217,7 +211,9 @@ export type Devices = {
 
 export type SettingRow = {
   item:
-    | { kind: "setting"; name: string; type: "Switch" | "Choice" | "Level" | "Text" | "Colour"; options: string[]; min: number; max: number; value: string; chips: boolean }
+    | { kind: "setting"; name: string; type: "Switch"; value: boolean }
+    | { kind: "setting"; name: string; type: "Choice"; value: string; options: string[]; chips: boolean }
+    | { kind: "setting"; name: string; type: "Level"; value: number; min: number; max: number }
     | { kind: "note"; note: string }
     | { kind: "link"; to: string; eqStatus?: "On" | "Off" | "NoProcessing" }
     /** A Home row: `row` the core's `HomeRow`, `name` what `homeRow:<name>` and `homeMove` take. */
@@ -234,7 +230,12 @@ export type SettingRow = {
 export type SettingsSection = { id: string; rows: SettingRow[] };
 
 /** A line of a song's menu (`menus::song_menu`); `place` where it is drawn (`SongMenuPlace`). */
-export type MenuAction = { action: string; place: "Title" | "Names" | "Glyphs" | "Line"; more: boolean; enabled: boolean; on?: boolean; id?: string; name?: string; named?: boolean };
+export type MenuAction = { place: "Title" | "Names" | "Glyphs" | "Line"; more: boolean; enabled: boolean } & (
+  | { action: "Favourite" | "ExcludeFromMixes"; on: boolean }
+  | { action: "GoToAlbum"; id: string }
+  | { action: "GoToArtist"; id: string; name: string; named: boolean }
+  | { action: "PlayNext" | "AddToQueue" | "AddToPlaylist" | "AddToLibrary" | "Lyrics" | "SleepTimer" | "Radio" | "PlayOriginal" | "Share" | "Details" }
+);
 
 /** A band as the equalizer page draws it (crates/web/src/eq.rs): `x` across the curve (0..1), `db` its
  * point's height, the rest its editor's. */

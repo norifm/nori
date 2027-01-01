@@ -8,8 +8,8 @@ edition.workspace = true
 name = "nori_automix"
 
 [dependencies]
-rusqlite = { version = "0.40", features = ["bundled", "functions"] }
-parking_lot = "0.13"
+rusqlite = { workspace = true, features = ["bundled", "functions"] }
+parking_lot.workspace = true
 nori-model = { path = "../model" }
 nori-db = { path = "../db" }
 nori-player = { path = "../player" }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { unpack, pack as packRecord } from "../records";
   import { sortable } from "./sortable";
   import { keyAt } from "../state/keys";
   // Settings › Plugins and the pages it opens, as Android's: the list (updates, what's installed, the switch
@@ -28,12 +29,12 @@
   let host = $state.raw<typeof import("../plugins/host.svelte").plugins | null>(null);
   /** The categories in the order their pages go. */
   let order = $state.raw<string[]>([]);
-  void ask<string>("plugin_categories").then((j) => (order = JSON.parse(j)));
+  void ask("plugin_categories").then((j) => (order = unpack(j)));
 
   async function offered() {
     try {
       const stands = host!.installed.map((i) => ({ id: i.plugin.id, version: i.plugin.version, held: !!i.held, fromFile: !!i.fromFile }));
-      offers = JSON.parse(await ask<string>("plugin_offers", host!.proxied, JSON.stringify(stands)));
+      offers = unpack(await ask("plugin_offers", host!.proxied, packRecord(stands)));
       failed = false;
       return true;
     } catch (e) {
@@ -68,7 +69,7 @@
 
   $effect(() => {
     const q = query;
-    if (offers) void ask<string>("plugin_found", JSON.stringify(offers.map((o) => ({ id: o.id, name: o.name, about: o.about }))), q).then((j) => (found = JSON.parse(j)));
+    if (offers) void ask("plugin_found", packRecord(offers.map((o) => ({ id: o.id, name: o.name, about: o.about }))), q).then((j) => (found = unpack(j)));
   });
 
   // The package's README, else the repo's.
@@ -77,7 +78,7 @@
     const [text, url] = [card?.readme, offer?.readme];
     void (async () => {
       const markdown = text ?? (url && host ? new TextDecoder().decode(await host.download(url).catch(() => new Uint8Array())) : "");
-      if (markdown) readme = JSON.parse(await ask<string>("plugin_readme", markdown));
+      if (markdown) readme = unpack(await ask("plugin_readme", markdown));
     })();
   });
 

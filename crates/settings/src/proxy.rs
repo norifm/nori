@@ -4,7 +4,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// A SOCKS5 proxy, which looks up the names asked of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SavedProxy {
     /// A name, an IPv4 address, or an IPv6 address without its brackets.
@@ -14,7 +14,7 @@ pub struct SavedProxy {
 }
 
 /// What a proxy that asks for a login is given (RFC 1929).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ProxyLogin {
     pub user: String,

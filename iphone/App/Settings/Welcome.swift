@@ -28,7 +28,7 @@ struct Welcome: View {
         deinit { nori_ios_welcome_free(p) }
         @discardableResult func on(_ event: Int32, _ kind: String = "") -> Int32 { nori_ios_welcome_on(p, event, kind) }
         var state: State {
-            let d = takenJSON(nori_ios_welcome(p)) as? [String: Any] ?? [:]
+            let d = takenValue(nori_ios_welcome(p)) as? [String: Any] ?? [:]
             return State(picked: d["picked"] as? [String] ?? [], added: d["added"] as? [String] ?? [], one: d["one"] as? String)
         }
     }
@@ -62,7 +62,7 @@ struct Welcome: View {
 
     private func loadOffers() async {
         checking = true
-        let result = (try? await Ask.pluginOffers.answer()) as? [String: Any]
+        let result = (try? await Ask(name: .pluginOffers).answer()) as? [String: Any]
         guard !Task.isCancelled else { return }
         let providers = (result?["offers"] as? [[String: Any]] ?? []).filter { ($0["points"] as? [String] ?? []).contains("provider") }
         offers = Dictionary(providers.compactMap { offer in (offer["id"] as? String).map { ($0, offer) } }, uniquingKeysWith: { first, _ in first })
@@ -142,7 +142,7 @@ struct Welcome: View {
     }
 
     private var question: some View {
-        let title = needsLibrary.map { LF("%@ needs a library", $0.called) } ?? Say.welcomeWhere
+        let title = needsLibrary.map { LF("%@ needs a library", $0.called) } ?? L("Where's your music?")
         let narrow = needsLibrary == nil && title.contains(" "), size: CGFloat = 38
         let measure = min(Fonts.title(size).pointSize, 58) * 8
         return Text(title).type(size, .bold, .title, most: 58).tracking(-0.3).foregroundStyle(look.text)
@@ -323,7 +323,7 @@ struct SetupPages: View {
             HStack(spacing: 0) {
                 HStack { if at > 0 { GlyphButton(glyph: Iconoir.navArrowLeft, label: Say.setupBack) { move(-1) } }; Spacer(minLength: 0) }.frame(width: 96)
                 HStack(spacing: 6) { ForEach(steps.indices, id: \.self) { Capsule().fill($0 == at ? look.lit : look.text.opacity(0.22)).frame(width: $0 == at ? 18 : 6, height: 6) } }.frame(maxWidth: .infinity).accessibilityHidden(true)
-                HStack { Spacer(minLength: 0); if !["Look", "Pair"].contains(steps[safe: at]?.name ?? "") { Button(Say.setupSkip) { move(1) }.type(14, .semibold, most: 21).foregroundStyle(look.text).buttonStyle(Pressed()).padding(.horizontal, 12).frame(minHeight: 44) } }.frame(width: 96)
+                HStack { Spacer(minLength: 0); if !["Look", "Pair"].contains(steps[safe: at]?.name ?? "") { Button(L("Skip")) { move(1) }.type(14, .semibold, most: 21).foregroundStyle(look.text).buttonStyle(Pressed()).padding(.horizontal, 12).frame(minHeight: 44) } }.frame(width: 96)
             }
             .frame(height: 52).padding(.horizontal, 4)
             if let step = steps[safe: at] {
@@ -344,7 +344,7 @@ struct SetupPages: View {
         .wearing(look)
         .sheet(isPresented: $pairing) { NavigationStack { PairPage(link: "") } }
         .onAppear {
-            steps = (takenJSON(nori_ios_setup()) as? [[String: Any]] ?? []).map { Step(name: $0["step"] as? String ?? "", answers: $0["answers"] as? [String] ?? [], settings: $0["settings"] as? [String] ?? []) }
+            steps = (takenValue(nori_ios_setup()) as? [[String: Any]] ?? []).map { Step(name: $0["step"] as? String ?? "", answers: $0["answers"] as? [String] ?? [], settings: $0["settings"] as? [String] ?? []) }
             if steps.isEmpty { dismiss() }
         }
     }

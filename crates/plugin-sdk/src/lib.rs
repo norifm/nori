@@ -153,40 +153,45 @@ pub mod fetching {
 
     /// `request`'s answer, once polled: it is started at the first poll.
     pub fn send(request: http::Request) -> Fetch {
-        Fetch { request: Some(request), id: None }
+        Fetch { state: State::New(request) }
     }
 
     pub struct Fetch {
-        request: Option<http::Request>,
-        id: Option<u64>,
+        state: State,
+    }
+
+    enum State {
+        New(http::Request),
+        Waiting(u64),
+        Done,
+    }
+
+    impl Fetch {
+        fn finish(&mut self) {
+            if let State::Waiting(id) = self.state {
+                ON_THEIR_WAY.with(|w| w.borrow_mut().retain(|&i| i != id));
+            }
+            self.state = State::Done;
+        }
     }
 
     impl Future for Fetch {
         type Output = Result<http::Response, types::Error>;
 
         fn poll(mut self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-            if let Some(r) = self.request.take() {
-                match http::start(&r) {
-                    Ok(id) => {
-                        self.id = Some(id);
-                        ON_THEIR_WAY.with(|w| w.borrow_mut().push(id));
-                    }
-                    Err(e) => return Poll::Ready(Err(e)),
-                }
+            if let State::New(request) = &self.state {
+                let id = http::start(request).inspect_err(|_| self.state = State::Done)?;
+                self.state = State::Waiting(id);
+                ON_THEIR_WAY.with(|w| w.borrow_mut().push(id));
             }
-            let Some(id) = self.id else { return Poll::Pending };
-            match http::take(id) {
-                Some(answer) => {
-                    ON_THEIR_WAY.with(|w| w.borrow_mut().retain(|&i| i != id));
-                    self.id = None;
-                    Poll::Ready(answer)
-                }
-                None => {
-                    // Polled again once any request comes back.
-                    cx.waker().wake_by_ref();
-                    Poll::Pending
-                }
-            }
+            let State::Waiting(id) = self.state else { return Poll::Pending };
+            let Some(answer) = http::take(id) else {
+                // Polled again once any request comes back.
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            };
+            self.finish();
+            Poll::Ready(answer)
         }
     }
 
@@ -194,9 +199,7 @@ pub mod fetching {
         /// Dropped before its answer (a race lost): `run` waits for it no more, and nori drops it when
         /// the call ends.
         fn drop(&mut self) {
-            if let Some(id) = self.id {
-                ON_THEIR_WAY.with(|w| w.borrow_mut().retain(|&i| i != id));
-            }
+            self.finish();
         }
     }
 
@@ -208,9 +211,11 @@ pub mod fetching {
             if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
                 return v;
             }
-            let ids = ON_THEIR_WAY.with(|w| w.borrow().clone());
-            assert!(!ids.is_empty(), "a plugin's future waits on nothing but nori's requests");
-            http::wait(&ids);
+            ON_THEIR_WAY.with(|w| {
+                let ids = w.borrow();
+                assert!(!ids.is_empty(), "a plugin's future waits on nothing but nori's requests");
+                http::wait(&ids);
+            });
         }
     }
 }

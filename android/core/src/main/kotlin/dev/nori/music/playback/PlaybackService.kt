@@ -40,7 +40,7 @@ import dev.nori.music.settings.server
 import dev.nori.music.ffi.Core
 import dev.nori.music.ffi.plugins.CastKind
 import dev.nori.music.ffi.settings.ServerKind
-import dev.nori.music.data.StarKind
+import dev.nori.music.ffi.model.Starrable
 import dev.nori.music.ffi.model.NoriButton
 import dev.nori.music.ffi.model.ItemKey
 import dev.nori.music.ffi.model.itemKeysOf
@@ -2051,7 +2051,7 @@ class PlaybackService : MediaLibraryService() {
                     if (player.playbackState == Player.STATE_IDLE) controls.prepare()
                 }
                 CarTree.CMD_ITEM_FAVOURITE -> songs.first().let { s ->
-                    runCatching { nori.library.star(StarKind.SONG, s.id, !withContext(Dispatchers.IO) { nori.library.songStarred(s.key, s.starred) }, s.source) }
+                    runCatching { nori.library.star(Starrable.SONG, s.id, !withContext(Dispatchers.IO) { nori.library.songStarred(s.key, s.starred) }, s.source) }
                 }
                 CarTree.CMD_ITEM_DOWNLOAD -> nori.downloads.download(songs)
             }

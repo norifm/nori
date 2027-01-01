@@ -17,12 +17,12 @@ use crate::session::{c, c_text, report, REPORT_SYNC};
 static SYNC: OnceLock<Arc<Syncing>> = OnceLock::new();
 static SETTINGS: OnceLock<Arc<Settings>> = OnceLock::new();
 
-/// [`REPORT_SYNC`]'s flag: the state or the pairing changed (`text` is `nori_ios_sync_state`'s JSON).
+/// [`REPORT_SYNC`]'s flag: the state or the pairing changed (read `nori_ios_sync_state` again).
 pub const SYNC_CHANGED: i32 = 0;
 /// Sync changed the saved profiles: `index` 1 when the profile in use changed or another took its place
 /// (`nori_ios_reopen` opens it), 0 otherwise.
 pub const SYNC_PROFILES: i32 = 1;
-/// Something happened in the group, to word: `text` is `{ kind, name?, refused? }`, `kind` the
+/// Something happened in the group, to word: `fields` is `{ kind, name?, refused? }`, `kind` the
 /// `SyncEvent` by name.
 pub const SYNC_EVENT: i32 = 2;
 
@@ -54,12 +54,13 @@ impl SyncClient for Told {
             SyncEvent::CertificateDropped { profile } => json!({ "kind": "CertificateDropped", "profile": profile }),
             SyncEvent::CopyTooLarge => json!({ "kind": "CopyTooLarge" }),
         };
-        report(REPORT_SYNC, SYNC_EVENT, 0, &said.to_string());
+        crate::session::report_fields(REPORT_SYNC, SYNC_EVENT, "", said);
     }
 
     fn changed(&self) {
-        if let Some(s) = SYNC.get() {
-            report(REPORT_SYNC, SYNC_CHANGED, 0, &state(s));
+        // Swift only invalidates the view. A visible screen reads the state when it needs it.
+        if SYNC.get().is_some() {
+            report(REPORT_SYNC, SYNC_CHANGED, 0, "");
         }
     }
 }
@@ -142,7 +143,7 @@ pub(crate) fn paired() -> bool {
     SETTINGS.get().is_some_and(|s| nori_core::sync::paired(s))
 }
 
-fn state(sync: &Syncing) -> String {
+fn state(sync: &Syncing) -> serde_json::Value {
     let (state, refused, retry_ms) = match sync.state() {
         SyncState::Offline { retry_ms } => ("Offline".to_string(), None, Some(retry_ms)),
         SyncState::Refused { refused, retry_ms } => ("Refused".into(), Some(format!("{refused:?}")), Some(retry_ms)),
@@ -179,7 +180,7 @@ fn state(sync: &Syncing) -> String {
         PairingView::Refused { reason } => v["pairing"] = json!({ "refused": format!("{reason:?}") }),
         other => v["pairing"] = format!("{other:?}").into(),
     }
-    v.to_string()
+    v
 }
 
 /// Starts sync over the database under `data_dir`, as the app starts: nothing runs unless the iPhone is
@@ -223,15 +224,15 @@ pub extern "C" fn nori_ios_moved_seen() {
     })
 }
 
-/// Where sync stands, as JSON: `{ state, refused, retryMs, name, me: { device, ownName, chosenName }, devices: [{ device, name,
+/// Where sync stands, as an owned result: `{ state, refused, retryMs, name, me: { device, ownName, chosenName }, devices: [{ device, name,
 /// ownName, chosenName, kind, online, lastMs }], nearby,
-/// pairing, paired, on, ownServer, serverFixed, authKey, opens, gives, keepsCopy, offers: [{ a, b }], synced: [id] }`; `opens` the side
-/// a pairing screen opens on (`pair_side`), `me` this iPhone in its group (null while not paired), `gives` whether the iPhone has profiles to give.
-/// Free it with `nori_ios_free`; `NULL` before `nori_ios_sync_open`.
+/// pairing, paired, on, ownServer, serverFixed, authKey, opens, keepsCopy, offers: [{ a, b }], synced: [id] }`; `opens` the side
+/// a pairing screen opens on (`pair_side`), `me` this iPhone in its group (null while not paired).
+/// Free it with `nori_ios_value_free`; `NULL` before `nori_ios_sync_open`.
 #[no_mangle]
-pub extern "C" fn nori_ios_sync_state() -> *mut c_char {
+pub extern "C" fn nori_ios_sync_state() -> *mut serde_json::Value {
     nori_core::door::door(|| {
-        SYNC.get().map_or(std::ptr::null_mut(), |s| c(&state(s)).into_raw())
+        SYNC.get().map_or(std::ptr::null_mut(), |s| crate::value::owned(state(s)))
     })
 }
 
@@ -316,9 +317,9 @@ fn service_code(service: NearbyService) -> i32 {
     }
 }
 
-/// Announces `service` ([`service_of`]): `name`, `port` and its TXT record as a JSON object of strings;
+/// Announces `service` ([`service_of`]): `name`, `port` and its TXT record, borrowed for the call;
 /// `name` NULL withdraws it.
-pub type NearbyAnnounceFn = unsafe extern "C" fn(service: i32, name: *const c_char, port: u16, txt: *const c_char);
+pub type NearbyAnnounceFn = unsafe extern "C" fn(service: i32, name: *const c_char, port: u16, txt: *const serde_json::Value);
 /// Looks for `service`s while `on` is 1, reporting them to [`nori_ios_sync_nearby_found`] and
 /// [`nori_ios_sync_nearby_lost`].
 pub type NearbyBrowseFn = unsafe extern "C" fn(service: i32, on: i32);
@@ -352,9 +353,9 @@ impl Nearby for Bonjour {
         match what {
             Some(w) => {
                 let txt: serde_json::Map<String, serde_json::Value> = w.txt.into_iter().map(|t| (t.key, t.value.into())).collect();
-                let (name, txt) = (c(&w.name), c(&serde_json::Value::Object(txt).to_string()));
-                // SAFETY: the strings live through the call; the app copies what it keeps.
-                unsafe { announce(code, name.as_ptr(), w.port, txt.as_ptr()) };
+                let (name, txt) = (c(&w.name), serde_json::Value::Object(txt));
+                // SAFETY: the name and TXT record live through the call.
+                unsafe { announce(code, name.as_ptr(), w.port, &txt) };
             }
             // SAFETY: NULL is the withdrawal the hook expects.
             None => unsafe { announce(code, std::ptr::null(), 0, std::ptr::null()) },
@@ -369,17 +370,16 @@ impl Nearby for Bonjour {
     }
 }
 
-/// Bonjour resolved `name`, a `service` ([`service_of`]), at `hosts` (a JSON array of IPv4 addresses)
-/// and `port`, with its TXT record as a JSON object of strings.
+/// Bonjour resolved the service at `port` on each address in `hosts`, with TXT record `txt`.
 ///
 /// # Safety
-/// The strings are NUL-terminated UTF-8, or NULL.
+/// The name is NUL-terminated UTF-8 or NULL. `hosts` and `txt` transfer owned input roots.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_sync_nearby_found(service: i32, name: *const c_char, hosts: *const c_char, port: u16, txt: *const c_char) {
+pub unsafe extern "C" fn nori_ios_sync_nearby_found(service: i32, name: *const c_char, hosts: crate::value::Input, port: u16, txt: crate::value::Input) {
     nori_core::door::door(|| {
-        let txt: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&c_text(txt)).unwrap_or_default();
-        let txt = txt.into_iter().filter_map(|(key, v)| v.as_str().map(|v| NearbyTxt { key, value: v.into() })).collect();
-        let hosts: Vec<String> = serde_json::from_str(&c_text(hosts)).unwrap_or_default();
+        let Ok(hosts) = crate::value::read::<Vec<String>>(hosts) else { return };
+        let Ok(txt) = crate::value::read::<std::collections::BTreeMap<String, String>>(txt) else { return };
+        let txt = txt.into_iter().map(|(key, value)| NearbyTxt { key, value }).collect();
         if let (Some(s), Some(service)) = (SYNC.get(), service_of(service)) {
             s.nearby_found(service, c_text(name), txt, hosts, port);
         }

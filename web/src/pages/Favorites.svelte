@@ -1,22 +1,15 @@
 <script lang="ts">
   // What carries the seal: artists, albums, saved playlists and songs; read again once the marks move elsewhere.
   import { ui } from "../state/ui.svelte";
-  import { readShowing } from "../rpc";
   import { found } from "../state/find.svelte";
-  import { reading } from "../state/library.svelte";
-  import type { Album, Artist, Playlist, Song } from "../state/types";
+  import { libraryPage } from "../state/library.svelte";
   import { W } from "../words";
   import Cards from "../ui/Cards.svelte";
   import Empty from "../ui/Empty.svelte";
   import Page from "../ui/Page.svelte";
   import SongList from "../ui/SongList.svelte";
 
-  type Listed = { artists: Artist[]; albums: Album[]; playlists?: Playlist[]; songs: Song[] };
-  const page = reading(
-    "favorites",
-    () => ({ kind: "starred" }),
-    (asked, shown: (part: Listed) => void) => readShowing<Listed>(asked, shown),
-  );
+  const page = libraryPage("favorites", () => ({ kind: "starred" }));
   const d = $derived(page.data);
   let find = $state("");
   const artists = found(() => d?.artists ?? [], (a) => [a.name], () => find);

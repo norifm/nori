@@ -265,7 +265,7 @@ impl Kept {
 
     /// The group kept in `settings`' database; None on a device that never paired.
     pub(crate) fn load(settings: &Settings) -> Option<Kept> {
-        let mut kept: Kept = serde_json::from_str(&settings.app_value(KEPT)?).ok()?;
+        let mut kept: Kept = settings.app_record(KEPT).ok()??;
         // Older copies used only the pending notice to record a removal. Dismissing it
         // must not open a new group when the app next starts.
         kept.unpaired |= kept.group.unpaired_by.is_some();
@@ -286,7 +286,7 @@ impl Kept {
     }
 
     pub(crate) fn save(&self, settings: &Settings) {
-        settings.keep_app_value(KEPT, serde_json::to_string(self).expect("the group serializes"));
+        settings.keep_app_record(KEPT, self);
     }
 }
 

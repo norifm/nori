@@ -32,7 +32,7 @@ pub(crate) fn same_server(a: &str, b: &str) -> bool {
 }
 
 fn load(settings: &Settings) -> Held {
-    settings.app_value(KEPT).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    settings.app_record(KEPT).ok().flatten().unwrap_or_default()
 }
 
 /// The auth key this device holds for `server`.
@@ -59,7 +59,7 @@ pub(crate) fn hold(settings: &Settings, server: &str, key: Option<&AuthKey>, nam
             held.keys.remove(&address);
         }
     }
-    settings.keep_app_value(KEPT, serde_json::to_string(&held).expect("the keys serialize"));
+    settings.keep_app_record(KEPT, &held);
 }
 
 /// Whether this device holds any.

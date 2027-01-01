@@ -1,7 +1,7 @@
 //! Remote control on the iPhone: Bonjour through the app (`NetService`, `iphone/App/Core/Bonjour.swift`) for
 //! the account's nearby devices, and the list of devices the music can move to.
 
-use std::ffi::{c_char, CString};
+use std::ffi::c_char;
 use std::sync::{Arc, Mutex};
 
 use nori_core::remote::wire::Refusal;
@@ -9,12 +9,12 @@ use nori_core::remote::{Announcement, Discovery, Remote};
 use nori_core::Param;
 use serde_json::{json, Map, Value};
 
-use crate::pages::owned;
-use crate::session::{c_text, with_session};
+use crate::value::owned;
+use crate::session::{c, c_text, with_session};
 
-/// Announces this device's door: `name`, `port` and its TXT record as a JSON object of strings; `name`
+/// Announces this device's door: `name`, `port` and its TXT record, borrowed for the call; `name`
 /// NULL withdraws it.
-pub type AnnounceFn = unsafe extern "C" fn(name: *const c_char, port: u16, txt: *const c_char);
+pub type AnnounceFn = unsafe extern "C" fn(name: *const c_char, port: u16, txt: *const serde_json::Value);
 /// Looks for other doors while `on` is 1, reporting them to [`nori_ios_lan_found`] and [`nori_ios_lan_lost`].
 pub type BrowseFn = unsafe extern "C" fn(on: i32);
 
@@ -36,10 +36,6 @@ pub unsafe extern "C" fn nori_ios_on_bonjour(announce: Option<AnnounceFn>, brows
     })
 }
 
-fn c(s: &str) -> CString {
-    CString::new(s.replace('\0', " ")).unwrap_or_default()
-}
-
 /// [`Discovery`] over the app's Bonjour.
 pub(crate) struct Bonjour;
 
@@ -49,9 +45,9 @@ impl Discovery for Bonjour {
         match door {
             Some(d) => {
                 let txt: Map<String, Value> = d.txt.into_iter().map(|p| (p.key, Value::String(p.value))).collect();
-                let (name, txt) = (c(&d.name), c(&Value::Object(txt).to_string()));
-                // SAFETY: the strings live through the call; the app copies what it keeps.
-                unsafe { announce(name.as_ptr(), d.port, txt.as_ptr()) };
+                let (name, txt) = (c(&d.name), Value::Object(txt));
+                // SAFETY: the name and TXT record live through the call.
+                unsafe { announce(name.as_ptr(), d.port, &txt) };
             }
             // SAFETY: NULL is the withdrawal the hook expects.
             None => unsafe { announce(std::ptr::null(), 0, std::ptr::null()) },
@@ -70,17 +66,16 @@ fn remote() -> Option<Arc<Remote>> {
     with_session(|s| s.remote()).flatten()
 }
 
-/// A door Bonjour resolved: service `service` at `port` on each of `hosts` (a JSON array of addresses),
-/// its TXT record as a JSON object of strings.
+/// Bonjour resolved the service at `port` on each address in `hosts`, with TXT record `txt`.
 ///
 /// # Safety
-/// The strings are NUL-terminated UTF-8, or NULL.
+/// The name is NUL-terminated UTF-8 or NULL. `hosts` and `txt` transfer owned input roots.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_lan_found(service: *const c_char, hosts: *const c_char, port: u16, txt: *const c_char) {
+pub unsafe extern "C" fn nori_ios_lan_found(service: *const c_char, hosts: crate::value::Input, port: u16, txt: crate::value::Input) {
     nori_core::door::door(|| {
-        let txt: Map<String, Value> = serde_json::from_str(&c_text(txt)).unwrap_or_default();
-        let txt = txt.into_iter().filter_map(|(key, v)| v.as_str().map(|v| Param { key, value: v.into() })).collect();
-        let hosts: Vec<String> = serde_json::from_str(&c_text(hosts)).unwrap_or_default();
+        let Ok(hosts) = crate::value::read::<Vec<String>>(hosts) else { return };
+        let Ok(txt) = crate::value::read::<std::collections::BTreeMap<String, String>>(txt) else { return };
+        let txt = txt.into_iter().map(|(key, value)| Param { key, value }).collect();
         if let Some(r) = remote() {
             r.lan_found(c_text(service), hosts, port, txt);
         }
@@ -181,12 +176,12 @@ pub extern "C" fn nori_ios_library_waits() -> i32 {
 /// One snapshot for the output sheet. Resolve indexes here so discovery cannot change a tap's target.
 ///
 /// # Safety
-/// `previous` is a NUL-terminated JSON array of keys, or NULL.
+/// `previous` transfers an owned input root, the keys shown before, or is NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_remote_devices(previous: *const c_char, expanded: i32) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_remote_devices(previous: crate::value::Input, expanded: i32) -> *mut Value {
     nori_core::door::door(|| {
         use nori_core::places::{places, PlaceKind, PlaceList};
-        let order = serde_json::from_str(&c_text(previous)).unwrap_or_default();
+        let order = crate::value::read(previous).unwrap_or_default();
         with_session(|s| {
             let remote = s.remote();
             let devices = remote.as_ref().map(|r| r.devices()).unwrap_or_default();
@@ -224,7 +219,7 @@ pub unsafe extern "C" fn nori_ios_remote_devices(previous: *const c_char, expand
                 };
                 json!({"row": r, "data": data})
             }).collect();
-            owned(&json!({"rows": rows, "order": result.order, "more": result.more, "pair": result.pair}))
+            owned(json!({"rows": rows, "order": result.order, "more": result.more, "pair": result.pair}))
         }).unwrap_or(std::ptr::null_mut())
     })
 }

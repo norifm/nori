@@ -62,14 +62,14 @@ extension Nori {
     /// `added` says how the profile was just added.
     func signInDue(_ added: String? = nil) {
         Task {
-            var ask = Ask(name: "signInDue")
-            if let added { ask.fields["added"] = added }
+            var ask = Ask(name: .signInDue)
+            if let added { ask.fields["added"] = .text(added) }
             follow((try? await ask.answer()) as? [String: Any])
         }
     }
 
     /// Opens the offer's sign-in: the provider's page, or a code.
-    func openSignIn() { Task { follow((try? await Ask(name: "signInWay").answer()) as? [String: Any]) } }
+    func openSignIn() { Task { follow((try? await Ask(name: .signInWay).answer()) as? [String: Any]) } }
 
     private func follow(_ event: [String: Any]?) {
         guard let event, let open = Profile.all().first(where: \.active) else { return }
@@ -104,7 +104,7 @@ struct SignInOffered: ViewModifier {
                 // A member of the open group signs in on its own page.
                 if Profile.all().first(where: \.active)?.id == offer.profile { nori.openSignIn() } else { nori.wanted = .editProfile(offer.profile, offer.kind) }
             }
-            if offer.why == "Ended" { Button(L("Don’t Show Again")) { Ask(name: "signInQuiet").go() } }
+            if offer.why == "Ended" { Button(L("Don’t Show Again")) { Ask(name: .signInQuiet).go() } }
             Button(L("Not Now"), role: .cancel) {}
         } message: { offer in
             if words.jellyfin {
@@ -154,7 +154,7 @@ struct AccountPart: View {
             if !failure.isEmpty { Text(failure).type(14).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter).padding(.top, 8) }
         }
         .task(id: nori.changes) { await read() }
-        .onDisappear { Ask(name: "accountLeft").go(); Nori.shared.accountSheet = false }
+        .onDisappear { Ask(name: .accountLeft).go(); Nori.shared.accountSheet = false }
         .onChange(of: open || page != nil || code != nil || pasting) { _, now in Nori.shared.accountSheet = now }
         .sheet(isPresented: $open, onDismiss: go) { if signed { account } else { ways(words) } }
         .sheet(item: $page) { SignInPage(ask: $0) }
@@ -201,7 +201,7 @@ struct AccountPart: View {
                     }
                 }
             }
-            Group { GroupRow(L("Sign out")) { run { try await Ask.signOut(profile.id).answer() } } }.padding(.top, 8)
+            Group { GroupRow(L("Sign out")) { run(.signOut(profile.id)) } }.padding(.top, 8)
         }
     }
 
@@ -211,12 +211,12 @@ struct AccountPart: View {
         people = now["identities"] as? Bool == true && now["state"] as? String == "SignedIn" ? (try? await Ask.identities(profile.id).answer()) as? [[String: Any]] ?? [] : []
     }
 
-    private func choose(_ i: Int) { run { try await Ask.chooseIdentity(profile.id, i).answer() } }
+    private func choose(_ i: Int) { run(.chooseIdentity(profile.id, i)) }
 
-    private func run(_ work: @escaping () async throws -> Void) {
+    private func run(_ ask: Ask) {
         (open, failure) = (false, "")
         Task {
-            do { try await work(); Nori.shared.accountChanged(profile.id) } catch { failure = (error as? Ask.Failure)?.said(during: Say.failed) ?? Say.failed }
+            do { try await ask.answer(); Nori.shared.accountChanged(profile.id) } catch { failure = Say.failure(error, during: Say.failed) }
             await read()
         }
     }
@@ -260,7 +260,7 @@ private struct BrowserLinks: View {
 
     var body: some View {
         VStack(spacing: 8) {
-            Pill(title: Say.openInBrowser, glyph: Iconoir.shareIos, filled: filled, wide: true) {
+            Pill(title: L("Open in browser"), glyph: Iconoir.shareIos, filled: filled, wide: true) {
                 guard let to = URL(string: url) else { return failed = true }
                 UIApplication.shared.open(to) { failed = !$0 }
             }
@@ -304,7 +304,7 @@ private struct PasteSheet: View {
             do {
                 let answer = try await Ask.signIn(profile.id, answer: pasted).answer()
                 if let why = AccountWords(kind: profile.kind).failed(answer, .paste) { failure = why } else { Haptics.done(); dismiss(); Nori.shared.signedIn(profile.id, answer) }
-            } catch { failure = (error as? Ask.Failure)?.said(during: Say.failed) ?? Say.failed }
+            } catch { failure = Say.failure(error, during: Say.failed) }
             busy = false
         }
     }
@@ -343,14 +343,14 @@ struct CodeSheet: View {
             .padding(.horizontal, Space.gutter)
         }
         .onAppear(perform: start)
-        .onDisappear { Ask.signInCodeStop.go() }
+        .onDisappear { Ask(name: .signInCodeStop).go() }
         .onChange(of: Nori.shared.signInCode.count) { heard(words) }
     }
 
     private func start() {
         (code, expired, failure) = (nil, false, "")
         Task {
-            do { try await Ask.signInCode(ask.profile).answer() } catch { failure = (error as? Ask.Failure)?.said(during: Say.failed) ?? Say.failed }
+            do { try await Ask.signInCode(ask.profile).answer() } catch { failure = Say.failure(error, during: Say.failed) }
         }
     }
 
@@ -401,7 +401,7 @@ struct SignInPage: View {
 
     /// The profile's SOCKS proxy, which its sign-in page goes through as its music does.
     private static func proxy(of profile: String) -> ProxyConfiguration? {
-        let form = takenJSON(nori_ios_profile_form(dataDirectory.path, profile)) as? [String: Any] ?? [:]
+        let form = takenValue(nori_ios_profile_form(dataDirectory.path, profile)) as? [String: Any] ?? [:]
         guard let typed = form["proxy"] as? String, !typed.isEmpty, let at = URLComponents(string: typed.contains("://") ? typed : "socks5://\(typed)"),
               let host = at.host, let port = NWEndpoint.Port(rawValue: UInt16(clamping: at.port ?? 1080)) else { return nil }
         var proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: .init(host), port: port))
@@ -419,7 +419,7 @@ struct SignInPage: View {
                 dismiss()
                 Nori.shared.signedIn(ask.profile, answer)
             }
-        } catch { failure = (error as? Ask.Failure)?.said(during: Say.failed) ?? Say.failed }
+        } catch { failure = Say.failure(error, during: Say.failed) }
         finishing = false
         return true
     }

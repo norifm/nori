@@ -15,7 +15,7 @@ use rusqlite::{params, Connection};
 use nori_net::transport::NetError;
 use nori_player::queue::{refillable, shuffle};
 
-use crate::playlist::Queue;
+use crate::playlist::{Hand, Queue};
 use crate::Session;
 
 /// Songs per fill.
@@ -38,11 +38,6 @@ pub type Got<T> = Result<T, NetError>;
 /// The queue's last entry in play order.
 fn end_of(p: &nori_player::playlist::Playlist) -> Option<usize> {
     p.play_order().next_back()
-}
-
-/// The current entry, as [`nori_player::queue::Refill`] follows it.
-fn current_entry(p: &nori_player::playlist::Playlist) -> Option<u64> {
-    p.current().and_then(|c| p.seqs().get(c).copied())
 }
 
 fn refills(origin: Option<nori_model::OriginKind>, auto_fill: bool) -> bool {
@@ -80,6 +75,15 @@ pub struct RefillCheck {
 }
 
 impl Queue {
+    pub(crate) fn end_entry(&self) -> Option<u64> {
+        end_of(&self.list).map(|i| self.list.seqs()[i])
+    }
+
+    fn current_entry(&self) -> Option<u64> {
+        self.list.current().map(|i| self.list.seqs()[i])
+    }
+
+    /// The rest of the page's songs come before any refill.
     fn can_refill(&self, auto_fill: bool) -> bool {
         let cur = self.list.current_id();
         let on = self.follows.is_none() && refills(self.origin.as_ref().map(|o| o.kind), auto_fill);
@@ -87,8 +91,7 @@ impl Queue {
     }
 
     fn start_refill(&mut self, auto_fill: bool) -> bool {
-        let end = end_of(&self.list).map(|i| self.list.seqs()[i]);
-        self.refill.start(self.can_refill(auto_fill), self.list.songs_after(), end)
+        self.refill.start(self.can_refill(auto_fill), self.list.songs_after(), self.end_entry())
     }
 }
 
@@ -98,9 +101,9 @@ impl Session {
     /// drifting from refill to refill; the queue's last song when it has none chosen.
     pub fn autofill_seeds(&self) -> Vec<nori_model::ItemKey> {
         self.playlist(|p| {
-            let mut seeds: Vec<nori_model::ItemKey> = Vec::new();
-            for i in p.play_order().rev().filter(|&i| p.hand(i).chosen()) {
-                if !seeds.contains(&p.ids()[i]) {
+            let mut seeds = Vec::new();
+            for i in p.play_order().rev() {
+                if p.hand(i).chosen() && !seeds.contains(&p.ids()[i]) {
                     seeds.push(p.ids()[i].clone());
                     if seeds.len() == SEEDS {
                         break;
@@ -128,7 +131,7 @@ impl Session {
     fn autofill_next_at(&self, now_ms: i64) -> FillNext {
         let auto = self.settings.in_effect(|p| p.auto_fill.is_some());
         let mut q = self.queue.lock();
-        let (has_next, can_refill, current) = (q.list.next().is_some(), q.can_refill(auto), current_entry(&q.list));
+        let (has_next, can_refill, current) = (q.list.next().is_some(), q.can_refill(auto), q.current_entry());
         self.next_cancelled.store(false, Ordering::Relaxed);
         if q.refill.next(has_next, can_refill, current, now_ms) {
             FillNext::Skip
@@ -166,7 +169,7 @@ impl Session {
             if q.origin_gen != end.generation {
                 return None;
             }
-            let last = end_of(&q.list).map(|i| q.list.seqs()[i]);
+            let last = q.end_entry();
             if songs.is_empty() || end.after != last || !q.can_refill(auto) {
                 songs.clear();
                 break (q, last);
@@ -184,8 +187,8 @@ impl Session {
         }
         let at = q.list.len();
         self.register(songs.clone());
-        q.list.insert(at, songs.iter().map(Keyed::key).collect(), nori_player::playlist::Hand::Auto);
-        let current = current_entry(&q.list);
+        q.list.insert(at, songs.iter().map(Keyed::key).collect(), Hand::Auto);
+        let current = q.current_entry();
         let skip = q.refill.landed(current, true, now_ms()) && !self.next_cancelled.load(Ordering::Relaxed);
         Some((at as u32, skip))
     }
@@ -210,12 +213,12 @@ impl Session {
         let mut queue = self.queue.lock();
         let list = &queue.list;
         if ids.is_empty() || list.repeat() != nori_player::playlist::REPEAT_OFF
-            || queue.origin_gen != end.generation || end_of(list).map(|at| list.seqs()[at]) != end.after
+            || queue.origin_gen != end.generation || queue.end_entry() != end.after
         {
             return None;
         }
         let at = list.len();
-        queue.list.insert(at, ids, nori_player::playlist::Hand::Auto);
+        queue.list.insert(at, ids, Hand::Auto);
         Some(at as u32)
     }
 
@@ -276,8 +279,7 @@ pub fn rank(candidates: Vec<String>, used: &HashMap<String, i64>, now_ms: i64, s
         candidates.into_iter().filter(|c| seen.insert(c.clone())).partition(|c| used.get(c).is_none_or(|&t| now_ms - t >= LATELY_MS));
     if !fresh.is_empty() {
         let first = (Rng::new(seed).next_u64() % fresh.len().min(TOP_DRAW) as u64) as usize;
-        let pick = fresh.remove(first);
-        fresh.insert(0, pick);
+        fresh[..=first].rotate_right(1);
     }
     // Stable: equal times keep the list's order.
     stale.sort_by_key(|c| used[c]);
@@ -442,7 +444,6 @@ mod tests {
 
     #[test]
     fn seeds_are_the_last_chosen_songs() {
-        use nori_player::playlist::Hand;
         let s = crate::playlist::tests::session(&["sd1", "sd2", "sd3", "sd4"], 0);
         let keys = |v: Vec<ItemKey>| v.into_iter().map(|k| k.id).collect::<Vec<_>>();
         assert_eq!(keys(s.autofill_seeds()), ["sd4", "sd3", "sd2"]);
@@ -455,7 +456,6 @@ mod tests {
 
     #[test]
     fn plugin_picks_follow_the_last_entry_in_play_order() {
-        use nori_player::playlist::Hand;
         let session = Session::default();
         session.set_shuffled(vec![ItemKey::own("last"), ItemKey::own("first")], vec![1, 0], Some(0), None);
         let end = session.queue_end();
@@ -475,7 +475,6 @@ mod tests {
 
     #[test]
     fn refill_rechecks_the_source_of_a_song_added_with_play_next() {
-        use nori_player::playlist::Hand;
         for replace in [false, true] {
             let s = crate::playlist::tests::session(&["seed", "end"], 0);
             assert!(s.autofill_start());
@@ -495,6 +494,19 @@ mod tests {
             assert_eq!(songs.len(), 1, "only the other source remains");
             assert_eq!(s.queue_end().last, Some(if replace { own } else { other }));
         }
+    }
+
+    #[test]
+    fn a_refill_cannot_follow_a_new_copy_of_the_same_song() {
+        let s = crate::playlist::tests::session(&["a", "b"], 0);
+        assert!(s.autofill_start());
+        let end = s.queue_end();
+        s.take(2, vec![ItemKey::own("b")], vec![Hand::No]);
+        assert_eq!(append(&s, &end, &["stale"], 0), None);
+        assert!(!s.queue.lock().refill.in_flight());
+        assert!(s.autofill_start());
+        assert_eq!(append(&s, &s.queue_end(), &["fresh"], 0), Some(false));
+        assert_eq!(s.playlist(|p| (p.len(), p.hand(3))), (4, Hand::Auto));
     }
 
     #[test]

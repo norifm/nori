@@ -29,19 +29,20 @@ nori-look = { path = "../look" }
 nori-plugin-index = { path = "../plugin-index" }
 nori-player = { path = "../player", features = ["voice-mute"], optional = true }
 nori-tasks = { path = "../tasks" }
-parking_lot = { version = "0.13", optional = true }
-async-trait = "0.1"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+parking_lot = { workspace = true, optional = true }
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rmp-serde.workspace = true
 # The databases in the origin's private file system (rusqlite's SQLite is sqlite-wasm-rs's on wasm).
 sqlite-wasm-rs = "0.5"
 sqlite-wasm-vfs = "0.2"
-wasm-bindgen = "=0.2.130"
+wasm-bindgen.workspace = true
 wasm-bindgen-futures = "0.4"
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util.workspace = true
 # A plugin's answer, from the page.
-futures-channel = "0.3"
-js-sys = "0.3"
+futures-channel.workspace = true
+js-sys.workspace = true
 # The browser's randomness (crypto.getRandomValues) for the core's keys (nori-sync).
-getrandom = { version = "0.4", features = ["wasm_js"] }
+getrandom = { workspace = true, features = ["wasm_js"] }
 web-sys = { version = "0.3", features = ["AbortController", "AbortSignal", "Blob", "File", "FileReaderSync", "Headers", "Performance", "ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamReadResult", "Request", "RequestInit", "RequestRedirect", "Response", "Url", "WorkerGlobalScope", "WorkerLocation", "console", "WebSocket", "MessageEvent", "CloseEvent", "BinaryType"] }

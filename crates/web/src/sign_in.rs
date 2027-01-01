@@ -11,7 +11,7 @@ use nori_core::settings::{new_server_id, SavedServer, ServerKind, SignIn};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
 
-use crate::{error, net_error, Fetch, Nori, Settings};
+use crate::{error, net_error, packed, send_bytes, Fetch, Nori, Settings};
 
 struct Heard(mpsc::UnboundedSender<SignInEvent>);
 
@@ -30,16 +30,16 @@ impl Nori {
     }
 
     /// Show a new code, then resolve when it is approved or expires.
-    pub async fn code_showing(&self, url: String, edit: Option<String>, shown: js_sys::Function) -> Result<String, JsValue> {
+    pub async fn code_showing(&self, url: String, edit: Option<String>, shown: js_sys::Function) -> Result<Vec<u8>, JsValue> {
         self.code_cancel();
         let (stop, canceled) = AbortHandle::new_pair();
         self.checking.replace(Some(stop));
-        Abortable::new(self.authorize(url, edit, shown), canceled).await.unwrap_or_else(|_| Ok("null".into()))
+        Abortable::new(self.authorize(url, edit, shown), canceled).await.unwrap_or_else(|_| Ok(packed(&())))
     }
 }
 
 impl Nori {
-    async fn authorize(&self, url: String, edit: Option<String>, shown: js_sys::Function) -> Result<String, JsValue> {
+    async fn authorize(&self, url: String, edit: Option<String>, shown: js_sys::Function) -> Result<Vec<u8>, JsValue> {
         let draft = match &edit {
             Some(id) => {
                 self.may_change()?;
@@ -68,10 +68,9 @@ impl Nori {
         while let Some(event) = events.next().await {
             match event {
                 SignInEvent::CodeShown { code } => {
-                    let part = json!({ "code": code.code, "url": code.url });
-                    shown.call1(&JsValue::NULL, &part.to_string().into())?;
+                    send_bytes(&shown, &packed(&json!({ "code": code.code, "url": code.url })));
                 }
-                SignInEvent::CodeExpired => return Ok(json!({ "expired": true }).to_string()),
+                SignInEvent::CodeExpired => return Ok(packed(&json!({ "expired": true }))),
                 SignInEvent::Answered { result: SignInResult::SignedIn { name } } => {
                     let form = settings.prefs(|p| p.active_server().cloned()).ok_or_else(|| error("no signed-in profile"))?;
                     let how = if let Some(id) = edit {
@@ -91,7 +90,7 @@ impl Nori {
                     } else {
                         self.enter(saved)?;
                     }
-                    return Ok(json!({ "signedIn": true }).to_string());
+                    return Ok(packed(&json!({ "signedIn": true })));
                 }
                 _ => break,
             }

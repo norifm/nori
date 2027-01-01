@@ -15,17 +15,16 @@ pub struct Placement {
 /// Play next inserts right after `cur`. Add to queue (`last`) inserts after the run of hand-added
 /// songs following `cur`, before the list resumes. Both rules apply in list and shuffled play order.
 pub fn place(n: usize, cur: usize, by_hand: impl Fn(usize) -> bool, order: Option<&[usize]>, last: bool, count: usize) -> Placement {
-    // The last of the hand-added run that follows `cur` along `walk` (`cur` itself for play next).
-    let run_end = |walk: &mut dyn Iterator<Item = usize>| if last { walk.take_while(|&i| by_hand(i)).last().unwrap_or(cur) } else { cur };
-    let at = run_end(&mut (cur + 1..n)) + 1;
+    let follows = |i: &usize| last && by_hand(*i);
+    let at = cur + 1 + (cur + 1..n).take_while(follows).count();
     let Some(order) = order else { return Placement { at, order: None } };
     let from = order.iter().position(|&o| o == cur).map_or(order.len(), |p| p + 1);
-    let end = run_end(&mut order[from..].iter().copied());
-    let shift = |i: usize| if i >= at { i + count } else { i };
+    let after = from + order[from..].iter().copied().take_while(follows).count();
+    let shift = |&i: &usize| if i >= at { i + count } else { i };
     let mut next = Vec::with_capacity(order.len() + count);
-    next.extend(order.iter().map(|&i| shift(i)));
-    let after = next.iter().position(|&i| i == shift(end)).map_or(next.len(), |p| p + 1);
-    next.splice(after..after, at..at + count);
+    next.extend(order[..after].iter().map(shift));
+    next.extend(at..at + count);
+    next.extend(order[after..].iter().map(shift));
     Placement { at, order: Some(next) }
 }
 
@@ -33,12 +32,20 @@ pub fn place(n: usize, cur: usize, by_hand: impl Fn(usize) -> bool, order: Optio
 /// even if its first song was picked from the middle of the list.
 pub(crate) fn shuffle_around(n: usize, cur: usize, history: usize, hand: impl Fn(usize) -> Hand, seed: u64) -> Vec<usize> {
     let run = (cur + 1..n).find(|&i| !hand(i).by_user()).unwrap_or(n);
-    let (mut chosen, mut own): (Vec<usize>, Vec<usize>) = (history..cur).chain(run..n).partition(|&i| hand(i) != Hand::Auto);
-    shuffle(&mut chosen, seed);
-    shuffle(&mut own, seed);
     let mut order = Vec::with_capacity(n);
-    order.extend(0..history);
-    order.extend((cur..run).chain(chosen).chain(own));
+    order.extend((0..history).chain(cur..run));
+    let first = order.len();
+    let mut own = Vec::new();
+    for i in (history..cur).chain(run..n) {
+        if hand(i) == Hand::Auto {
+            own.push(i);
+        } else {
+            order.push(i);
+        }
+    }
+    shuffle(&mut order[first..], seed);
+    shuffle(&mut own, seed);
+    order.extend(own);
     order
 }
 
@@ -54,17 +61,22 @@ pub(crate) fn shuffle_in(order: &mut Vec<usize>, cur: Option<usize>, n: usize, c
     shuffle(&mut joined, seed);
     // Each place goes to a joined song as often as they are among the songs left to place.
     let mut s = (seed ^ 0x9e37_79b9_7f4a_7c15) | 1;
-    let (mut waiting, mut joined) = (order[from..from + waiting].iter().copied(), joined.into_iter());
-    let mixed: Vec<usize> = (0..waiting.len() + count)
-        .filter_map(|_| {
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            let next = (s % (waiting.len() + joined.len()) as u64) as usize;
-            if next < waiting.len() { waiting.next() } else { joined.next() }
-        })
-        .collect();
-    order.splice(from..from + mixed.len() - count, mixed);
+    // Make room in front so writing the mixed order never overtakes unread entries.
+    order.splice(from..from, std::iter::repeat_n(0, count));
+    let end = from + waiting + count;
+    let mut read = from + count;
+    let mut joined = joined.into_iter();
+    for at in from..end {
+        if at == read {
+            break; // All joined songs are placed. The rest are already in order.
+        }
+        if draw(&mut s, end - at) < end - read {
+            order[at] = order[read];
+            read += 1;
+        } else {
+            order[at] = joined.next().expect("a joined song remains");
+        }
+    }
 }
 
 /// `order` holds each index below `n` exactly once.
@@ -83,14 +95,18 @@ pub(crate) fn is_permutation(order: &[usize], n: usize) -> bool {
     })
 }
 
+fn draw(s: &mut u64, n: usize) -> usize {
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    (*s % n as u64) as usize
+}
+
 /// Deterministic Fisher-Yates over xorshift.
 pub fn shuffle<T>(items: &mut [T], seed: u64) {
     let mut s = seed | 1;
     for i in (1..items.len()).rev() {
-        s ^= s << 13;
-        s ^= s >> 7;
-        s ^= s << 17;
-        items.swap(i, (s % (i as u64 + 1)) as usize);
+        items.swap(i, draw(&mut s, i + 1));
     }
 }
 

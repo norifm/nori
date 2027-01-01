@@ -21,7 +21,7 @@ pub enum By<'a> {
     Member(&'a str),
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Waiting {
     request: u64,
     from: String,
@@ -30,7 +30,7 @@ struct Waiting {
 }
 
 /// Serialized, it is the jam its host comes back to: all but who is in its room, which is heard anew.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Jam {
     /// The same across a handoff, even for commands still in flight to a previous host.
     #[serde(default = "crate::new_id")]
@@ -232,9 +232,11 @@ impl Jam {
         }
     }
 
-    /// Keep host controls working while guests reconnect, without listing them as present.
-    pub fn taking_over(&mut self, from: &Jam) {
-        self.arriving.extend(from.members.iter().chain(&from.knocking).map(|m| m.id.clone()));
+    /// The jam for its next host: its controls work while guests reconnect, without listing them as present.
+    pub fn handed_over(&self) -> Jam {
+        let mut jam = self.clone();
+        jam.arriving.extend(jam.members.drain(..).chain(jam.knocking.drain(..)).map(|m| m.id));
+        jam
     }
 
     /// `f` for each song asked for that waits.
@@ -527,8 +529,7 @@ mod tests {
         old.ask_first(true);
         let listed = [member("ann"), member("bob"), member("eve")];
         old.present(&listed);
-        let mut new: Jam = serde_json::from_slice(&serde_json::to_vec(&old).unwrap()).unwrap();
-        new.taking_over(&old);
+        let mut new: Jam = serde_json::from_slice(&serde_json::to_vec(&old.handed_over()).unwrap()).unwrap();
         assert!(new.knocking().is_empty());
         new.apply(By::Host, Op::Promote { member: "ann".into(), admin: true }).unwrap();
         new.apply(By::Host, Op::Kick { member: "bob".into() }).unwrap();

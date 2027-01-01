@@ -10,7 +10,7 @@
   let { toggle = true }: { toggle?: boolean } = $props();
   const v = $derived(sync.view);
   const draft = sync.server;
-  const line = $derived(v?.on ? W.syncState(v.state, v.refused, v.retryMs) : "");
+  const line = $derived(v?.on ? W.syncState(v) : "");
   const onEnter = (e: KeyboardEvent) => e.key === "Enter" && void draft.keep();
   /** The empty address of a server just picked takes the keys. */
   const first = (field: HTMLInputElement) => void (!draft.address && field.focus());

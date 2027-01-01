@@ -2,7 +2,8 @@
   // The decades with songs in the index, as Android's list: each its songs counted, opening its songs (the
   // core's `browse_decades`). The newest first, or the oldest while turned around (`decade_order`: the page's
   // own, kept by nothing), and Find, which keeps the decades a year or a name matches (`matching_decades`).
-  import { ask, read } from "../rpc";
+  import { pack, unpack } from "../records";
+  import { ask, latest, read } from "../rpc";
   import { reading } from "../state/library.svelte";
   import { href } from "../state/route.svelte";
   import type { Decade } from "../state/types";
@@ -17,14 +18,14 @@
   let turned = $state.raw<Order>();
   // Read again in the order turned to, the decades shown until the new answer, as Genres' order.
   const page = reading("decades", () => "decades", async () => {
-    const order: Order = turned ?? JSON.parse(await ask<string>("decade_order", false));
-    const asked = { kind: "decades", sort: order.name, reversed: order.reversed };
-    return { order, decades: (await read<{ decades: Decade[] }>(asked)).decades ?? [] };
+    const order: Order = turned ?? unpack(await ask("decade_order", false));
+    const asked = { kind: "decades" as const, sort: order.name, reversed: order.reversed };
+    return { order, decades: (await read(asked)).decades ?? [] };
   });
   const order = $derived(page.data?.order);
   const decades = $derived(page.data?.decades ?? []);
   async function turn() {
-    if (order) turned = JSON.parse(await ask<string>("decade_order", order.reversed, order.name));
+    if (order) turned = unpack(await ask("decade_order", order.reversed, order.name));
   }
 
   let find = $state("");
@@ -34,13 +35,9 @@
     const all = decades;
     const query = find;
     if (!query.trim()) return void (kept = all);
-    let gone = false;
-    const starts = JSON.stringify(all.map((d) => d.start));
-    const labels = JSON.stringify(all.map((d) => W.decade(d.start)));
-    void ask<string>("matching_decades", starts, labels, query).then((r) => !gone && (kept = (JSON.parse(r) as number[]).map((i) => all[i])));
-    return () => {
-      gone = true;
-    };
+    const starts = pack(all.map((d) => d.start));
+    const labels = pack(all.map((d) => W.decade(d.start)));
+    return latest(ask("matching_decades", starts, labels, query), (r) => (kept = unpack<number[]>(r).map((i) => all[i])));
   });
 </script>
 

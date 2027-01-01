@@ -1,16 +1,18 @@
 // Menus: a song's (the core's `song_menu`, worded and done here), a card's, adding to a playlist, a
 // playlist's name. What each does is the core's; this offers it.
 
+import { pack, unpack } from "../records";
 import { ask, Elsewhere, read } from "../rpc";
 import { W } from "../words";
-import { bound, library } from "./library.svelte";
+import { bound, library, type PlaylistChange } from "./library.svelte";
 import { sources } from "./sources.svelte";
 import { player } from "./player.svelte";
 import { remote } from "./remote.svelte";
 import { go, goItem, href, itemHref, route } from "./route.svelte";
 import { refreshPlaylistSearch } from "./search.svelte";
 import { pointer, ui, type Anchor, type Head, type Item } from "./ui.svelte";
-import type { Directory, Kept, MenuAction, PlaylistChoice, PlaylistAt, Song, SongAt, Whole } from "./types";
+import { itemOf } from "./items";
+import type { Kept, MenuAction, PlaylistChoice, PlaylistAt, Song, SongAt, Whole } from "./types";
 
 /** Picks a playlist for `songs`, or makes a new one with them: offered once the choices are read of the
  * profile open. */
@@ -18,7 +20,7 @@ export async function addToPlaylist(songs: Song[]) {
   const at: SongAt[] = songs.map((s) => ({ id: s.id, source: s.source ?? null }));
   ui.open = null;
   const picking = (ui.picking = { songs: at, choices: null });
-  const got = await bound(() => ask<string>("playlist_choices", JSON.stringify(at)).then((j) => ({ choices: JSON.parse(j) as PlaylistChoice[] }), (failed: unknown) => ({ failed })));
+  const got = await bound(() => ask("playlist_choices", pack(at)).then((j) => ({ choices: unpack(j) as PlaylistChoice[] }), (failed: unknown) => ({ failed })));
   if (ui.picking !== picking) return;
   const read = got?.value;
   if (read && "failed" in read) {
@@ -27,17 +29,18 @@ export async function addToPlaylist(songs: Song[]) {
   } else ui.picking = read ? { songs: at, choices: read.choices } : null;
 }
 
-async function addAlbum(id: string, kept: Kept) {
-  ui.open = null;
-  const got = await bound(() => read<{ songs: Song[] }>({ kind: "album", id, source: kept.source ?? null }).then(
-    (album) => ({ songs: album?.songs }),
+/** Direct songs of the folder or album, still belonging to the open profile when they arrive. */
+async function withSongs(kind: "album" | "folder", id: string, kept: Kept, run: (songs: Song[]) => unknown) {
+  if (kind === "album") ui.open = null;
+  const got = await bound(() => read({ kind, id, source: kept.source ?? null }).then(
+    (page) => ({ songs: page?.songs }),
     (failed: unknown) => ({ failed }),
   ));
   if (!got) return;
   const result = got.value;
   if ("failed" in result) {
     if (!(result.failed instanceof Elsewhere)) ui.say(W.playlistLoadFailed(result.failed));
-  } else if (result.songs?.length) await addToPlaylist(result.songs);
+  } else if (result.songs?.length) await run(result.songs);
   else ui.say(W.nothingToPlay);
 }
 
@@ -51,8 +54,8 @@ export function wholeMenu(kind: Whole, id: string, head: Head, at: Anchor, kept:
       { label: W.play, icon: "play", run: () => player.playWhole(kind, id, false, kept) },
       { label: W.playNext, icon: "playlist-play", run: () => player.queueWhole(kind, id, true, kept) },
       { label: W.addToQueue, icon: "playlist", run: () => player.queueWhole(kind, id, false, kept) },
-      ...(kind === "album" && sources.profiles?.playlists && !remote.jam?.guest ? [{ label: W.addToPlaylist, icon: "plus-circle", run: () => addAlbum(id, kept) }] : []),
-      ...(remote.jam?.start === "Offered" ? [{ label: W.startJam, icon: "community", run: () => jamWith(kind, id, kept) }] : []),
+      ...(kind === "album" && sources.profiles?.playlists && !remote.jam?.guest ? [{ label: W.addToPlaylist, icon: "plus-circle", run: () => withSongs("album", id, kept, addToPlaylist) }] : []),
+      ...(remote.jam?.start === "Offered" ? [{ label: W.startJam, icon: "community", run: () => jamWith(player.playWhole(kind, id, false, kept)) }] : []),
     ], ...(editable ? [playlistActions({ id, ...kept }, head)] : [])],
     at,
   );
@@ -67,8 +70,6 @@ export function playlistActions(playlist: PlaylistAt, head: Head): Item[] {
   ];
 }
 
-const WHOLES: readonly string[] = ["album", "artist", "playlist", "mix"] satisfies Whole[];
-
 /** What makes an element album, artist, playlist or mix `id`, kept where `kept` says: a right click on it
  * opens its menu ([`itemMenu`]), with `head` at the menu's head, and Edit and Delete for a playlist the
  * account may change (`editable`). Spread on the element. */
@@ -80,49 +81,22 @@ export const itemMark = (kind: Whole, id: string, head: Head, kept: Kept, editab
   "data-editable": editable ? "" : undefined,
 });
 
-/** Reads the direct songs of folder `id` (`Read::FolderById`), or notifies if the folder holds none. */
-async function folderSongs(id: string, kept: Kept): Promise<Song[] | null> {
-  const got = await bound(() => read<Directory>({ kind: "folder", id, source: kept.source ?? null }).then(
-    (dir) => ({ songs: dir?.songs ?? [] }),
-    (failed: unknown) => ({ failed }),
-  ));
-  if (!got) return null;
-  const result = got.value;
-  if ("failed" in result) {
-    if (!(result.failed instanceof Elsewhere)) ui.say(W.playlistLoadFailed(result.failed));
-    return null;
-  }
-  if (!result.songs.length) {
-    ui.say(W.nothingToPlay);
-    return null;
-  }
-  return result.songs;
-}
-
 /** A folder's context menu, matching Desktop's and Android's: Play, Shuffle, Play next, Add to queue,
  * Add to playlist, and Start a jam. */
 export function folderMenu(id: string, title: string, at: Anchor, kept: Kept) {
-  const withSongs = (run: (songs: Song[]) => unknown) => () =>
-    void folderSongs(id, kept).then((songs) => (songs ? run(songs) : undefined));
+  const folder = (run: (songs: Song[]) => unknown) => () => void withSongs("folder", id, kept, run);
+  const play = (songs: Song[], shuffle = false) => player.play(songs, 0, shuffle, "Folder", id);
   ui.menu(
     { title },
     [[
       ...(!remote.jam?.guest ? [
-        { label: W.play, icon: "play", run: withSongs((songs) => player.play(songs, 0, false, "Folder", id)) },
-        { label: W.shuffle, icon: "shuffle", run: withSongs((songs) => player.play(songs, 0, true, "Folder", id)) },
+        { label: W.play, icon: "play", run: folder(play) },
+        { label: W.shuffle, icon: "shuffle", run: folder((songs) => play(songs, true)) },
       ] : []),
-      { label: W.playNext, icon: "playlist-play", run: withSongs((songs) => player.enqueue(songs, true)) },
-      { label: W.addToQueue, icon: "playlist", run: withSongs((songs) => player.enqueue(songs, false)) },
-      ...(sources.profiles?.playlists && !remote.jam?.guest ? [{ label: W.addToPlaylist, icon: "plus-circle", run: withSongs((songs) => addToPlaylist(songs)) }] : []),
-      ...(remote.jam?.start === "Offered" ? [{
-        label: W.startJam,
-        icon: "community",
-        run: withSongs(async (songs) => {
-          if (!(await player.play(songs, 0, false, "Folder", id))) return;
-          remote.startingJam = true;
-          ui.show("devices");
-        }),
-      }] : []),
+      { label: W.playNext, icon: "playlist-play", run: folder((songs) => player.enqueue(songs, true)) },
+      { label: W.addToQueue, icon: "playlist", run: folder((songs) => player.enqueue(songs, false)) },
+      ...(sources.profiles?.playlists && !remote.jam?.guest ? [{ label: W.addToPlaylist, icon: "plus-circle", run: folder(addToPlaylist) }] : []),
+      ...(remote.jam?.start === "Offered" ? [{ label: W.startJam, icon: "community", run: folder((songs) => jamWith(play(songs))) }] : []),
     ]],
     at,
   );
@@ -139,35 +113,26 @@ export const folderMark = (id: string, title: string, kept: Kept) => ({
  * window, before the element's own handlers: a link inside a song's row opens the linked item's menu, not the
  * song's. */
 export function itemMenu(e: MouseEvent) {
-  const t = (e.target as Element | null)?.closest?.("[data-item], a[href^='#/']");
-  if (!(t instanceof HTMLElement)) return;
-  // The item's address, as `itemHref` writes it: its source after its id, or `~` for nori's own.
-  const [kind = "", id = "", at = ""] = (t.dataset.item ?? t.getAttribute("href")!.replace(/^#\//, "")).split("/");
-  if (kind === "folder" && id) {
-    e.preventDefault();
-    e.stopPropagation();
-    const title = t.dataset.title ?? t.textContent?.trim() ?? "";
-    const kept: Kept = { source: at ? decodeURIComponent(at) : null };
-    folderMenu(decodeURIComponent(id), title, pointer(e), kept);
-    return;
-  }
-  if (!WHOLES.includes(kind) || !id) return;
+  const item = itemOf(e.target);
+  if (!item) return;
   e.preventDefault();
   e.stopPropagation();
-  const head = { title: t.dataset.title ?? t.textContent?.trim() ?? "", line: t.dataset.line || undefined, cover: t.dataset.cover || undefined };
-  const kept: Kept = at === "~" ? { source: null, mixed: true } : { source: at ? decodeURIComponent(at) : null };
-  wholeMenu(kind as Whole, decodeURIComponent(id), head, pointer(e), kept, t.dataset.editable !== undefined);
+  const { node, kind, id, kept } = item;
+  const title = node.dataset.title ?? node.textContent?.trim() ?? "";
+  if (kind === "folder") return folderMenu(id, title, pointer(e), kept);
+  const head = { title, line: node.dataset.line || undefined, cover: node.dataset.cover || undefined };
+  wholeMenu(kind, id, head, pointer(e), kept, node.dataset.editable !== undefined);
 }
 
-/** Plays album, playlist, artist or mix `id` and opens a jam around it, as a song's Start jam does. */
-async function jamWith(kind: Whole, id: string, kept: Kept) {
-  if (!(await player.playWhole(kind, id, false, kept))) return;
+/** Opens the jam's start once `playing` has the music on. */
+async function jamWith(playing: Promise<boolean>) {
+  if (!(await playing)) return;
   remote.startingJam = true;
   ui.show("devices");
 }
 
 /** Whether the playlist change went through. */
-export async function changePlaylist(change: Record<string, unknown>): Promise<boolean> {
+export async function changePlaylist(change: PlaylistChange): Promise<boolean> {
   try {
     await library.change(change);
     refreshPlaylistSearch();
@@ -193,7 +158,7 @@ export async function newPlaylist() {
 /** The sleep timer's choices; the timer itself is the core's. */
 async function sleepMenu() {
   const still = ui.still();
-  const choices = JSON.parse(await ask<string>("sleep_choices")) as { minutes: number; end: boolean; songs: number }[];
+  const choices = unpack(await ask("sleep_choices")) as { minutes: number; end: boolean; songs: number }[];
   if (!still()) return;
   ui.menu({ title: W.sleepTimer }, [choices.map((c) => ({ label: W.sleepChoice(c.minutes, c.end, c.songs), run: () => ask("sleep_pick", c.minutes, c.end, c.songs) }))]);
 }
@@ -204,7 +169,7 @@ function seal(s: Song, on: boolean): Item {
     label: on ? W.addToFavorites : W.removeFromFavorites,
     icon: on ? "seal" : "sealed",
     lit: !on,
-    run: () => library.change({ kind: "star", what: "song", id: s.id, source: s.source ?? undefined, on }).then(() => player.refresh()),
+    run: () => player.star("song", s.id, s.source, on),
     turns: () => seal(s, !on),
   };
 }
@@ -213,7 +178,7 @@ function seal(s: Song, on: boolean): Item {
 function item(a: MenuAction, s: Song): Item | null {
   switch (a.action) {
     case "Favourite":
-      return seal(s, !!a.on);
+      return seal(s, a.on);
     case "PlayNext":
       return { label: W.playNext, icon: "playlist-play", run: () => player.enqueue([s], true) };
     case "AddToQueue":
@@ -221,9 +186,9 @@ function item(a: MenuAction, s: Song): Item | null {
     case "AddToPlaylist":
       return { label: W.addToPlaylist, icon: "plus-circle", run: () => addToPlaylist([s]) };
     case "GoToAlbum":
-      return { label: W.goToAlbum, icon: "compact-disc", run: () => goItem("album", a.id!, s) };
+      return { label: W.goToAlbum, icon: "compact-disc", run: () => goItem("album", a.id, s) };
     case "GoToArtist":
-      return { label: W.goToArtist(a.name ?? "", !!a.named), icon: "user", run: () => goItem("artist", a.id!, s) };
+      return { label: W.goToArtist(a.name, a.named), icon: "user", run: () => goItem("artist", a.id, s) };
     case "Lyrics":
       return { label: W.lyricsTimingMenu, icon: "quote-message", run: () => (ui.lyricsInfo = true) };
     case "Radio":
@@ -247,7 +212,7 @@ export async function songMenu(s: Song, at: Anchor, { play, extra = [], inPlayer
   const still = ui.still();
   const lyrics = inPlayer && !!player.shown && player.shown.song === s.key;
   const page = inPlayer ? "" : route.top;
-  const { items: actions, quality } = JSON.parse(await ask<string>("menu", JSON.stringify(s), inPlayer, lyrics, page, route.arg)) as { items: MenuAction[]; quality: string | null };
+  const { items: actions, quality } = unpack(await ask("menu", pack(s), inPlayer, lyrics, page, route.arg)) as { items: MenuAction[]; quality: string | null };
   const of = (place: MenuAction["place"], more?: boolean) =>
     actions.flatMap((a): Item[] => {
       const i = a.place === place && (more === undefined || !!a.more === more) ? item(a, s) : null;

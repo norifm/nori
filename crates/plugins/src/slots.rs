@@ -178,7 +178,7 @@ impl Companions for Plugins {
 impl Plugins {
     /// The items `f` asks plugin `plugin` for, if its manifest `declares` them: else it isn't started.
     fn items(&self, plugin: &str, declares: impl Fn(&Manifest) -> bool, f: impl FnOnce(&mut Store, &Exports) -> CallResult<Vec<t::Item>> + Send + 'static) -> Later<Named> {
-        let fills = self.running().iter().any(|i| i.manifest.id == plugin && i.manifest.extends("slots") && declares(&i.manifest));
+        let fills = self.running_manifest(plugin).is_some_and(|m| m.extends("slots") && declares(&m));
         let worker = fills.then(|| self.worker(plugin)).flatten();
         Box::pin(async move {
             let worker = worker?;
@@ -193,8 +193,8 @@ impl Plugins {
     }
 
     /// The running plugins that fill `place`, in their order.
-    fn filling(&self, place: Place) -> Vec<String> {
-        self.running().into_iter().filter(|i| i.manifest.extends("slots") && i.manifest.places.contains(&place)).map(|i| i.manifest.id.clone()).collect()
+    fn filling(&self, place: Place) -> impl Iterator<Item = (String, crate::Worker)> + '_ {
+        self.workers_for(self.running_ids(|m| m.extends("slots") && m.places.contains(&place)))
     }
 }
 
@@ -241,8 +241,7 @@ impl Plugins {
     /// The lines plugins add to `song`'s info, each plugin's under its name in `lang`.
     pub async fn song_info(&self, song: Song, lang: String) -> Vec<InfoGroup> {
         let mut out = Vec::new();
-        for id in self.filling(Place::SongInfo) {
-            let Some(w) = self.worker(&id) else { continue };
+        for (id, w) in self.filling(Place::SongInfo) {
             let s = song_out(&song);
             let lines = w.call(move |st, p| p.nori_plugin_slots().call_song_info(st, &s)).await.unwrap_or_default();
             if !lines.is_empty() {
@@ -255,8 +254,7 @@ impl Plugins {
 
     /// The player's sleeve for `song` from the first plugin that has one; None keeps nori's cover.
     pub async fn artwork(&self, song: Song) -> Option<Artwork> {
-        for id in self.filling(Place::Artwork) {
-            let Some(w) = self.worker(&id) else { continue };
+        for (id, w) in self.filling(Place::Artwork) {
             let s = song_out(&song);
             if let Some(sleeve) = w.call(move |st, p| p.nori_plugin_slots().call_artwork(st, &s)).await.flatten() {
                 return Some(match sleeve {
@@ -279,8 +277,7 @@ impl Plugins {
     /// The lines plugins say under the player's output row.
     pub async fn player_status(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for id in self.filling(Place::PlayerStatus) {
-            let Some(w) = self.worker(&id) else { continue };
+        for (_, w) in self.filling(Place::PlayerStatus) {
             out.extend(w.call(|s, p| p.nori_plugin_slots().call_player_status(s)).await.flatten());
         }
         out

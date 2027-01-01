@@ -2,16 +2,17 @@
 //! (`codec::Row`) from one attribute per field:
 //!
 //! ```text
-//! #[setting("storedKey", CODEC, default = EXPR [, name = "name" | hidden] [, show = K::...] [, effect = BITS] [, lookups])]
+//! #[setting("storedKey", CODEC, default = EXPR [, name = "name" | hidden] [, show = K::...] [, effect = BITS] [, lookups] [, read = EXPR])]
 //! ```
 //!
 //! - `"storedKey"`: the stored key, also the name for changes by name unless `name` overrides it or
 //!   `hidden` removes it;
 //! - `CODEC`: a `codec::Codec` for the field's type;
-//! - `show`: what a client offers (`codec::K`); omitted when not offered; `show = level` is a level over
+//! - `show`: what a client offers (`codec::K`); omitted when not offered; `switch` reads a bool and `level` uses
 //!   the range the codec holds it in;
 //! - `effect`: `settings_store` effect bits;
-//! - `lookups`: an online lookup switch (see `codec::Row::lookups`);
+//! - `lookups`: reads off while the master switch is off, and turning it on enables the master switch;
+//! - `read`: whether a switch reads on, from the settings `p`, when more than its own field decides;
 //! - `sound` (`sound = other_name`): part of `SoundSettings`, `effects`: of its `SoundEffects`, for the
 //!   generated `sound`, `with_sound`, `effects` and `SoundEffects::held`.
 //!
@@ -22,55 +23,9 @@ use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::{parse_macro_input, Data, DeriveInput, Expr, Fields, Ident, LitStr, Token};
 
-struct Setting {
-    key: LitStr,
-    codec: Expr,
-    default: Option<Expr>,
-    name: Option<LitStr>,
-    hidden: bool,
-    show: Option<Expr>,
-    effect: Option<Expr>,
-    lookups: bool,
-    /// Part of `SoundSettings`, under another name if given.
-    sound: Option<Option<Ident>>,
-    effects: bool,
-}
-
-impl Parse for Setting {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        let key: LitStr = input.parse()?;
-        input.parse::<Token![,]>()?;
-        let codec: Expr = input.parse()?;
-        let mut s = Setting { key, codec, default: None, name: None, hidden: false, show: None, effect: None, lookups: false, sound: None, effects: false };
-        while !input.is_empty() {
-            input.parse::<Token![,]>()?;
-            if input.is_empty() {
-                break;
-            }
-            let word: Ident = input.parse()?;
-            match word.to_string().as_str() {
-                "hidden" => s.hidden = true,
-                "lookups" => s.lookups = true,
-                "effects" => s.effects = true,
-                "sound" if input.peek(Token![=]) => {
-                    input.parse::<Token![=]>()?;
-                    s.sound = Some(Some(input.parse()?));
-                }
-                "sound" => s.sound = Some(None),
-                "default" | "name" | "show" | "effect" => {
-                    input.parse::<Token![=]>()?;
-                    match word.to_string().as_str() {
-                        "default" => s.default = Some(input.parse()?),
-                        "name" => s.name = Some(input.parse()?),
-                        "show" => s.show = Some(input.parse()?),
-                        _ => s.effect = Some(input.parse()?),
-                    }
-                }
-                other => return Err(syn::Error::new(word.span(), format!("unknown setting part `{other}`"))),
-            }
-        }
-        Ok(s)
-    }
+fn assigned<T: Parse>(input: ParseStream) -> syn::Result<T> {
+    input.parse::<Token![=]>()?;
+    input.parse()
 }
 
 #[proc_macro_derive(Settings, attributes(setting))]
@@ -113,7 +68,7 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let ty = &input.ident;
     let Data::Struct(data) = &input.data else { return Err(syn::Error::new_spanned(ty, "settings are a struct")) };
     let Fields::Named(fields) = &data.fields else { return Err(syn::Error::new_spanned(ty, "settings have named fields")) };
-    let (mut defaults, mut rows) = (Vec::new(), Vec::new());
+    let (mut defaults, mut loaded, mut rows) = (Vec::new(), Vec::new(), Vec::new());
     let (mut sound, mut to_sound, mut effects, mut to_effects, mut held) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for f in &fields.named {
         let field = f.ident.as_ref().unwrap();
@@ -123,48 +78,84 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             .iter()
             .find(|a| a.path().is_ident("setting"))
             .ok_or_else(|| syn::Error::new_spanned(field, "every setting needs its #[setting(...)] line"))?;
-        let s: Setting = attr.parse_args()?;
-        let default = s.default.as_ref().ok_or_else(|| syn::Error::new_spanned(attr, "a setting needs its `default`"))?;
-        defaults.push(quote! { #field: #default });
-        if let Some(named) = &s.sound {
-            let part = named.as_ref().unwrap_or(field);
-            sound.push(quote! { #part: self.#field.clone() });
-            to_sound.push(quote! { #field: s.#part });
-        }
-        let Setting { key, codec, show, effect, lookups, .. } = &s;
-        if s.effects {
-            effects.push(quote! { #field: self.#field.clone() });
-            to_effects.push(quote! { #field: s.effects.#field });
-            held.push(quote! { #field: crate::codec::Codec::<#fty>::hold(&#codec, self.#field) });
-        }
-        let name = match (&s.name, s.hidden) {
-            (_, true) => quote! { None },
-            (Some(n), false) => quote! { Some(#n) },
-            (None, false) => quote! { Some(#key) },
-        };
-        let show = match show {
-            None => quote! { None },
-            Some(Expr::Path(p)) if p.path.is_ident("level") => quote! { Some(crate::codec::K::level(#codec)) },
-            Some(e) => quote! { Some(#e) },
-        };
-        let effect = effect.as_ref().map_or_else(|| quote! { 0 }, |e| quote! { #e });
-        rows.push(quote! {
-            crate::codec::Row {
-                key: #key,
-                name: #name,
-                spec: #show,
-                effect: #effect,
-                lookups: #lookups,
-                load: |p, r| p.#field = crate::codec::Codec::<#fty>::load(&#codec, r, #key, p.#field.clone()),
-                save: |p, out| crate::codec::Codec::<#fty>::save(&#codec, &p.#field, #key, out),
-                set: |p, v| {
-                    p.#field = crate::codec::Codec::<#fty>::set(&#codec, v, &p.#field)?;
-                    Some(())
-                },
-                show: |p| crate::codec::Codec::<#fty>::show(&#codec, &p.#field),
-                changed: |a, b| a.#field != b.#field,
+        let row = attr.parse_args_with(|input: ParseStream| {
+            let key: LitStr = input.parse()?;
+            input.parse::<Token![,]>()?;
+            let codec: Expr = input.parse()?;
+            let mut name = Some(key.clone());
+            let mut default = None::<Expr>;
+            let mut show = None;
+            let mut effect = None::<Expr>;
+            let mut lookups = false;
+            let mut read = None::<Expr>;
+            while !input.is_empty() {
+                input.parse::<Token![,]>()?;
+                if input.is_empty() {
+                    break;
+                }
+                let word: Ident = input.parse()?;
+                match word.to_string().as_str() {
+                    "hidden" => name = None,
+                    "name" => name = Some(assigned(input)?),
+                    "default" => default = Some(assigned(input)?),
+                    "effect" => effect = Some(assigned(input)?),
+                    "show" => show = Some(assigned(input)?),
+                    "lookups" => lookups = true,
+                    "read" => read = Some(assigned(input)?),
+                    "sound" => {
+                        let part = if input.peek(Token![=]) { assigned(input)? } else { field.clone() };
+                        sound.push(quote! { #part: self.#field.clone() });
+                        to_sound.push(quote! { #field: s.#part });
+                    }
+                    "effects" => {
+                        effects.push(quote! { #field: self.#field.clone() });
+                        to_effects.push(quote! { #field: s.effects.#field });
+                        held.push(quote! { #field: crate::codec::Codec::<#fty>::hold(&#codec, self.#field) });
+                    }
+                    other => return Err(syn::Error::new(word.span(), format!("unknown setting part `{other}`"))),
+                }
             }
-        });
+            let default = default.ok_or_else(|| syn::Error::new_spanned(attr, "a setting needs its `default`"))?;
+            defaults.push(quote! { #field: #default });
+            loaded.push(quote! { #field: crate::codec::Codec::<#fty>::load(&#codec, raw, #key, #default) });
+            let name = name.map_or_else(|| quote! { None }, |n| quote! { Some(#n) });
+            let derived = lookups || read.is_some();
+            let read = match read {
+                Some(read) => quote! { #read },
+                None if lookups => quote! { p.third_party_lookups && p.#field },
+                None => quote! { p.#field },
+            };
+            let show = match show {
+                None => quote! { None },
+                Some(Expr::Path(p)) if p.path.is_ident("switch") => quote! { Some(crate::codec::K::Switch(|p| #read)) },
+                Some(Expr::Path(p)) if p.path.is_ident("level") => quote! { Some(crate::codec::K::level(#codec, |p| #read)) },
+                Some(e) => quote! { Some(#e) },
+            };
+            let effect = effect.map_or_else(|| quote! { 0 }, |e| quote! { #e });
+            let enable = lookups.then(|| quote! { p.third_party_lookups |= p.#field; });
+            let value = if derived {
+                quote! { (#read).to_string() }
+            } else {
+                quote! { crate::codec::Codec::<#fty>::show(&#codec, &p.#field) }
+            };
+            Ok(quote! {
+                crate::codec::Row {
+                    key: #key,
+                    name: #name,
+                    spec: #show,
+                    effect: #effect,
+                    save: |p, out| crate::codec::Codec::<#fty>::save(&#codec, &p.#field, #key, out),
+                    set: |p, v| {
+                        p.#field = crate::codec::Codec::<#fty>::set(&#codec, v, &p.#field)?;
+                        #enable
+                        Some(())
+                    },
+                    show: |p| #value,
+                    changed: |a, b| a.#field != b.#field,
+                }
+            })
+        })?;
+        rows.push(row);
     }
     Ok(quote! {
         impl Default for #ty {
@@ -178,6 +169,10 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
 
         #[allow(clippy::clone_on_copy)]
         impl #ty {
+            fn loaded(raw: &crate::codec::Raw) -> Self {
+                Self { #(#loaded,)* }
+            }
+
             /// The part of the settings a sound profile remembers.
             pub fn sound(&self) -> crate::settings::SoundSettings {
                 crate::settings::SoundSettings { #(#sound,)* effects: self.effects() }

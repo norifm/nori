@@ -15,7 +15,7 @@ use nori_core::{
 use nori_engine::{ByteSource, Cancel};
 use ring::{digest, signature};
 
-use crate::i18n_gen::tr;
+use nori_words::tr;
 use crate::session::{Msg, Tx};
 use crate::AppWindow;
 

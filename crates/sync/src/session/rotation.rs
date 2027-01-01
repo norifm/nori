@@ -1,7 +1,7 @@
 //! The relay commits exactly one transition for an old room. Knowing the old
 //! group key lets a device read the transition, but not any other device's box.
 use super::*;
-use crate::keys::{b64, unb64, LockKey};
+use crate::keys::{unb64, LockKey};
 use crate::book::{Destination, GroupMerge};
 
 /// Keep the original string on the wire for removals. A merge assigns fresh member IDs
@@ -34,11 +34,23 @@ pub(super) struct Rotation {
     change: Transition,
     keys: BTreeMap<String, String>,
     names: BTreeMap<String, String>,
-    boxes: BTreeMap<String, String>,
+    #[serde(deserialize_with = "read_boxes")]
+    boxes: BTreeMap<String, Vec<u8>>,
+}
+
+/// Retired rooms are immutable. Devices returning after an upgrade may still find a JSON handoff.
+fn read_boxes<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<BTreeMap<String, Vec<u8>>, D::Error> {
+    if !reader.is_human_readable() {
+        return BTreeMap::deserialize(reader);
+    }
+    let old = BTreeMap::<String, String>::deserialize(reader)?;
+    // A damaged box must still count in the roster, but can never open for its recipient.
+    Ok(old.into_iter().map(|(id, text)| (id, unb64(&text).unwrap_or_default())).collect())
 }
 
 impl Rotation {
     fn info(&self, room: &RoomName, recipient: &str) -> Vec<u8> {
+        // These exact bytes are HPKE context, independent of the handoff's storage format.
         serde_json::to_vec(&("nori rotate 1", room.as_str(), &self.keep, &self.sender, &self.change, &self.keys, &self.names, recipient)).expect("rotation context serializes")
     }
 
@@ -71,9 +83,11 @@ impl Rotation {
         for (device, key) in &self.keys {
             let public = LockKey::from_text(key)?;
             let sealed = public.seal(next.text().as_bytes(), &self.info(&room, device), Some(&lock))?;
-            self.boxes.insert(device.clone(), b64(&sealed));
+            self.boxes.insert(device.clone(), sealed);
         }
-        let blob = group.key.seal(Sealed::Rotation, &serde_json::to_vec(&self).ok()?);
+        let mut plain = Vec::new();
+        self.serialize(&mut rmp_serde::Serializer::new(&mut plain).with_struct_map().with_bytes(rmp_serde::config::BytesMode::ForceIterables)).ok()?;
+        let blob = group.key.seal(Sealed::Rotation, &plain);
         (blob.len() <= PAYLOAD_MOST).then_some(blob)
     }
 
@@ -94,8 +108,7 @@ impl Rotation {
         {
             return None;
         }
-        let sealed = unb64(self.boxes.get(me)?)?;
-        let plain = lock.open(&sealed, &self.info(&key.room(), me), Some(&sender))?;
+        let plain = lock.open(self.boxes.get(me)?, &self.info(&key.room(), me), Some(&sender))?;
         GroupKey::from_text(std::str::from_utf8(&plain).ok()?)
     }
 }
@@ -103,7 +116,7 @@ impl Rotation {
 /// The key the group with `key` went on under, from the handoff `blob` in its old room: for its device `me`
 /// with `seed`, if that one is still counted in.
 pub(crate) fn rotated(key: &GroupKey, me: &str, seed: &GroupKey, pins: &BTreeMap<String, String>, blob: &[u8]) -> Option<(GroupKey, String)> {
-    let rotation: Rotation = serde_json::from_slice(&key.open(Sealed::Rotation, blob)?).ok()?;
+    let rotation: Rotation = stored(&key.open(Sealed::Rotation, blob)?)?;
     Some((rotation.open_as(key, me, seed, pins)?, rotation.change.member(me)))
 }
 
@@ -161,7 +174,7 @@ impl Session {
 
     pub(super) fn retired(&mut self, relay: &dyn Relay, blob: &[u8], servers: Profiles<'_>, here: &Here, now_ms: i64) -> Outcome {
         let mut out = Outcome::default();
-        let Some(mut rotation) = self.key().open(Sealed::Rotation, blob).and_then(|plain| serde_json::from_slice::<Rotation>(&plain).ok()) else {
+        let Some(mut rotation) = self.key().open(Sealed::Rotation, blob).and_then(|plain| stored::<Rotation>(&plain)) else {
             return out;
         };
         let me = self.group().device.clone();
@@ -239,8 +252,18 @@ impl Session {
 mod tests {
     use super::*;
     use crate::hub::Hub;
-    use crate::profile::tests::phone;
+    use crate::profile::tests::{navidrome, phone, youtube};
     use crate::testing::{pair, settle, Device};
+
+    /// The handoff `blob` as nori wrote it before MessagePack.
+    fn as_json(key: &GroupKey, blob: &[u8]) -> Vec<u8> {
+        let rotation: Rotation = crate::packed::decode(&key.open(Sealed::Rotation, blob).unwrap()).unwrap();
+        let mut json = serde_json::to_value(&rotation).unwrap();
+        for (device, sealed) in &rotation.boxes {
+            json["boxes"][device] = crate::keys::b64(sealed).into();
+        }
+        key.seal(Sealed::Rotation, &serde_json::to_vec(&json).unwrap())
+    }
 
     #[test]
     fn old_group_and_removed_private_key_cannot_open_even_a_relabelled_box() {
@@ -253,17 +276,47 @@ mod tests {
         let removed = b.session().group();
         let mut blob = Rotation::seal(sender, &removed.device, false).unwrap();
         let plain = removed.key.open(Sealed::Rotation, &blob).unwrap();
-        let mut change: Rotation = serde_json::from_slice(&plain).unwrap();
+        let mut change: Rotation = crate::packed::decode(&plain).unwrap();
         assert!(!change.boxes.contains_key(&removed.device));
         let next = change.open(sender).unwrap();
-        let ciphertext = unb64(change.boxes.get(&sender.device).unwrap()).unwrap();
+        let ciphertext = change.boxes.get(&sender.device).unwrap();
         let info = change.info(&removed.key.room(), &sender.device);
         let public = sender.seed.device_lock();
-        assert!(removed.seed.device_lock().open(&ciphertext, &info, Some(public.key())).is_none());
-        assert!(!String::from_utf8(plain).unwrap().contains(&next.text()));
+        assert!(removed.seed.device_lock().open(ciphertext, &info, Some(public.key())).is_none());
+        let text = next.text();
+        assert!(!plain.windows(text.len()).any(|window| window == text.as_bytes()));
+        // A device that was offline when the room retired can still follow its old handoff.
+        let old = as_json(&sender.key, &blob);
+        assert_eq!(rotated(&sender.key, &sender.device, &sender.seed, &sender.pins, &old), Some((next, sender.device.clone())));
+        assert!(rotated(&removed.key, &removed.device, &removed.seed, &removed.pins, &old).is_none());
         change.change = Transition::Remove("other".into());
         assert!(change.open(sender).is_none());
         blob[0] ^= 1;
         assert!(sender.key.open(Sealed::Rotation, &blob).is_none());
+    }
+
+    #[test]
+    fn a_merge_handoff_opens_the_same_from_either_format() {
+        let hub = Hub::new(0);
+        let mut a = Device::new(&hub, "A", phone(), vec![navidrome("a", "https://music.example"), youtube("y")]);
+        let mut b = Device::new(&hub, "B", phone(), vec![]);
+        pair(&mut a, &mut b, 0);
+        settle(&mut [&mut a, &mut b], 0);
+        // Its removal marker has to survive the format, as it is part of what each box is sealed with.
+        a.edit(1, |servers| { servers.pop(); });
+        settle(&mut [&mut a, &mut b], 1);
+        let (session, me) = (a.session(), b.session().group());
+        let group = session.group();
+        let keys = group.roster();
+        let names = keys.keys().map(|id| (id.clone(), "name".to_string())).collect();
+        let devices = keys.keys().map(|id| (id.clone(), format!("new {id}"))).collect();
+        let book = &session.kept.book;
+        let change = Transition::Merge { devices, profiles: Box::new(book.group_merge(book.destination())) };
+        let keep = KeepCopy { replaces: Some([200; 32]), ..group.keep.clone() };
+        let next = GroupKey::new();
+        let blob = Rotation { keep, sender: group.device.clone(), change, keys, names, boxes: BTreeMap::new() }.boxes_for(group, &next).unwrap();
+        for blob in [as_json(&group.key, &blob), blob] {
+            assert_eq!(rotated(&me.key, &me.device, &me.seed, &me.pins, &blob), Some((next.clone(), format!("new {}", me.device))));
+        }
     }
 }

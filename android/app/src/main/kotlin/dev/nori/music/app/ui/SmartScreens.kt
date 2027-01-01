@@ -42,6 +42,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -69,7 +70,9 @@ import dev.nori.music.app.vm.MixViewModel
 import dev.nori.music.app.vm.MixCard
 import androidx.compose.foundation.layout.fillMaxSize
 
+import dev.nori.music.ffi.library.SmartEdit
 import dev.nori.music.ffi.library.SmartEditGroup
+import dev.nori.music.ffi.library.SmartPage
 import dev.nori.music.ffi.library.SmartEditRule
 import dev.nori.music.ffi.library.StatKind
 import dev.nori.music.ffi.library.ServerHistory
@@ -279,10 +282,8 @@ fun SmartList(vm: SmartViewModel = viewModel()) {
 
 @Composable
 fun SmartScreen(id: String, actions: ActionsViewModel, vm: SmartViewModel = viewModel()) {
-    val saved by vm.saved.collectAsStateWithLifecycle()
-    val playlist = remember(id, saved) { vm.find(id) }
-    LaunchedEffect(playlist?.json) { playlist?.let { vm.open(it.json) } }
-    val load by vm.songs.collectAsStateWithLifecycle()
+    val version by vm.version.collectAsStateWithLifecycle()
+    val load by produceState<Load<SmartPage>>(Load.Loading, id, version) { value = vm.open(id) }
     val nav = LocalNav.current
     val list = rememberSongListState(actions)
     val from = remember(id) { dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SMART, id) }
@@ -292,7 +293,7 @@ fun SmartScreen(id: String, actions: ActionsViewModel, vm: SmartViewModel = view
         val any = page.songs.isNotEmpty()
         HeroPage(
             coverUrl = null,
-            title = remember(playlist, say) { playlist?.let(say::smartName) ?: say.smartPlaylist },
+            title = remember(page.playlist, say) { say.smartName(page.playlist) },
             onPlay = if (any) { { actions.play(page.songs, from = from) } } else null,
             onShuffle = if (any) { { actions.shuffle(page.songs, from) } } else null,
             queue = remember(from) { dev.nori.music.ffi.library.PageQueue(from) },
@@ -358,18 +359,20 @@ private fun RuleRows(rules: List<SmartEditRule>, change: (List<SmartEditRule>) -
 
 @Composable
 fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
-    val saved by vm.saved.collectAsStateWithLifecycle()
-    SaidFailures(vm.failures)
-    val nav = LocalNav.current
-    // What the form opens with, and every change to its rules, are the core's (`smart/draft.rs`).
-    val opened = remember(id, saved.isEmpty()) { dev.nori.music.ffi.library.smartEditOpen(vm.find(id)?.let { it.copy(name = say.smartName(it)) }) }
-    if (opened == null || (id.isNotEmpty() && vm.find(id) == null)) {
-        Column(Modifier.underStatusBar().padding(top = LocalStatusRoom.current)) {
+    val load by produceState<Load<SmartEdit>>(Load.Loading, id) { value = vm.edit(id) }
+    when (val read = load) {
+        Load.Loading -> Unit
+        is Load.Ready -> SmartForm(read.data, vm)
+        is Load.Failed -> Column(Modifier.underStatusBar().padding(top = LocalStatusRoom.current)) {
             LargeTitle(say.smartPlaylist) {}
-            Text(say.unreadableSmart, Modifier.padding(Space.gutter))
+            Text(read.message, Modifier.padding(Space.gutter))
         }
-        return
     }
+}
+
+@Composable
+private fun SmartForm(opened: SmartEdit, vm: SmartViewModel) {
+    val nav = LocalNav.current
     var draft by rememberKept(opened) { opened }
     // Changes are not dropped by a stray back: back asks first.
     val changed = draft != opened
@@ -389,7 +392,7 @@ fun SmartEditScreen(id: String, vm: SmartViewModel = viewModel()) {
     val numbers = remember { androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number) }
     Column(Modifier.underStatusBar().verticalScroll(rememberScrollState()).padding(top = LocalStatusRoom.current, bottom = 24.dp + LocalChromeInset.current)) {
         LargeTitle(say.smartPlaylist) {
-            TextAction(say.save, { error = vm.save(draft) { nav.back() } })
+            TextAction(say.save, { vm.save(draft, { error = it }) { nav.back() } })
         }
         error?.let { Text(it, Modifier.padding(Space.gutter), color = MaterialTheme.colorScheme.error) }
         GroupCard(Modifier.padding(top = 8.dp)) {
@@ -725,7 +728,7 @@ private fun Rankings(
                     if (artwork) Cover(vm.cover(song.coverArt, CoverSize.ROW), 40.dp, mark = song.source)
                 },
                 // A ranking can include hidden provider tracks. A tap requests only this song.
-                onClick = { if (actions.tap(listOf(song), 0, playing = current)) sheet.open() },
+                onClick = { if (actions.tap(listOf(song), 0, from = null, playing = song.takeIf { current })) sheet.open() },
                 onLongClick = { state.menu(song) },
             )
         }

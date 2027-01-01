@@ -7,25 +7,27 @@
 #include "nori_ios.h"
 #include "NoriAudio.h"
 
-/// Answers `ask` (JSON, crates/ios/src/phone/mod.rs's `Ask`) over the app's data in `data_dir`, as JSON to
-/// free: {value}, {error, detail} with a NORI_LOGIN_ code, or {refused, detail}. Blocks.
-char *nori_ios_phone(const char *data_dir, const char *ask);
+/// Consumes and answers `ask` (crates/ios/src/phone/mod.rs's `Ask`) over the app's data in `data_dir`, as an
+/// owned result: {value}, {error, detail} with a NORI_LOGIN_ code, or {refused, detail}. Blocks.
+NoriValue *nori_ios_phone(const char *data_dir, NoriValue *ask);
+/// The same for an ask without fields, by name alone.
+NoriValue *nori_ios_phone_named(const char *data_dir, const char *name);
 
 /// Looks for `kind` on the local network while `on` is 1, for the plugins.
 typedef void (*NoriBrowseServicesFn)(const char *kind, int32_t on);
 void nori_ios_on_services(NoriBrowseServicesFn browse);
 
-/// What the player's page is drawn with (crates/ios/src/phone/player.rs). The stage every client shares, as
-/// JSON to free: timings, curves and gradient stops, read once.
-char *nori_ios_stage(void);
+/// What the player's page is drawn with (crates/ios/src/phone/player.rs). Read the shared stage once
+/// for timings, curves and gradient stops. The result is owned.
+NoriValue *nori_ios_stage(void);
 /// A page's table of colors: `nori_ios_dress_len` ARGB numbers in the order of crates/look/src/dress.rs, for a
 /// page without a cover. A cover's comes with its page colors (`table` of `nori_ios_cover_look`).
 uint32_t nori_ios_dress_len(void);
 void nori_ios_dress(const NoriPalette *palette, uint32_t *out);
 /// The 4x5 color matrix that tints a sleeve's blurred foot on a white, cream or black page; 0 for none.
 int32_t nori_ios_band_matrix(const uint32_t *table, float *out);
-/// The songs a skip either way goes to, as JSON to free: {before, after, restarts}.
-char *nori_ios_beside(void);
+/// The songs a skip either way goes to, owned: {before, after, restarts}.
+NoriValue *nori_ios_beside(void);
 
 /// The lyrics shown a step sooner (1) or later (-1), or back as the check timed them (0).
 void nori_ios_lyrics_nudge(int32_t dir);

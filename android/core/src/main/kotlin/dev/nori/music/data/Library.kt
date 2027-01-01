@@ -17,8 +17,10 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import dev.nori.music.ffi.Page
 import dev.nori.music.ffi.PageShown
+import dev.nori.music.ffi.HomeRowShown
 import dev.nori.music.ffi.PlaylistChange
 import dev.nori.music.ffi.PlaylistChanged
+import dev.nori.music.ffi.ShelfItems
 import dev.nori.music.ffi.SearchObserver
 import dev.nori.music.ffi.SearchSession
 import dev.nori.music.ffi.library.SearchView
@@ -47,11 +49,6 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
-
-/** What can be starred. The marks are kept per kind by the core (`stars.rs`), each item by its key. */
-enum class StarKind(internal val target: Starrable) {
-    SONG(Starrable.SONG), ALBUM(Starrable.ALBUM), ARTIST(Starrable.ARTIST), PLAYLIST(Starrable.PLAYLIST),
-}
 
 /** How the app sizes, names and keeps artwork (the core's `cover_rules`), read once. */
 object Covers {
@@ -110,8 +107,8 @@ class Library(
      * one call, asked again whenever [starsVersion] moves. It takes locks in the core, no I/O. Each as its
      * record says while the profile does not open.
      */
-    suspend fun seals(kind: StarKind, items: List<SealAsk>): List<Boolean> = withContext(Dispatchers.IO) {
-        dev.nori.music.logged("seals") { core.seals(kind.target, items) } ?: items.map { it.record }
+    suspend fun seals(kind: Starrable, items: List<SealAsk>): List<Boolean> = withContext(Dispatchers.IO) {
+        dev.nori.music.logged("seals") { core.seals(kind, items) } ?: items.map { it.record }
     }
 
     /**
@@ -179,7 +176,7 @@ class Library(
         val observer = object : SearchObserver {
             override fun show(view: SearchView) { trySend(view) }
         }
-        lifted { session.askShowing(client, query, observer) }?.let { send(it) }
+        session.askShowing(client, query, observer)?.let { send(it) }
     }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
 
     /** The server's next page of [kind] for the search [session] shows: its loading view, then the page added. */
@@ -310,11 +307,11 @@ class Library(
     private val _smartVersion = MutableStateFlow(0)
     /** Bumped as a smart playlist is made, changed or deleted, so each page of them reads again. */
     val smartVersion: StateFlow<Int> = _smartVersion.asStateFlow()
-    suspend fun smartSave(id: String, name: String, json: String): String =
-        withContext(Dispatchers.IO) { core.smartSave(id, name, json) }.also { _smartVersion.update { it + 1 } }
+    suspend fun smartEdit(id: String) = withContext(Dispatchers.IO) { core.smartEdit(id) }
+    suspend fun smartSave(draft: dev.nori.music.ffi.library.SmartEdit): String =
+        withContext(Dispatchers.IO) { core.smartSave(draft) }.also { _smartVersion.update { it + 1 } }
     suspend fun smartDelete(id: String) = withContext(Dispatchers.IO) { core.smartDelete(id) }.also { _smartVersion.update { it + 1 } }
-    suspend fun smartPage(json: String): dev.nori.music.ffi.library.SmartPage =
-        withContext(Dispatchers.IO) { core.smartPage(json, sizes.smartSongs) }
+    suspend fun smartPage(id: String) = withContext(Dispatchers.IO) { core.smartPage(id, sizes.smartSongs) }
 
 
     /** Sorted pages of the offline index: the "all songs" and "by decade" lists. */
@@ -383,9 +380,13 @@ class Library(
     suspend fun homeKept(rows: List<dev.nori.music.ffi.settings.HomeRow>, mixes: Boolean): dev.nori.music.ffi.HomeKept =
         withContext(Dispatchers.IO) { lifted { client.homeKept(rows, mixes) } }
 
-    /** Page [offset] entries into [row]'s full view in offline mode, from the downloads (the core's `home_row_downloaded`); null past its end. */
-    suspend fun homeRowDownloaded(row: dev.nori.music.ffi.settings.HomeRow, offset: Int): dev.nori.music.ffi.ShelfItems? =
-        withContext(Dispatchers.IO) { lifted { client.homeRowDownloaded(row, offset.toUInt()) } }
+    /** Each answer for [offset] in the full Home row, with whether another page follows. */
+    fun homeRow(row: dev.nori.music.ffi.settings.HomeRow, offset: Int): Flow<Pair<ShelfItems, Boolean>> = channelFlow {
+        val shown = object : HomeRowShown {
+            override fun show(items: ShelfItems, more: Boolean) { trySend(items to more) }
+        }
+        lifted { client.homeRowShowing(row, offset.toUInt(), shown) }
+    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
 
     /** [offer] was taken or turned down: the same queue is not offered again. Main thread: nothing while the profile is not open. */
     fun queueOfferDone(offer: dev.nori.music.ffi.library.QueueOffer) {
@@ -402,12 +403,12 @@ class Library(
     /** Replays queued writes. Stops at the first network failure; a write the server rejects is dropped. */
     suspend fun flushPending() = withContext(Dispatchers.IO) { lifted { client.flushPending() } }
 
-    suspend fun star(kind: StarKind, id: String, on: Boolean, source: String?) =
+    suspend fun star(kind: Starrable, id: String, on: Boolean, source: String?) =
         star(kind, on) { ItemKey(source, id) }
 
     /** Route and reserve in one turn on the remote worker. Only the write leaves for IO.
      * [local] returns null when another device handles the press or the source is ambiguous. */
-    internal suspend fun star(kind: StarKind, on: Boolean, local: (Client) -> ItemKey?) {
+    internal suspend fun star(kind: Starrable, on: Boolean, local: (Client) -> ItemKey?) {
         val opened = clientNow()
         var starred: Pair<Client, ItemKey>? = null
         withContext(favoriteCalls()) {
@@ -415,16 +416,16 @@ class Library(
             if (owner !== clientNow()) return@withContext
             val key = local(owner) ?: return@withContext
             starred = owner to key
-            lifted { owner.prepareStar(key.source, kind.target, key.id, on, sealsMoved) }.use { press ->
+            lifted { owner.prepareStar(key.source, kind, key.id, on, sealsMoved) }.use { press ->
                 withContext(Dispatchers.IO) { lifted { press.send() } }
             }
             // Now the server has it, so the lists that come from it can be asked again.
             _starsVersion.update { it + 1 }
-            if (kind == StarKind.PLAYLIST) _playlistsVersion.update { it + 1 }
+            if (kind == Starrable.PLAYLIST) _playlistsVersion.update { it + 1 }
         }
         val (owner, key) = starred ?: return
         // The heart stands; favorites not brought up to date now are at the next look ([syncKept]).
-        if (kind == StarKind.SONG) withContext(Dispatchers.IO) {
+        if (kind == Starrable.SONG) withContext(Dispatchers.IO) {
             runCatching { owner.keptFavoritesWritten(key.source) }.onSuccess { keptChanged(owner, it) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
         }
     }
@@ -554,13 +555,9 @@ class Library(
     suspend fun albumsFiltered(sort: AlbumSort, reversed: Boolean, starredOnly: Boolean, filter: dev.nori.music.ffi.library.LibraryFilter, offset: Int, size: Int): List<Album> =
         withContext(Dispatchers.IO) { core.albumsFiltered(sort, reversed, starredOnly, filter, offset.toUInt(), size.toUInt()) }
 
-    /** Metadata filter values present in the offline index for Albums ([albums]) or Songs (![albums]). */
-    suspend fun libraryFacets(albums: Boolean): dev.nori.music.ffi.library.LibraryFacets =
-        withContext(Dispatchers.IO) { core.libraryFacets(albums) }
-
-    /** [libraryFacets] of the items of a page locked to [scope], its locked genre left out (the core's `library_facets_in`). */
-    suspend fun libraryFacetsIn(albums: Boolean, scope: dev.nori.music.ffi.library.LibraryFilter): dev.nori.music.ffi.library.LibraryFacets =
-        withContext(Dispatchers.IO) { core.libraryFacetsIn(albums, scope) }
+    /** One read for the whole filter menu, optionally within a genre or decade. */
+    suspend fun filterChoices(albums: Boolean, scope: dev.nori.music.ffi.library.LibraryFilter?) =
+        withContext(Dispatchers.IO) { core.filterChoices(albums, scope) }
 
     suspend fun sync(): IngestStats = withContext(Dispatchers.IO) { sync(client, automatic = false) }
 

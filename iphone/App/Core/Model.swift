@@ -43,8 +43,6 @@ struct Item {
     let artistId: String
     /// A mix tile's covers, up to four.
     let covers: [String]
-    /// A running download: whole percent (-1 unknown), bytes a second (0 unknown), seconds left (-1).
-    let progress: (percent: Int, speed: Int, left: Int)?
     /// An album's artist; in a jam's queue, who asked for the song, where someone did.
     let by: String
     /// Added to the queue by hand.
@@ -61,7 +59,6 @@ struct Item {
         line = d["line"] as? String
         hand = d["hand"] as? Bool ?? false
         downloadFailure = (d["downloadFailure"] as? Int32).map { ($0, d["downloadDetail"] as? String) }
-        progress = (d["pct"] as? Int).map { ($0, d["bps"] as? Int ?? 0, d["eta"] as? Int ?? -1) }
         covers = d["covers"] as? [String] ?? []
         kind = d["k"] as? String ?? ""
         id = d["id"] as? String ?? ""
@@ -325,7 +322,7 @@ struct Jam {
         if pausedHere { return Say.jamPausedHere }
         if musicWaits { return Say.waitingForServer }
         if !listsPeople { return Say.jamOutside(waits: note == 1) }
-        return listening == 0 ? "Jam · \(host) · \(Say.jamNotPlayingHere)" : Say.jamStrip(host, listeners.count)
+        return listening == 0 ? "Jam · \(host) · \(L("Not playing here"))" : Say.jamStrip(host, listeners.count)
     }
 }
 
@@ -354,11 +351,6 @@ struct JamCall: Equatable {
     @MainActor static var waiting: [JamCall] { Nori.shared.now.jam ? Nori.shared.jam?.calls ?? [] : HostedJam.shared.calls }
 }
 
-func json(_ text: UnsafePointer<CChar>) -> [String: Any] {
-    let data = Data(bytes: text, count: strlen(text))
-    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-}
-
 /// Reads a string this library hands out and frees it.
 func taken(_ p: UnsafeMutablePointer<CChar>?) -> String? {
     guard let p else { return nil }
@@ -367,15 +359,15 @@ func taken(_ p: UnsafeMutablePointer<CChar>?) -> String? {
     return s
 }
 
-func takenJSON(_ p: UnsafeMutablePointer<CChar>?) -> Any? {
-    guard let text = taken(p), let data = text.data(using: .utf8) else { return nil }
-    return try? JSONSerialization.jsonObject(with: data)
-}
+enum BridgeFailure: Error {
+    case unavailable
+    case network(Int32, String?)
+    case refused(String, String?)
 
-/// A failed action's code and safe detail. An absent code means the action could not start.
-struct BridgeFailure: Error {
-    let code: Int32?
-    let detail: String?
+    var refusal: String? {
+        if case .refused(let name, _) = self { return name }
+        return nil
+    }
 }
 
 /// Runs `work` off the main thread and hands its answer to `done` on it.
@@ -386,13 +378,13 @@ func off<T>(_ work: @escaping () -> T, _ done: @escaping (T) -> Void) {
     }
 }
 
-func takeAction<T>(_ p: UnsafeMutablePointer<CChar>?) -> Result<T, BridgeFailure> {
-    let answer = takenJSON(p) as? [String: Any] ?? [:]
-    if let code = answer["error"] as? Int32 {
-        return .failure(BridgeFailure(code: code, detail: answer["detail"] as? String))
-    }
-    if let value = answer["value"] as? T { return .success(value) }
-    return .failure(BridgeFailure(code: nil, detail: nil))
+func takeAction<T>(_ p: OpaquePointer?) -> Result<T, BridgeFailure> {
+    guard let answer = takenValue(p) as? [String: Any] else { return .failure(.unavailable) }
+    if let raw = answer["value"], let value = raw as? T { return .success(value) }
+    let detail = answer["detail"] as? String
+    if let code = answer["error"] as? Int32 { return .failure(.network(code, detail)) }
+    if let name = answer["refused"] as? String { return .failure(.refused(name, detail)) }
+    return .failure(.unavailable)
 }
 
 /// One AutoEQ curve as the library names it.
@@ -410,13 +402,6 @@ struct Curve {
         target = d["target"] as? String ?? ""
         path = d["path"] as? String ?? ""
     }
-
-    /// Calls `f` with the five fields as C strings, valid for the call.
-    func withC<R>(_ f: ([UnsafeMutablePointer<CChar>?]) -> R) -> R {
-        let c = [name, source, form, target, path].map { s in s.withCString { strdup($0) } }
-        defer { c.forEach { free($0) } }
-        return f(c)
-    }
 }
 
 /// What a profile's circle shows (`ProfileIcon` in the settings), by the id the core gives it.
@@ -428,5 +413,5 @@ enum ProfileIcon: String {
     case picture
 
     /// Every icon, in the picker's order.
-    static let all = (takenJSON(nori_ios_profile_icons()) as? [String] ?? []).compactMap(ProfileIcon.init(rawValue:))
+    static let all = (takenValue(nori_ios_profile_icons()) as? [String] ?? []).compactMap(ProfileIcon.init(rawValue:))
 }

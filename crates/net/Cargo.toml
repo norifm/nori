@@ -14,12 +14,12 @@ name = "nori_net"
 ffi = ["dep:uniffi", "nori-model/ffi"]
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
+serde.workspace = true
 uniffi = { workspace = true, optional = true }
 md-5 = "0.11"
 # A network error can be the database's (a write kept for later could not be stored).
-rusqlite = { version = "0.40", features = ["bundled", "functions"] }
+rusqlite = { workspace = true, features = ["bundled", "functions"] }
 # The platform's HTTP transport is an async foreign trait (uniffi generates it through async-trait).
-async-trait = "0.1"
+async-trait.workspace = true
 nori-model = { path = "../model" }
 nori-tasks = { path = "../tasks" }

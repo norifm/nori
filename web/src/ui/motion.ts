@@ -1,5 +1,6 @@
 // A page's newer answer replacing what it showed (Android's `itemMotion`): kept items move to their new
 // places, new ones fade in, gone ones fade out. nori's Motion setting (the `still` class) makes each direct.
+import { unpack } from "../records";
 import { flip } from "svelte/animate";
 import { fade, fly, slide } from "svelte/transition";
 import { ask } from "../rpc";
@@ -14,7 +15,7 @@ export let moveEase = (t: number) => t;
 let pageEase = (t: number) => t;
 
 export async function readMotion() {
-  const m = JSON.parse(await ask<string>("motion")) as typeof motion & { sheenMs: number; moveEase: number[]; pageEase: number[] };
+  const m = unpack(await ask("motion")) as typeof motion & { sheenMs: number; moveEase: number[]; pageEase: number[] };
   Object.assign(motion, { quickLoadMs: m.quickLoadMs, moveMs: m.moveMs, fadeMs: m.fadeMs, fadeOutMs: m.fadeOutMs, pageMs: m.pageMs, pageShift: m.pageShift });
   moveEase = bezier(m.moveEase);
   document.documentElement.style.setProperty("--move-ease", `cubic-bezier(${m.moveEase.join(",")})`);

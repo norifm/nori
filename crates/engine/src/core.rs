@@ -347,13 +347,13 @@ pub fn key_bit_rate(key: &str) -> Option<u32> {
         return None;
     }
     let q = key.rsplit_once(':')?.1;
-    let digits: String = q.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse::<u32>().ok().filter(|&n| n > 0)
+    let end = q.find(|c: char| !c.is_ascii_digit()).unwrap_or(q.len());
+    q[..end].parse::<u32>().ok().filter(|&n| n > 0)
 }
 
 impl CoreLibrary {
     fn locate_song(&self, id: &ItemKey, try_file: bool) -> Result<Located, String> {
-        let song = self.client.session().song(id);
+        let song = self.client.session().store(|store| store.song(id).cloned());
         let duration_ms = song.as_ref().map(|s| s.duration as i64 * 1000).filter(|&d| d > 0);
         // A download may be transcoded: the file says what it is.
         let downloaded = self.client.core().transfers().held().state(id) == transfers::HeldState::Done;
@@ -375,12 +375,11 @@ impl CoreLibrary {
         }
         // When streaming over a lower-quality download, song.suffix may reflect the probed download
         // (e.g. from the Downloads page) rather than the server's original file.
-        let hint = key_format(&target.key)
-            .or_else(|| (!downloaded).then(|| song.as_ref().map(|s| s.suffix.clone())).flatten())
-            .filter(|s| !s.is_empty());
+        let format = key_format(&target.key);
         let (url, bytes) = (target.url, checked_stream(&self.client, self.bytes.clone(), check));
         // A transcode (its key names the format) starts where it is asked to.
-        let from_second = key_format(&target.key).filter(|_| self.client.core().starts_transcodes()).map(|_| crate::FromSecond { url: url.clone(), bytes: bytes.clone() });
+        let from_second = (format.is_some() && self.client.core().starts_transcodes()).then(|| crate::FromSecond { url: url.clone(), bytes: bytes.clone() });
+        let hint = format.or_else(|| song.filter(|_| !downloaded).map(|s| s.suffix.clone())).filter(|s| !s.is_empty());
         let source = match &self.store {
             Some(store) => Source::Cached { url, bytes, store: store.clone(), key: target.key },
             None => Source::Url { url, bytes },
@@ -964,12 +963,20 @@ pub fn ahead_songs(fetch: Vec<nori_core::stream::Fetch>, next: &ItemKey) -> Vec<
 /// for it.
 pub fn measuring_ahead(analyses: &Arc<Analyses>, session: Arc<Session>) -> Takers {
     let analyses = analyses.clone();
-    Arc::new(move |song: &AheadSong| analyses.measure_as_it_comes(&song.id, key_format(&song.key).or_else(|| session.song(&song.id).map(|s| s.suffix)).as_deref(), true))
+    Arc::new(move |song: &AheadSong| analyses.measure_as_it_comes(&song.id, key_format(&song.key).or_else(|| suffix(&session, &song.id)).as_deref(), true))
 }
 
 /// What the planner and seek bar know of `id`, from `session`'s songs.
 pub fn about(session: &Session, id: &ItemKey) -> WindowSong {
-    nori_core::queue::window_song_of(session.song(id).as_ref(), id)
+    session.store(|s| nori_core::queue::window_song_of(s.song(id).map(Arc::as_ref), id))
+}
+
+fn suffix(session: &Session, id: &ItemKey) -> Option<String> {
+    session.store(|s| s.song(id).map(|song| song.suffix.clone()))
+}
+
+fn duration_ms(session: &Session, id: &ItemKey) -> i64 {
+    session.store(|s| s.song(id).map_or(0, |song| song.duration as i64 * 1000))
 }
 
 /// What the user agreed to when submitting these downloads, independent of the current network.
@@ -1471,7 +1478,7 @@ impl Downloader {
         let mut chunk = vec![0u8; DOWNLOAD_CHUNK];
         let mut output = crate::store::DownloadWriter::new(&self.store, part, &name, request_key.as_deref()).map_err(storage)?;
         // Measured as it downloads from the first byte; one taken up is measured from the disk later.
-        let hint = core.session.song(id).or_else(|| core.download_song(id)).map(|s| s.suffix).filter(|s| !s.is_empty());
+        let hint = suffix(&core.session, id).or_else(|| core.download_song(id).map(|s| s.suffix)).filter(|s| !s.is_empty());
         let mut taker = if output.size().map_err(storage)? == 0 { self.analyses.measure_download_as_it_comes(id, hint.as_deref()) } else { None };
         let (mut idle, mut locked) = (0, 0);
         // The furthest any connection got: a rangeless server's file starts over, so its size can shrink.
@@ -1617,7 +1624,7 @@ impl Shelf for StoreShelf {
             let key = client.resolve(id.clone(), false, on)?.key;
             self.store.peek(&key).map(|p| (key, p))
         })?;
-        let hint = key_format(&key).or_else(|| client.session().song(id).map(|s| s.suffix)).filter(|s| !s.is_empty());
+        let hint = key_format(&key).or_else(|| suffix(client.session(), id)).filter(|s| !s.is_empty());
         Some(Whole { files: vec![path], hint })
     }
 }
@@ -2618,7 +2625,7 @@ impl Analyses {
         if !self.arrivals.lock().begin(id) {
             return None;
         }
-        let expected_ms = core.session.song(id).map_or(0, |s| s.duration as i64 * 1000);
+        let expected_ms = duration_ms(&core.session, id);
         let heard = AsItComes { id: id.clone(), core: core.clone(), analyses: self.clone(), expected_ms, light, stream: None, keeps_ends: ends, turn: None, keeps: false, ends: None, cpu_from: None };
         let listening = match &self.steps {
             Some(steps) => Some(Listening::on_turns(hint.map(str::to_string), Box::new(heard), steps)),

@@ -97,7 +97,7 @@ struct UpNextWidgetView: View {
                     }
                     .buttonStyle(.plain)
 
-                    PlaybackButton(playing: np.playing && snapshot.appRunning, appearance: app, size: 24)
+                    PlaybackButton(playing: np.playing, appearance: app, size: 24)
                 }
             }
 
@@ -112,7 +112,7 @@ struct UpNextWidgetView: View {
                     .foregroundStyle(app.secondaryInk)
                 Spacer(minLength: 0)
             } else {
-                queueList(rows: Array(snapshot.queue.upcoming.prefix(2)), app: app, coverSize: 32, showDuration: false)
+                queueList(rows: snapshot.queue.upcoming.prefix(2), app: app, coverSize: 32, showDuration: false)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -147,7 +147,7 @@ struct UpNextWidgetView: View {
                     }
 
                     HStack(spacing: 10) {
-                        PlaybackButton(playing: np.playing && snapshot.appRunning, appearance: app, size: 26)
+                        PlaybackButton(playing: np.playing, appearance: app, size: 26)
                         widgetButton(intent: NextTrackIntent()) {
                             NoriGlyph(Iconoir.forwardSolid, size: 20)
                                 .foregroundStyle(app.primaryInk)
@@ -186,7 +186,7 @@ struct UpNextWidgetView: View {
                 } else {
                     GeometryReader { bounds in
                         let size = min(34, (bounds.size.height - 2 * WidgetSpacing.compact) / 3)
-                        queueList(rows: Array(snapshot.queue.upcoming.prefix(3)), app: app, coverSize: size, showDuration: false)
+                        queueList(rows: snapshot.queue.upcoming.prefix(3), app: app, coverSize: size, showDuration: false)
                     }
                 }
             }
@@ -227,7 +227,7 @@ struct UpNextWidgetView: View {
                     }
                     .buttonStyle(.plain)
 
-                    PlaybackButton(playing: np.playing && snapshot.appRunning, appearance: app, size: 32)
+                    PlaybackButton(playing: np.playing, appearance: app, size: 32)
                 }
             }
 
@@ -256,7 +256,7 @@ struct UpNextWidgetView: View {
             } else {
                 GeometryReader { bounds in
                     let size = min(42, (bounds.size.height - 4 * 10) / 5)
-                    queueList(rows: Array(snapshot.queue.upcoming.prefix(5)), app: app, coverSize: size, showDuration: true)
+                    queueList(rows: snapshot.queue.upcoming.prefix(5), app: app, coverSize: size, showDuration: true)
                 }
             }
         }
@@ -266,9 +266,9 @@ struct UpNextWidgetView: View {
 
     // MARK: - Queue
 
-    private func queueList(rows: [QueueRowSnapshot], app: NoriAppearance, coverSize: CGFloat, showDuration: Bool) -> some View {
+    private func queueList(rows: ArraySlice<QueueRowSnapshot>, app: NoriAppearance, coverSize: CGFloat, showDuration: Bool) -> some View {
         VStack(alignment: .leading, spacing: showDuration ? 10 : WidgetSpacing.compact) {
-            ForEach(Array(rows.enumerated()), id: \.element.id) { offset, row in
+            ForEach(rows) { row in
                 widgetButton(intent: JumpToQueueEntryIntent(revision: snapshot.queue.revision, index: row.index)) {
                     HStack(spacing: 8) {
                         NoriCoverView(
@@ -280,7 +280,7 @@ struct UpNextWidgetView: View {
 
                         VStack(alignment: .leading, spacing: 1) {
                             Text(row.title)
-                                .font(NoriFonts.body(showDuration ? 13 : 11.5, weight: offset == 0 ? .semibold : .medium))
+                                .font(NoriFonts.body(showDuration ? 13 : 11.5, weight: row.index == rows.first?.index ? .semibold : .medium))
                                 .minimumScaleFactor(0.9)
                                 .foregroundStyle(app.primaryInk)
                                 .lineLimit(1)
@@ -313,9 +313,9 @@ struct UpNextWidgetView: View {
                     .foregroundStyle(app.accentInk)
                     .widgetAccentable(true)
             }
-            if snapshot.queue.repeatMode != "off" {
-                NoriGlyph(snapshot.queue.repeatMode == "one" ? Iconoir.repeatOnce : Iconoir.repeat, size: 16)
-                    .accessibilityLabel(snapshot.queue.repeatMode == "one" ? "Repeat One" : "Repeat All")
+            if snapshot.queue.repeatMode != .off {
+                NoriGlyph(snapshot.queue.repeatMode == .one ? Iconoir.repeatOnce : Iconoir.repeat, size: 16)
+                    .accessibilityLabel(snapshot.queue.repeatMode == .one ? "Repeat One" : "Repeat All")
                     .foregroundStyle(app.accentInk)
                     .widgetAccentable(true)
             }

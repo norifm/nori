@@ -24,7 +24,7 @@ impl MenuBar {
     /// Installs the menu bar once the app runs; later calls do nothing.
     #[cfg(target_os = "macos")]
     pub fn install(&self) {
-        use crate::i18n_gen::tr;
+        use nori_words::tr;
         use muda::{accelerator::Accelerator, AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
         if self.menu.borrow().is_some() {
             return;

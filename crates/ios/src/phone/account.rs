@@ -182,7 +182,7 @@ impl CodeHeard for Heard {
             }
             _ => return,
         };
-        crate::session::report_of(REPORT_SIGN_IN_CODE, 0, 0, &self.id, &said.to_string());
+        crate::session::report_fields(REPORT_SIGN_IN_CODE, 0, &self.id, said);
     }
 }
 

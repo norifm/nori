@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { unpack } from "../records";
   import { tick } from "svelte";
   import { keyAt } from "../state/keys";
   // The editor and its preset share one curve. The core returns the updated curve and selection
   // together after every edit (crates/web/src/eq.rs).
-  import { ask } from "../rpc";
+  import { ask, latest } from "../rpc";
   import { failure } from "../errors";
   import { route } from "../state/route.svelte";
   import { ui } from "../state/ui.svelte";
@@ -76,8 +77,8 @@
 
   async function load() {
     try {
-      eq = JSON.parse(await ask<string>("equalizer"));
-      extras = JSON.parse(await ask<string>("eq_extras"));
+      eq = unpack(await ask("equalizer"));
+      extras = unpack(await ask("eq_extras"));
     } catch (e) {
       failed = W.pageFailed(e);
     }
@@ -85,29 +86,20 @@
   $effect(() => {
     if (picker !== "headphones" || !extras.headphones) return;
     const q = query;
-    let gone = false;
-    void ask<string>("autoeq_search", q).then(
-      (r) => {
-        if (gone) return;
-        found = JSON.parse(r);
-        searched = q;
-      },
-      (e) => {
-        if (gone) return;
-        found = { tooShort: true, hits: [] };
-        note = W.eq.autoeqFailed(e);
-      },
-    );
-    return () => {
-      gone = true;
-    };
+    return latest(ask("autoeq_search", q), (r) => {
+      found = unpack(r);
+      searched = q;
+    }, (e) => {
+      found = { tooShort: true, hits: [] };
+      note = W.eq.autoeqFailed(e);
+    });
   });
   async function download() {
     fetching = true;
     note = "";
     try {
       await ask("autoeq_download");
-      extras = JSON.parse(await ask<string>("eq_extras"));
+      extras = unpack(await ask("eq_extras"));
     } catch (e) {
       note = W.eq.autoeqFailed(e);
     }
@@ -117,10 +109,10 @@
     fetching = true;
     note = "";
     try {
-      const page = await ask<string>("autoeq_pick", hit.name, hit.source, hit.form, hit.target, hit.path);
-      if (page === "null") note = W.eq.autoeqNoCurve;
+      const page = unpack<Equalizer | null>(await ask("autoeq_pick", hit.name, hit.source, hit.form, hit.target, hit.path));
+      if (page === null) note = W.eq.autoeqNoCurve;
       else {
-        eq = JSON.parse(page);
+        eq = page;
         chosen = -1;
         note = W.eq.autoeqApplied(hit.name);
       }
@@ -151,7 +143,7 @@
     }
     if (profileName === input) { profileName = ""; naming = false; }
     try {
-      extras = JSON.parse(await ask<string>("eq_extras"));
+      extras = unpack(await ask("eq_extras"));
     } catch {
       note = W.eq.profilesRefreshFailed;
     }
@@ -161,14 +153,14 @@
     note = "";
     try {
       await ask("sound_profile_delete", p.name);
-      extras = JSON.parse(await ask<string>("eq_extras"));
+      extras = unpack(await ask("eq_extras"));
     } catch (e) {
       note = failure(e).detail || W.profilesUnsaved;
     }
   }
   async function applyProfile(name: string) {
     try {
-      eq = JSON.parse(await ask<string>("sound_profile_apply", name));
+      eq = unpack(await ask("sound_profile_apply", name));
       dialog?.close();
       chosen = -1;
     } catch (e) {
@@ -182,15 +174,15 @@
 
   // One edit to the worker at a time; while one is out only the latest waiting is kept.
   let busy = false;
-  let waiting: (() => Promise<string>) | null = null;
-  async function send(edit: () => Promise<string>) {
+  let waiting: (() => Promise<Uint8Array>) | null = null;
+  async function send(edit: () => Promise<Uint8Array>) {
     if (busy) {
       waiting = edit;
       return;
     }
     busy = true;
     try {
-      eq = JSON.parse(await edit());
+      eq = unpack(await edit());
     } finally {
       busy = false;
     }
@@ -220,7 +212,7 @@
   function place(i: number, x: number, db: number, q?: number, kind?: number, channel?: number) {
     const b = eq!.bands[i];
     const [lo, hi] = eq!.ranges.gain;
-    void send(() => ask<string>("eq_band", i, x, step(db, lo, hi), q ?? b.q, kind ?? b.kind, channel ?? b.channel));
+    void send(() => ask("eq_band", i, x, step(db, lo, hi), q ?? b.q, kind ?? b.kind, channel ?? b.channel));
   }
 
   /** Where the pointer is over the curve: across (0..1) and dB. */
@@ -241,7 +233,7 @@
       const { x, db } = at(e);
       chosen = eq.bands.length;
       const [lo, hi] = eq.ranges.gain;
-      void send(() => ask<string>("eq_add", x, step(db, lo, hi)));
+      void send(() => ask("eq_add", x, step(db, lo, hi)));
     }
     e.preventDefault();
   }
@@ -258,7 +250,7 @@
   let typedRev = $state(0);
   async function typed(field: "freq" | "gain" | "q", text: string) {
     const i = chosen;
-    await send(() => ask<string>("eq_typed", i, field, text));
+    await send(() => ask("eq_typed", i, field, text));
     // Words the core could not read show the value again.
     typedRev++;
   }
@@ -268,7 +260,7 @@
     ui.drop(e, eq.presets.map((name, i) => ({
       label: W.eq.presetNames[name] ?? name,
       chosen: i === eq?.preset,
-      run: () => { chosen = -1; void send(() => ask<string>("eq_tool", "preset", i)); },
+      run: () => { chosen = -1; void send(() => ask("eq_tool", "preset", i)); },
     })));
   }
 
@@ -289,13 +281,13 @@
     const custom = !e.auto || (e.graphic ? e.bands.some((b) => b.gain !== 0) : e.bands.length > 0);
     if (custom && !(await ui.confirm(W.eq.resetTitle(e.graphic), W.eq.resetLine(e.graphic), W.eq.reset))) return;
     chosen = -1;
-    void send(() => ask<string>("eq_tool", "reset", 0));
+    void send(() => ask("eq_tool", "reset", 0));
   }
 
   /** A band at 1 kHz, flat: the way in to adding one without a pointer. */
   function addBand() {
     chosen = eq!.bands.length;
-    void send(() => ask<string>("eq_add", Math.log10(1000 / 20) / 3, 0));
+    void send(() => ask("eq_add", Math.log10(1000 / 20) / 3, 0));
   }
 </script>
 
@@ -386,7 +378,7 @@
               <div class="tools">
                 {@render navigator(band.freq, eq.bands.length)}
                 <span class="fill"></span>
-                <button class="glyph quiet" aria-label={W.eq.remove} data-hint onclick={() => { const i = chosen; chosen = -1; void send(() => ask<string>("eq_tool", "remove", i)); }}><Icon name="trash" /></button>
+                <button class="glyph quiet" aria-label={W.eq.remove} data-hint onclick={() => { const i = chosen; chosen = -1; void send(() => ask("eq_tool", "remove", i)); }}><Icon name="trash" /></button>
               </div>
               <button class="group-row" onclick={chooseKind}>
                 <span class="words">{W.eq.filterType}</span><span class="selection">{W.eq.kinds[band.kind]}</span><Icon name="nav-arrow-down" />
@@ -473,7 +465,7 @@
       </dialog>
     {/if}
     {#if pasting}
-      <EqPaste pasted={(page) => { eq = JSON.parse(page); chosen = -1; closePaste(); }} close={closePaste} />
+      <EqPaste pasted={(page) => { eq = page; chosen = -1; closePaste(); }} close={closePaste} />
     {/if}
   {/if}
 </Page>

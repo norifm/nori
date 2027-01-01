@@ -35,21 +35,32 @@ fn home_rows_carry_the_name_their_switch_takes() {
     assert_eq!(names, ["Frequent", "NewReleases", "Newest", "Playlists", "Random", "Recent", "Starred", "TopSongs"]);
 }
 
+#[test]
+fn the_app_sends_typed_edits_and_full_width_plugin_flags() {
+    let parse = serde_json::from_value::<Ask>;
+    let band = json!({ "ask":"eqTyped", "index":0, "field":"q", "text":"1.0" });
+    assert!(matches!(parse(band), Ok(Ask::EqTyped { field: BandField::Q, .. })));
+    assert!(matches!(parse(json!({ "ask":"settingsDo", "action":"ClearStream" })), Ok(Ask::SettingsDo { action: Chore::ClearStream })));
+    assert!(parse(json!({ "ask":"jamSet", "what":"unknown", "on":true })).is_err());
+    let flags = json!({ "flags": u64::MAX });
+    let edit = json!({ "ask":"pluginSet", "id":"a", "row":"b", "value":flags });
+    let Ask::PluginSet { value, .. } = parse(edit).unwrap() else { unreachable!() };
+    assert_eq!(plugins::RowValue::serialize(&value, serde_json::value::Serializer).unwrap(), flags);
+}
+
 /// An ask misspelled or from a newer app is refused, never a crash.
 #[test]
 fn an_unknown_ask_is_refused() {
-    let door = |text: &str| {
-        let ask = std::ffi::CString::new(text).unwrap();
-        let answer = unsafe { nori_ios_phone(std::ptr::null(), ask.as_ptr()) };
-        let said: Value = serde_json::from_str(&c_text(answer)).unwrap();
-        unsafe { crate::nori_ios_free(answer) };
-        said
-    };
-    for text in ["{\"ask\":\"fly\"}", "", "[]"] {
-        assert_eq!(door(text)["refused"], "unknown", "{text}");
+    let door = |ask: Value| unsafe { crate::value::take(nori_ios_phone(std::ptr::null(), Some(Box::new(ask)))) };
+    let named = |name: &std::ffi::CStr| unsafe { crate::value::take(nori_ios_phone_named(std::ptr::null(), name.as_ptr())) };
+    assert_eq!(named(c"fly")["refused"], "unknown");
+    assert_eq!(named(c"pluginSet")["refused"], "unknown", "missing required fields");
+    assert_eq!(named(c"settingsPages"), door(json!({"ask":"settingsPages"})));
+    for ask in [json!({"ask":"fly"}), Value::Null, json!([]), json!({"ask":"pluginPlace", "id":"a", "index":-1})] {
+        assert_eq!(door(ask)["refused"], "unknown");
     }
     let _turn = crate::pages::ABI_IN_USE.lock().unwrap_or_else(|e| e.into_inner());
-    assert_eq!(door("{\"ask\":\"jamEnd\"}")["refused"], "closed", "no session is open");
+    assert_eq!(door(json!({"ask":"jamEnd"}))["refused"], "closed", "no session is open");
 }
 
 #[test]
@@ -146,10 +157,8 @@ fn home_hears_of_its_plugins() {
     }
     unsafe { crate::session::nori_ios_on_report(Some(heard)) };
     let door = |ask: Value| {
-        let ask = std::ffi::CString::new(ask.to_string()).unwrap();
-        let answer = unsafe { nori_ios_phone(std::ptr::null(), ask.as_ptr()) };
-        let said: Value = serde_json::from_str(&c_text(answer)).unwrap();
-        unsafe { crate::nori_ios_free(answer) };
+        let answer = unsafe { nori_ios_phone(std::ptr::null(), Some(Box::new(ask))) };
+        let said = unsafe { crate::value::take(answer) };
         (said, HOME.swap(0, std::sync::atomic::Ordering::Relaxed))
     };
     let package = nori_plugins::testing::fixture("companion");

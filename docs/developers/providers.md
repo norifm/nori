@@ -602,8 +602,7 @@ Each client supplies translated labels for the provider kinds it supports.
 | Client | Where |
 |---|---|
 | Android | `providerWords` in `android/app/src/main/kotlin/dev/nori/music/app/ui/Say.kt` |
-| The desktop app | `words::provider` in `crates/desktop/src/words.rs` |
-| The terminal app | `text::provider` in `crates/cli/src/text.rs` |
+| Desktop and terminal | `provider_name` in `crates/words/src/lib.rs`, with prompts in each client’s `provider_of` |
 | The iPhone app | `Say.provider` in `iphone/App/Core/Say.swift` |
 
 ## Local files

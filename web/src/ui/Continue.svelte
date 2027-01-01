@@ -3,6 +3,7 @@
   // offer it: the song, its queue position, Resume and a close. On a wide window it is three of the shelves'
   // columns wide, on their grid; on a phone it fills the page.
   // The core keeps it while it stands; taken or closed, that queue is not offered again.
+  import { unpack } from "../records";
   import { ask } from "../rpc";
   import { player } from "../state/player.svelte";
   import type { Song } from "../state/types";
@@ -15,15 +16,15 @@
   let offer = $state.raw<Offer | null>(null);
   /** Taken or closed here: an answer on its way does not bring it back. */
   let closed = false;
-  const offered = (j: string) => {
-    if (!closed) offer = JSON.parse(j);
+  const offered = (j: Uint8Array) => {
+    if (!closed) offer = unpack(j);
   };
   // Asked each time Home is drawn, while nothing plays here: as the server last answered, so the card is
   // there with the page, then as it answers now.
   const shown = [player.playing, player.song?.key ?? null] as const;
-  void ask<string>("queue_offer_kept", ...shown)
+  void ask("queue_offer_kept", ...shown)
     .then(offered, () => {})
-    .then(() => ask<string>("queue_offer", ...shown))
+    .then(() => ask("queue_offer", ...shown))
     .then(offered, () => {});
   /** The player's worker that holds the offer; none of them yet while the library's does. */
   let holder = $state(player.workers);
@@ -32,7 +33,7 @@
     const now = player.workers;
     if (now === holder) return;
     void player.refresh()
-      .then(() => ask<string>("queue_offer_kept", player.playing, player.song?.key ?? null))
+      .then(() => ask("queue_offer_kept", player.playing, player.song?.key ?? null))
       // Closed while no worker held it: this one does now, and keeps it closed.
       .then((j) => (closed ? void ask("queue_offer_close") : offered(j)), () => {})
       .then(() => (holder = now));
@@ -41,7 +42,7 @@
   $effect(() => {
     const here = player.song?.key ?? null;
     const playing = player.playing;
-    if (offer && holder === player.workers) void ask<boolean>("queue_offer_still", here, playing).then((s) => !s && (offer = null));
+    if (offer && holder === player.workers) void ask("queue_offer_still", here, playing).then((s) => !s && (offer = null));
   });
   const song = $derived(offer?.songs[offer.index]);
 

@@ -398,28 +398,13 @@ pub fn album_order(sort: AlbumSort) -> Option<fn(&Album, &Album) -> Ordering> {
     fn by_name(a: &Album, b: &Album) -> Ordering {
         nori_db::natural_cmp(&a.name, &b.name)
     }
-    fn by_artist(a: &Album, b: &Album) -> Ordering {
-        nori_db::natural_cmp(&a.artist, &b.artist).then_with(|| by_name(a, b))
-    }
-    fn newest(a: &Album, b: &Album) -> Ordering {
-        b.created.cmp(&a.created)
-    }
-    fn most_played(a: &Album, b: &Album) -> Ordering {
-        b.play_count.cmp(&a.play_count)
-    }
-    fn by_year(a: &Album, b: &Album) -> Ordering {
-        b.year_day().cmp(&a.year_day()).then_with(|| by_name(a, b))
-    }
-    fn new_releases(a: &Album, b: &Album) -> Ordering {
-        b.released_day().cmp(&a.released_day()).then_with(|| b.created.cmp(&a.created)).then_with(|| by_name(a, b))
-    }
     match sort {
         AlbumSort::ByName | AlbumSort::ByGenre => Some(by_name),
-        AlbumSort::ByArtist | AlbumSort::ArtistRows => Some(by_artist),
-        AlbumSort::Newest => Some(newest),
-        AlbumSort::Frequent => Some(most_played),
-        AlbumSort::ByYear => Some(by_year),
-        AlbumSort::NewReleases => Some(new_releases),
+        AlbumSort::ByArtist | AlbumSort::ArtistRows => Some(|a, b| nori_db::natural_cmp(&a.artist, &b.artist).then_with(|| by_name(a, b))),
+        AlbumSort::Newest => Some(|a, b| b.created.cmp(&a.created)),
+        AlbumSort::Frequent => Some(|a, b| b.play_count.cmp(&a.play_count)),
+        AlbumSort::ByYear => Some(|a, b| b.year_day().cmp(&a.year_day()).then_with(|| by_name(a, b))),
+        AlbumSort::NewReleases => Some(|a, b| b.released_day().cmp(&a.released_day()).then_with(|| b.created.cmp(&a.created)).then_with(|| by_name(a, b))),
         AlbumSort::Recent | AlbumSort::Random | AlbumSort::Starred => None,
     }
 }
@@ -506,16 +491,14 @@ impl<T: OneItem> ListMerge<T> {
 
     /// The source whose next item shows next; None when none has one.
     fn next(&mut self) -> Option<usize> {
-        let ready = |l: &Lane<T>| !l.waiting.is_empty();
-        let at = match self.order {
-            Some(order) => (0..self.lanes.len()).filter(|&i| ready(&self.lanes[i])).min_by(|&a, &b| order(&self.lanes[a].waiting[0], &self.lanes[b].waiting[0]).then(a.cmp(&b)))?,
-            None => {
-                let n = self.lanes.len();
-                let at = (0..n).map(|k| (self.turn + k) % n).find(|&i| ready(&self.lanes[i]))?;
-                self.turn = (at + 1) % n;
-                at
-            }
-        };
+        if let Some(order) = self.order {
+            // min_by keeps the first source on a tie.
+            let ready = self.lanes.iter().enumerate().filter_map(|(i, lane)| lane.waiting.front().map(|item| (i, item)));
+            return ready.min_by(|a, b| order(a.1, b.1)).map(|(i, _)| i);
+        }
+        let n = self.lanes.len();
+        let at = (0..n).map(|k| (self.turn + k) % n).find(|&i| !self.lanes[i].waiting.is_empty())?;
+        self.turn = (at + 1) % n;
         Some(at)
     }
 

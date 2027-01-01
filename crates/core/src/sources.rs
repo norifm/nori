@@ -185,6 +185,14 @@ impl Core {
         self.sources.read().iter().map(|s| (s.id.clone(), s.client.clone())).collect()
     }
 
+    /// Resolve the star while borrowing the row's source.
+    pub fn starred_from(&self, source: Option<&str>, kind: Starrable, id: &str, listed: bool) -> bool {
+        match source {
+            None => self.starred(kind, id, listed),
+            Some(source) => self.source(source).map_or(listed, |c| c.core.starred(kind, id, listed)),
+        }
+    }
+
     /// Whether opened source `id` is still the profile's: a group's member its saved profile names now.
     /// Before the settings are open nothing is saved to say otherwise.
     pub(crate) fn still_has(&self, id: &str) -> bool {
@@ -266,10 +274,7 @@ impl Core {
     /// [`Core::starred`] for an item of `source`: that source's mark over its record. An item of a source
     /// the profile no longer has shows as its record says.
     pub fn starred_in(&self, source: Option<String>, kind: Starrable, id: &str, listed: bool) -> bool {
-        match source {
-            None => self.starred(kind, id, listed),
-            Some(source) => self.source(&source).map_or(listed, |c| c.core.starred(kind, id, listed)),
-        }
+        self.starred_from(source.as_deref(), kind, id, listed)
     }
 
     /// [`Core::starred_in`] for each of `items` of `kind`, at once: a list a client shows asks again
@@ -312,10 +317,11 @@ pub(crate) fn stamped_in(page: Page, source: Option<&str>) -> Page {
 /// `page` as the profile shows it from other source `source`: each item is that source's
 /// ([`Keyed::of_source`]).
 pub(crate) fn stamped(mut page: Page, source: &str) -> Page {
-    let (songs, albums, artists) = records(&mut page);
-    songs.into_iter().for_each(|s| s.of_source(source));
-    albums.into_iter().for_each(|a| a.of_source(source));
-    artists.into_iter().for_each(|a| a.of_source(source));
+    for (songs, albums, artists) in records(&mut page) {
+        for s in songs { s.of_source(source); }
+        for a in albums { a.of_source(source); }
+        for a in artists { a.of_source(source); }
+    }
     match &mut page {
         Page::Playlists { v } => v.iter_mut().for_each(|p| p.of_source(source)),
         Page::Found { v } => v.playlists.iter_mut().for_each(|p| p.of_source(source)),
@@ -329,8 +335,7 @@ pub(crate) fn stamped(mut page: Page, source: &str) -> Page {
         Page::DirectoryPage { v } => v.folders.iter_mut().for_each(|f| f.of_source(source)),
         Page::Stations { v } => v.iter_mut().for_each(|s| {
             s.source = Some(source.to_string());
-            let cover = s.cover_art.take().filter(|c| !c.is_empty());
-            s.cover_art = cover.map(|id| crate::ItemKey { source: Some(source.to_string()), id }.text().into_owned());
+            s.cover_art = s.cover_art.as_deref().filter(|c| !c.is_empty()).map(|id| ItemKey::text_for(id, Some(source)).into_owned());
         }),
         _ => {}
     }
@@ -397,26 +402,20 @@ fn one_artist(opened: &crate::ArtistDetail, source: &Option<String>, kind: Sourc
     if twins.iter().all(|(_, pages)| pages.is_empty()) {
         return opened.clone();
     }
-    let own = || std::iter::once((kind, opened));
-    let here = twins.iter().position(|(at, _)| at == source);
-    let mut parts: Vec<(SourceKind, &crate::ArtistDetail)> = if here.is_none() { own().collect() } else { Vec::new() };
-    for (at, (_, pages)) in twins.iter().enumerate() {
-        parts.extend(own().filter(|_| here == Some(at)));
-        parts.extend(pages.iter().map(|p| (p.kind, &p.items)));
-    }
-    let albums = merged(parts.iter().map(|(kind, d)| Sourced { kind: *kind, items: d.albums.clone() }).collect());
-    let songs = merged(parts.iter().map(|(kind, d)| Sourced { kind: *kind, items: d.songs.clone() }).collect());
+    let here = twins.iter().position(|(at, _)| at == source).unwrap_or(0);
+    let parts = twins.iter().enumerate().flat_map(|(at, (_, pages))| {
+        let own = (here == at).then_some((kind, opened));
+        own.into_iter().chain(pages.iter().map(|p| (p.kind, &p.items)))
+    });
+    let albums = merged(parts.clone().map(|(kind, d)| Sourced { kind, items: d.albums.clone() }).collect());
+    let songs = merged(parts.map(|(kind, d)| Sourced { kind, items: d.songs.clone() }).collect());
     crate::ArtistDetail { filling: opened.filling, ..crate::ArtistDetail::new(opened.artist.clone(), albums, songs) }
 }
 
 /// `read` as a list of albums read a page at a time: its first page, the page asked, and its size.
 fn album_pages(read: &Read) -> Option<(Read, usize, usize)> {
-    let at = |offset: i32, size: i32| (offset.max(0) as usize, size.max(0) as usize);
-    match read.clone() {
-        Read::AlbumList { kind, size, offset, genre } => Some((Read::AlbumList { kind, size, offset: 0, genre }, at(offset, size).0, at(offset, size).1)),
-        Read::AlbumsByYear { from, to, size, offset } => Some((Read::AlbumsByYear { from, to, size, offset: 0 }, at(offset, size).0, at(offset, size).1)),
-        _ => None,
-    }
+    let (Read::AlbumList { size, offset, .. } | Read::AlbumsByYear { size, offset, .. }) = read else { return None };
+    Some((from_offset(read, 0), (*offset).max(0) as usize, (*size).max(0) as usize))
 }
 
 /// How a list of albums read across the sources is ordered ([`album_order`]); a year's albums by year.
@@ -428,12 +427,12 @@ fn list_order(read: &Read) -> Option<fn(&crate::Album, &crate::Album) -> std::cm
 }
 
 /// `first`, a list's first page, read from `offset`.
-fn from_offset(first: &Read, offset: u32) -> Read {
-    match first.clone() {
-        Read::AlbumList { kind, size, genre, .. } => Read::AlbumList { kind, size, offset: offset as i32, genre },
-        Read::AlbumsByYear { from, to, size, .. } => Read::AlbumsByYear { from, to, size, offset: offset as i32 },
-        other => other,
+fn from_offset(first: &Read, from: u32) -> Read {
+    let mut read = first.clone();
+    if let Read::AlbumList { offset, .. } | Read::AlbumsByYear { offset, .. } = &mut read {
+        *offset = from as i32;
     }
+    read
 }
 
 /// How long a list goes on without a source that failed before it is asked again, ms.
@@ -456,6 +455,15 @@ pub(crate) async fn after(wait: nori_time::Duration) {
 }
 
 impl Client {
+    /// The profile's own source first, then its other sources in profile order.
+    fn sources_in<'a>(&'a self, others: &'a [(String, Arc<Client>)]) -> impl Iterator<Item = (Option<&'a str>, &'a Client)> + Clone {
+        std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c)))
+    }
+
+    fn sourced(&self, id: Option<&str>, page: Page) -> Sourced<Page> {
+        Sourced { kind: self.core.holds(), items: stamped_in(page, id) }
+    }
+
     /// Avoid fetching and merging every member's genres when the index already knows
     /// which songs belong in the group. Fall back to the providers on a read error.
     fn indexed_genres(&self, read: &Read) -> Option<Page> {
@@ -516,7 +524,7 @@ impl Client {
     async fn albums_merged_now(&self, first: Read, offset: usize, size: usize, others: Vec<(String, Arc<Client>)>) -> NetResult<(Vec<crate::Album>, Option<NetError>)> {
         let key = kept_as(&first).map(|(k, _)| k).unwrap_or_default();
         let order = list_order(&first);
-        let lanes: Vec<(Option<&str>, &Client)> = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c))).collect();
+        let lanes: Vec<_> = self.sources_in(&others).collect();
         let kept = if offset == 0 { None } else { self.core.album_lists.lock().remove(&key) };
         // A list starts with every source's first page: asked together.
         let mut firsts = match offset {
@@ -550,18 +558,13 @@ impl Client {
         Ok((page, why))
     }
 
-    /// What the source `id` holds (None: this one), of `others`.
-    fn kind_of(&self, id: Option<&str>, others: &[(String, Arc<Client>)]) -> SourceKind {
-        others.iter().find(|(o, _)| Some(o.as_str()) == id).map_or_else(|| self.core.holds(), |(_, c)| c.core.holds())
-    }
-
     /// The first page of a list of albums as the sources' kept ones make it, to show while those out of date
     /// are read again; None while every source's is fresh (the list itself is as quick), or none is kept.
     fn albums_kept(&self, first: &Read, size: usize, others: &[(String, Arc<Client>)]) -> NetResult<Option<Vec<crate::Album>>> {
-        let lanes: Vec<(Option<&str>, &Client)> = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c))).collect();
-        let mut list = ListMerge::new(lanes.iter().map(|(_, c)| c.core.holds()).collect(), list_order(first));
+        let lanes = self.sources_in(others);
+        let mut list = ListMerge::new(lanes.clone().map(|(_, c)| c.core.holds()).collect(), list_order(first));
         let mut waits = false;
-        for (at, (id, c)) in lanes.into_iter().enumerate() {
+        for (at, (id, c)) in lanes.enumerate() {
             let page = match c.listed_by_index(first)? {
                 Some(page) => Some(page),
                 None => {
@@ -608,45 +611,31 @@ impl Client {
             }
             return Ok(());
         }
-        let mut latest: Vec<Option<Sourced<Page>>> = Vec::new();
-        let own = self.screen_stored(&read)?;
-        // Each source's page as kept: its digest, and whether it is fresh.
-        let mut kept = vec![(own.digest, own.fresh)];
-        latest.push(own.page.map(|p| Sourced { kind: self.core.holds(), items: p }));
-        for (id, c) in &others {
+        let mut latest = Vec::with_capacity(others.len() + 1);
+        let mut asks = futures_util::stream::FuturesUnordered::new();
+        // Ask stale sources together, after showing what is kept in profile order.
+        for (at, (id, c)) in self.sources_in(&others).enumerate() {
             let stored = c.screen_stored(&read)?;
-            kept.push((stored.digest, stored.fresh));
-            latest.push(stored.page.map(|p| Sourced { kind: c.core.holds(), items: stamped(p, id) }));
+            latest.push(stored.page.map(|p| c.sourced(id, p)));
+            if !stored.fresh {
+                let ask = c.read_stale(read.clone(), stored.digest);
+                asks.push(async move { (at, id, c, ask.await) });
+            }
         }
         // Only a preview needs to keep the member pages for a later answer.
-        let finish = |latest: Vec<Option<Sourced<Page>>>| self.merged_page(&read, latest.into_iter().flatten().collect());
-        if kept.iter().all(|(_, fresh)| *fresh) {
-            finish(latest).into_iter().for_each(each);
-            return Ok(());
-        }
         let shown = |latest: &[Option<Sourced<Page>>]| self.merged_page(&read, latest.iter().flatten().map(|p| Sourced { kind: p.kind, items: p.items.clone() }).collect());
         let had = latest.iter().any(Option::is_some);
-        if let Some(p) = shown(&latest) {
-            each(p);
+        let mut show_final = asks.is_empty();
+        if had && !show_final {
+            shown(&latest).into_iter().for_each(&mut each);
         }
-        let mut changed = false;
         let mut failed = None;
-        let sources = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c)));
-        // Those whose page is not fresh, asked together: the wait is the slowest source's, not all of theirs.
-        let mut asks: futures_util::stream::FuturesUnordered<_> = sources
-            .enumerate()
-            .filter(|(at, _)| !kept[*at].1)
-            .map(|(at, (id, c))| {
-                let ask = c.read_stale(read.clone(), kept[at].0);
-                async move { (at, id, c, ask.await) }
-            })
-            .collect();
         while let Some((at, id, c, answer)) = futures_util::StreamExt::next(&mut asks).await {
             match answer {
                 Ok(Some(mut p)) => {
                     c.preview_edits(&mut p);
-                    latest[at] = Some(Sourced { kind: c.core.holds(), items: match id { Some(id) => stamped(p, id), None => p } });
-                    changed = true;
+                    latest[at] = Some(c.sourced(id, p));
+                    show_final = true;
                     // With nothing to look at yet, what came so far shows; a page that stands changes once.
                     if !had && !asks.is_empty() {
                         shown(&latest).into_iter().for_each(&mut each);
@@ -656,9 +645,9 @@ impl Client {
                 Err(e) => failed = Some(e),
             }
         }
-        match (changed, failed) {
-            (true, _) => finish(latest).into_iter().for_each(each),
-            (false, Some(e)) if latest.iter().all(Option::is_none) => return Err(e),
+        match (show_final, failed) {
+            (true, _) => self.merged_page(&read, latest.into_iter().flatten().collect()).into_iter().for_each(each),
+            (false, Some(e)) if !had => return Err(e),
             _ => {}
         }
         Ok(())
@@ -680,60 +669,54 @@ impl Client {
                 (v, _) => Ok(Page::Albums { v }),
             };
         }
-        let sources = std::iter::once((None, self)).chain(others.iter().map(|(id, c)| (Some(id.as_str()), &**c)));
-        let answered = &parking_lot::Mutex::new(std::collections::BTreeMap::new());
-        let answers;
-        if let Some((show, late)) = &mut preview {
-            // Search every member together. Parts arrive in network order, but join_all
-            // keeps the profile order for deduplication and ranking.
+        let sources = self.sources_in(&others);
+        let answers = if let Some((show, late)) = &mut preview {
+            // Parts arrive in network order. Keep each complete answer in its profile
+            // slot so both the late preview and final ranking prefer the same source.
             let mut previews = futures_util::stream::SelectAll::new();
-            let mut reads = Vec::new();
-            for (at, (id, c)) in sources.enumerate() {
+            let mut reads = futures_util::stream::FuturesUnordered::new();
+            let mut replies = Vec::with_capacity(others.len() + 1);
+            let grouped = !others.is_empty();
+            for (at, (id, c)) in sources.clone().enumerate() {
                 let (parts, came) = futures_channel::mpsc::unbounded();
                 previews.push(came.map(move |page| (id, c, page)));
                 let read = read.clone();
-                let grouped = !others.is_empty();
+                replies.push(None);
                 reads.push(async move {
                     let answer = c.read_now_parts(read, Some(parts.clone())).await;
                     if let (true, Ok(page)) = (grouped, &answer) {
-                        answered.lock().insert(at, (id, page.clone()));
                         let _ = parts.unbounded_send(page.clone());
                     }
-                    (id, c, answer)
+                    (at, answer)
                 });
             }
-            let mut whole = std::pin::pin!(futures_util::future::join_all(reads));
-            let mut waited = std::pin::pin!(async { if others.is_empty() { std::future::pending().await } else { after(LATE).await } }.fuse());
-            answers = loop {
+            let mut waited = std::pin::pin!(async { if grouped { after(LATE).await } else { std::future::pending().await } }.fuse());
+            while !reads.is_empty() {
                 let next = select(previews.next(), waited.as_mut());
-                match select(whole.as_mut(), next).await {
-                    Either::Left((answers, _)) => break answers,
-                    Either::Right((Either::Left((None, _)), _)) => break whole.await,
+                match select(reads.next(), next).await {
+                    Either::Left((Some((at, answer)), _)) => replies[at] = Some(answer),
                     Either::Right((Either::Left((Some((id, c, part)), _)), _)) => show(stamped_in(c.overlaid(&read, part), id)),
                     Either::Right((Either::Right(_), _)) => {
-                        // In the profile's order, as the whole answer will be.
-                        let came = answered.lock().values().map(|(id, p)| Sourced { kind: self.kind_of(*id, &others), items: stamped_in(p.clone(), *id) }).collect();
-                        if let Some(page) = self.merged_page(&read, came) {
-                            late(page);
-                        }
+                        let came = sources.clone().zip(&replies).filter_map(|((id, c), r)| Some(c.sourced(id, r.as_ref()?.as_ref().ok()?.clone()))).collect();
+                        if let Some(page) = self.merged_page(&read, came) { late(page); }
+                    }
+                    _ => {
+                        while let Some((at, answer)) = reads.next().await { replies[at] = Some(answer); }
                     }
                 }
-            };
+            }
+            replies.into_iter().flatten().collect()
         } else {
-            answers = futures_util::future::join_all(sources.map(|(id, c)| {
-                let ask = c.read_now_own(read.clone());
-                async move { (id, c, ask.await) }
-            }))
-            .await;
-        }
+            futures_util::future::join_all(sources.clone().map(|(_, c)| c.read_now_own(read.clone()))).await
+        };
         let mut pages = Vec::new();
         let mut failed = None;
-        for (id, c, answer) in answers {
+        for ((id, c), answer) in sources.zip(answers) {
             if others.is_empty() {
                 return answer;
             }
             match answer {
-                Ok(p) => pages.push(Sourced { kind: c.core.holds(), items: stamped_in(p, id) }),
+                Ok(p) => pages.push(c.sourced(id, p)),
                 Err(e) => failed = failed.or(Some(e)),
             }
         }
@@ -750,17 +733,16 @@ impl Client {
             return Ok(Some(page));
         }
         let others = self.others_for(&read);
-        let own = self.read_stored(read.clone())?.page;
         if others.is_empty() {
-            return Ok(own);
+            return Ok(self.read_stored(read)?.page);
         }
-        let mut pages = vec![own.map(|p| Sourced { kind: self.core.holds(), items: p })];
-        for (id, c) in &others {
-            pages.push(c.read_stored(read.clone())?.page.map(|p| Sourced { kind: c.core.holds(), items: stamped(p, id) }));
+        let mut pages = Vec::with_capacity(others.len() + 1);
+        for (id, c) in self.sources_in(&others) {
+            pages.push(c.read_stored(read.clone())?.page.map(|p| c.sourced(id, p)));
         }
         if let Some((_, _, size)) = album_pages(&read) {
             let order = list_order(&read);
-            let kinds = std::iter::once(self.core.holds()).chain(others.iter().map(|(_, c)| c.core.holds())).collect();
+            let kinds = self.sources_in(&others).map(|(_, c)| c.core.holds()).collect();
             let mut list = ListMerge::new(kinds, order);
             // Each source's kept page is all it has to give.
             for (at, p) in pages.into_iter().enumerate() {
@@ -858,8 +840,7 @@ impl Client {
     /// The profile's sources with a Home of their own, its own first (not a group's, which has none);
     /// `others` are its other sources.
     fn with_feed<'a>(&'a self, others: &'a [(String, Arc<Client>)]) -> impl Iterator<Item = (Option<&'a str>, &'a Client)> {
-        let own = std::iter::once((None, self)).filter(|(_, c)| !c.core.is_group() && c.core.rules().feed);
-        own.chain(others.iter().filter(|(_, c)| c.core.rules().feed).map(|(id, c)| (Some(id.as_str()), &**c)))
+        self.sources_in(others).filter(|(id, c)| (id.is_some() || !c.core.is_group()) && c.core.rules().feed)
     }
 
     /// The sources' own Homes, one after another, each as kept while fresh, else asked; None when none has
@@ -954,6 +935,9 @@ impl Client {
     /// from what is kept of them, and no source is searched again.
     pub async fn read_each_artist(self: Arc<Self>, source: Option<String>, id: String, mut each: impl FnMut(Page)) -> NetResult<()> {
         let others = self.core.others();
+        if others.is_empty() {
+            return self.read_each_in(source, Read::ArtistById { id }, each).await;
+        }
         let key = crate::ItemKey { source: source.clone(), id: id.clone() };
         let known: ArtistTwins = self.core.artist_twins.lock().get(&key).cloned().unwrap_or_default();
         let twins_kept = self.twins_kept(&known);
@@ -961,14 +945,13 @@ impl Client {
         self.clone().read_each_in(source.clone(), Read::ArtistById { id }, |p| {
             let Page::ArtistPage { v } = p else { return each(p) };
             let page = one_artist(&v, &source, self.core.holds_in(&source), &twins_kept);
-            opened = Some(v);
+            let shown: Vec<_> = page.albums.iter().map(Keyed::key).chain(page.songs.iter().map(Keyed::key)).collect();
+            opened = Some((v, shown));
             each(Page::ArtistPage { v: page });
         })
         .await?;
-        let Some(opened) = opened else { return Ok(()) };
-        if others.is_empty() {
-            return Ok(());
-        }
+        let Some((opened, shown)) = opened else { return Ok(()) };
+        drop(twins_kept);
         // All asked together: one slow source holds up no other's answer. One not searched yet is; one that
         // could not be is searched the next time.
         let (artist, source, known) = (&opened.artist, &source, &known);
@@ -993,9 +976,8 @@ impl Client {
         let (found, twins): (ArtistTwins, Vec<_>) = asked.into_iter().flatten().unzip();
         self.core.artist_twins.lock().insert(key, found);
         let page = one_artist(&opened, source, self.core.holds_in(source), &twins);
-        let shown = one_artist(&opened, source, self.core.holds_in(source), &twins_kept);
-        let listed = |v: &crate::ArtistDetail| -> Vec<crate::ItemKey> { v.albums.iter().map(Keyed::key).chain(v.songs.iter().map(Keyed::key)).collect() };
-        if listed(&page) != listed(&shown) {
+        let listed = page.albums.iter().map(|a| (&a.source, &a.id)).chain(page.songs.iter().map(|s| (&s.source, &s.id)));
+        if listed.ne(shown.iter().map(|k| (&k.source, &k.id))) {
             each(Page::ArtistPage { v: page });
         }
         Ok(())
@@ -1023,12 +1005,13 @@ impl Client {
     /// [`Client::read_each`] of an item's read in the source it comes from; its pages say that source. A
     /// list read naming no source is the whole profile's, every source asked.
     pub async fn read_each_in(self: Arc<Self>, source: Option<String>, read: Read, mut each: impl FnMut(Page)) -> NetResult<()> {
-        match source {
-            // What a public link plays is of no source.
-            None if lists(&read) || matches!(&read, Read::PlaylistById { id } if nori_model::is_shared(id)) => self.read_each(read, each).await,
-            None => self.in_source(&None)?.read_each(read, each).await,
-            Some(id) => self.in_source(&Some(id.clone()))?.read_each_for(read, &self.core.session, Some(&id), |p| each(stamped(p, &id))).await,
+        // What a public link plays is of no source.
+        if source.is_none() && (lists(&read) || matches!(&read, Read::PlaylistById { id } if nori_model::is_shared(id))) {
+            return self.read_each(read, each).await;
         }
+        let c = self.in_source(&source)?;
+        let source = source.as_deref();
+        c.read_each_for(read, &self.core.session, source, |p| each(stamped_in(p, source))).await
     }
 
     /// Folder `id` of `source`, read ahead so a tree knows which of its folders hold folders before they
@@ -1040,7 +1023,7 @@ impl Client {
         let read = Read::FolderById { id };
         let stored = c.read_stored_within(read.clone(), FOLDER_AHEAD_KEPT_MS)?;
         let page = if stored.fresh { stored.page } else { c.read_stale(read, stored.digest).await?.or(stored.page) };
-        Ok(match page.map(|p| match &source { Some(s) => stamped(p, s), None => p }) {
+        Ok(match page.map(|p| stamped_in(p, source.as_deref())) {
             Some(Page::DirectoryPage { v }) => Some(v),
             _ => None,
         })
@@ -1123,32 +1106,13 @@ impl Client {
     /// Over once every one of them answered; an error only when no source could be reached and none of theirs is
     /// kept.
     pub async fn home_feed_showing(self: Arc<Self>, shown: Arc<dyn FeedShown>) -> NetResult<()> {
-        use futures_util::stream::{FuturesUnordered, StreamExt};
-        let mut asks: FuturesUnordered<_> = self.plugin_shelf_asks().into_iter().collect();
-        let last = parking_lot::Mutex::new(Vec::new());
-        // A source's answer and a plugin's are kept before they are given here.
-        let show = || -> NetResult<()> {
-            let feed = self.home_feed_kept()?.unwrap_or_default();
-            let mut last = last.lock();
-            if *last != feed {
-                last.clone_from(&feed);
-                shown.show(feed);
+        let mut first = true;
+        self.home_feed_each(|feed| {
+            if !first || !feed.is_empty() {
+                shown.show(feed.to_vec());
             }
-            Ok(())
-        };
-        show()?;
-        let feeds = async {
-            self.clone().home_feed_refreshed().await?;
-            show()
-        };
-        let shelves = async {
-            while asks.next().await.is_some() {
-                show()?;
-            }
-            Ok(())
-        };
-        let (feeds, shelves) = futures_util::future::join(feeds, shelves).await;
-        feeds.and(shelves)
+            first = false;
+        }).await
     }
 }
 
@@ -1159,6 +1123,32 @@ pub trait FeedShown: Send + Sync {
 }
 
 impl Client {
+    /// Hand off each distinct snapshot, including the initial empty state. A client that encodes it
+    /// immediately can borrow the same rows the next update will be compared against.
+    pub async fn home_feed_each(self: Arc<Self>, mut show: impl FnMut(&[crate::FeedShelf])) -> NetResult<()> {
+        use futures_util::stream::{self, FuturesUnordered, StreamExt};
+        let shelves: FuturesUnordered<_> = self.plugin_shelf_asks().into_iter().collect();
+        let feeds = stream::once(self.clone().home_feed_refreshed()).map(|result| result.map(drop));
+        let updates = stream::select(feeds, shelves.map(Ok));
+        futures_util::pin_mut!(updates);
+        let mut last = self.home_feed_kept()?.unwrap_or_default();
+        show(&last);
+        let mut result = Ok(());
+        while let Some(update) = updates.next().await {
+            if let Err(e) = update {
+                // Already started plugin requests may still supply a shelf.
+                result = Err(e);
+                continue;
+            }
+            let feed = self.home_feed_kept()?.unwrap_or_default();
+            if feed != last {
+                show(&feed);
+                last = feed;
+            }
+        }
+        result
+    }
+
     /// The sources' own Homes, each asked anew: all of them once one changed; None when none did. An
     /// error only when none could be reached and none is kept. Without the plugins' shelves, which are asked
     /// beside it ([`Client::plugin_shelf_asks`]).
@@ -1272,17 +1262,23 @@ pub enum PlaylistChange {
     Delete,
 }
 
+/// Local files check the exact order. An account replays the intent against its current list.
+enum RowChange<'a> {
+    Local(nori_remote::wire::PlaylistRow),
+    /// The edit and the order it was made in.
+    Account(nori_model::RowEdit, &'a [String]),
+}
+
 impl PlaylistChange {
-    fn row(&self) -> Option<nori_remote::wire::PlaylistRow> {
+    fn row_change(&self, core: &Core) -> Option<RowChange<'_>> {
         use nori_remote::wire::PlaylistRow;
         let (songs, from, to) = self.moved()?;
-        Some(PlaylistRow { from, to, order: PlaylistRow::order(songs.iter().map(String::as_str)) })
-    }
-
-    /// The change of a row as it was meant, for a list that may be another by now.
-    fn edit(&self) -> Option<(crate::providers::RowEdit, &[String])> {
-        let (songs, from, to) = self.moved()?;
-        Some((crate::providers::RowEdit::new(songs, from, to)?, songs))
+        if core.kind() == crate::settings::ServerKind::Local {
+            let order = PlaylistRow::order(songs.iter().map(String::as_str));
+            Some(RowChange::Local(PlaylistRow { from, to, order }))
+        } else {
+            nori_model::RowEdit::new(songs, from, to, String::as_str).map(|edit| RowChange::Account(edit, songs))
+        }
     }
 
     /// The songs as they were shown, the row changed and the one it moves to, None when taken out.
@@ -1301,6 +1297,20 @@ impl PlaylistChange {
 }
 
 impl Client {
+    fn playlist_destination(&self, songs: &[crate::Song]) -> Option<NewPlaylist> {
+        let first_member = || self.core.others().into_iter().find(|(_, c)| c.core.rules().playlists).map(|(id, _)| Some(id));
+        let source = match songs.is_empty() {
+            true if self.core.is_group() => first_member(),
+            true => Some(None),
+            false => one_source(songs),
+        };
+        match source {
+            Some(source) if self.core.rules_of(&source).is_some_and(|r| r.playlists) => Some(NewPlaylist::InSource { source }),
+            _ if !self.core.others().is_empty() => Some(NewPlaylist::Mixed),
+            _ => None,
+        }
+    }
+
     /// Apply a local order check to both ends of a paired library.
     async fn edit_row(&self, id: &str, row: nori_remote::wire::PlaylistRow) -> NetResult<bool> {
         if self.core.owns_local_files() {
@@ -1317,7 +1327,7 @@ impl Client {
 
     /// [`Client::playlist_row`] of a source that takes no edit later: made in the list as this device last
     /// knew it, which has the edits before this one. `shown` is the original order on screen.
-    async fn kept_row(&self, id: &str, edit: crate::providers::RowEdit, shown: &[String]) -> NetResult<()> {
+    async fn kept_row(&self, id: &str, edit: nori_model::RowEdit, shown: &[String]) -> NetResult<()> {
         use crate::client::Write;
         let account = self.core.account_revision.load(std::sync::atomic::Ordering::Relaxed);
         let _one = self.row_edits.lock().await;
@@ -1331,7 +1341,7 @@ impl Client {
         // A preceding preview may have been refused. Rebasing by occurrence could then
         // remove the first copy of a song when the user selected the second.
         if self.plugin_edits() && kept != shown { return Err(crate::transport::NetError::PlaylistChanged); }
-        let Some((from, to)) = edit.within(&kept) else { return Ok(()) };
+        let Some((from, to)) = edit.within(&kept, String::as_str) else { return Ok(()) };
         let row = nori_remote::wire::PlaylistRow { from, to, order: nori_remote::wire::PlaylistRow::order(kept.iter().map(String::as_str)) };
         match self.core.provider().edit_playlist_row(self, id, &kept, from, to).await {
             Ok(true) => return self.row_result(id, row, Ok(())),
@@ -1352,14 +1362,15 @@ impl Client {
     }
 
     fn row_result(&self, id: &str, row: nori_remote::wire::PlaylistRow, result: NetResult<()>) -> NetResult<()> {
-        if result.is_err() {
+        if let Some(key) = self.playlist_key(id) {
             // A conflict or a lost acknowledgement both leave the current order unknown.
-            if let Some(key) = self.playlist_key(id) { self.core.cache_stale(&key)?; }
-            self.core.cache_stale("page:playlists")?;
+            match &result {
+                Ok(()) => self.core.playlist_updated(&key, false, Some(row))?,
+                Err(_) => self.core.cache_stale(&key)?,
+            }
         }
-        result?;
-        if let Some(key) = self.playlist_key(id) { self.core.playlist_updated(&key, false, Some(row))?; }
-        Ok(self.core.cache_stale("page:playlists")?)
+        self.core.cache_stale("page:playlists")?;
+        result
     }
 }
 
@@ -1379,24 +1390,14 @@ impl Client {
     /// playlists (no songs: the profile's own, or a group's first member that makes playlists), else as
     /// nori's own in a group; None where it can be neither.
     pub fn new_playlist_in(&self, songs: Vec<crate::Song>) -> Option<NewPlaylist> {
-        let first_member = || self.core.others().into_iter().find(|(_, c)| c.core.rules().playlists).map(|(id, _)| Some(id));
-        let source = match songs.is_empty() {
-            true if self.core.is_group() => first_member(),
-            true => Some(None),
-            false => one_source(&songs),
-        };
-        match source {
-            Some(source) if self.core.rules_of(&source).is_some_and(|r| r.playlists) => Some(NewPlaylist::InSource { source }),
-            _ if !self.core.others().is_empty() => Some(NewPlaylist::Mixed),
-            _ => None,
-        }
+        self.playlist_destination(&songs)
     }
 
     /// A new playlist named `name` of `songs`, those of a library ([`nori_model::song_starrable`]), kept where
     /// [`Client::new_playlist_in`] says.
     pub async fn playlist_create(self: Arc<Self>, name: String, mut songs: Vec<crate::Song>) -> NetResult<()> {
         songs.retain(|s| nori_model::song_starrable(&s.id));
-        match self.new_playlist_in(songs.clone()) {
+        match self.playlist_destination(&songs) {
             Some(NewPlaylist::Mixed) => Ok(self.core.mixed_playlist_create(name, songs).map(drop)?),
             Some(NewPlaylist::InSource { source }) => self.in_source(&source)?.write(crate::client::Write::CreatePlaylist { name, song_ids: songs.into_iter().map(|s| s.id).collect() }).await,
             None => Err(crate::providers::nowhere("playlist")),
@@ -1482,39 +1483,29 @@ impl Client {
                 return Ok(PlaylistChanged::Done { kept: Default::default() });
             }
         }
-        let local = c.core.kind() == crate::settings::ServerKind::Local;
-        let row = if local { change.row() } else { None };
         // A provider with its own occurrence IDs needs the original order,
         // before playlist_move_write turns it into the requested new order.
-        let edit = if local { None } else { change.edit() };
-        let edited = match edit {
-            Some((edit, shown)) if c.core.provider().queues_writes() => {
+        let (local, mut applied) = match change.row_change(&c.core) {
+            Some(RowChange::Local(row)) => (Some(row), false),
+            Some(RowChange::Account(edit, shown)) if c.core.provider().queues_writes() => {
                 c.playlist_row(&playlist.id, edit, shown).await?;
-                true
+                (None, true)
             }
-            Some((edit, shown)) => {
+            Some(RowChange::Account(edit, shown)) => {
                 c.kept_row(&playlist.id, edit, shown).await?;
-                true
+                (None, true)
             }
-            None => false,
+            None => (None, false),
         };
         let write = match change {
-            PlaylistChange::Add { songs } => Write::AddToPlaylist { id, song_ids: songs.into_iter().map(|s| s.id).collect() },
-            PlaylistChange::Edit { songs, index, edit } => match crate::menus::playlist_edit_write(id, songs, index, edit) {
-                Some(w) => w,
-                None => return Ok(PlaylistChanged::Done { kept: Default::default() }),
-            },
-            PlaylistChange::Move { songs, from, to } => match crate::menus::playlist_move_write(id, songs, from, to) {
-                Some(w) => w,
-                None => return Ok(PlaylistChanged::Done { kept: Default::default() }),
-            },
-            PlaylistChange::Details { name, .. } => Write::RenamePlaylist { id, name },
-            PlaylistChange::Delete => Write::DeletePlaylist { id },
+            PlaylistChange::Add { songs } => Some(Write::AddToPlaylist { id, song_ids: songs.into_iter().map(|s| s.id).collect() }),
+            PlaylistChange::Edit { songs, index, edit } => crate::menus::playlist_edit_write(id, songs, index, edit),
+            PlaylistChange::Move { songs, from, to } => crate::menus::playlist_move_write(id, songs, from, to),
+            PlaylistChange::Details { name, .. } => Some(Write::RenamePlaylist { id, name }),
+            PlaylistChange::Delete => Some(Write::DeletePlaylist { id }),
         };
-        let applied = match row {
-            Some(row) => c.edit_row(&playlist.id, row).await?,
-            None => edited,
-        };
+        let Some(write) = write else { return Ok(PlaylistChanged::Done { kept: Default::default() }) };
+        if let Some(row) = local { applied = c.edit_row(&playlist.id, row).await?; }
         if !applied { c.write(write.clone()).await?; }
         if let Write::DeletePlaylist { id } = &write {
             // A queued delete forgets the import only on confirmation.
@@ -1537,7 +1528,7 @@ impl Client {
             if c.core.provider().subsonic_api() {
                 let mut edits = Vec::with_capacity(rows.len());
                 for &row in rows {
-                    edits.extend(crate::providers::RowEdit::new(&songs, row, None));
+                    edits.extend(nori_model::RowEdit::new(&songs, row, None, String::as_str));
                     songs.remove(row as usize);
                 }
                 c.playlist_rows_out(&playlist.id, edits).await?;
@@ -1625,12 +1616,11 @@ impl Client {
 }
 
 /// Songs of `source` (None: the profile's own) as the profile has them ([`Keyed::of_source`]).
-pub fn songs_of_source(songs: Vec<crate::Song>, source: &Option<String>) -> Vec<crate::Song> {
-    let Some(source) = source else { return songs };
-    songs.into_iter().map(|mut s| {
-        s.of_source(source);
-        s
-    }).collect()
+pub fn songs_of_source(mut songs: Vec<crate::Song>, source: &Option<String>) -> Vec<crate::Song> {
+    if let Some(source) = source {
+        for song in &mut songs { song.of_source(source); }
+    }
+    songs
 }
 
 /// The resolvers of several sources: an address goes to the one that resolves it.
@@ -2167,8 +2157,8 @@ pub(crate) mod tests {
         block(yt.sign_in("let me in".into()));
         let mine = c.core.mixed_playlist_create("Both".into(), vec![crate::Song { id: "f-1".into(), source: Some("yt".into()), ..Default::default() }]).unwrap();
         let theirs = |id: &str| crate::Song { id: id.into(), source: Some("yt".into()), ..Default::default() };
-        let choices: Vec<(String, Option<String>, bool, Vec<String>)> = block(c.clone().playlist_choices(vec![theirs("f-1"), theirs("f-2")])).unwrap().into_iter().map(|p| (p.playlist.id, p.playlist.source, p.playlist.mixed, p.adds.into_iter().map(|s| s.id).collect())).collect();
-        assert_eq!(choices, [(mine.id.clone(), None, true, vec!["f-2".to_string()]), ("f-own".to_string(), Some("yt".to_string()), false, vec!["f-2".to_string()])]);
+        let choices: Vec<(String, Option<String>, bool, Vec<u32>)> = block(c.clone().playlist_choices(vec![theirs("f-1"), theirs("f-2")])).unwrap().into_iter().map(|p| (p.playlist.id, p.playlist.source, p.playlist.mixed, p.adds)).collect();
+        assert_eq!(choices, [(mine.id.clone(), None, true, vec![1]), ("f-own".to_string(), Some("yt".to_string()), false, vec![1])]);
         let both = vec![theirs("f-1"), crate::Song::only_id("s1".into())];
         let taken: Vec<bool> = block(c.clone().playlist_choices(both.clone())).unwrap().into_iter().map(|p| p.refused.is_none()).collect();
         assert_eq!(taken, [true, false], "songs of two sources: nori's own alone takes them");
@@ -2214,7 +2204,7 @@ pub(crate) mod tests {
         let shown: Vec<(&str, Option<&str>, bool)> = choices.iter().map(|ch| (ch.playlist.id.as_str(), ch.playlist.source.as_deref(), ch.refused.is_some())).collect();
         assert_eq!(shown, [(mine.id.as_str(), None, false), ("f-own", Some("yt"), false), ("p1", None, true)], "the server's playlist listed last, refusing");
         let asked = wire.asked().len();
-        let add = |at: usize| block(c.clone().playlist_change(choices[at].playlist.clone(), PlaylistChange::Add { songs: choices[at].adds.clone() })).unwrap();
+        let add = |at: usize| block(c.clone().playlist_change(choices[at].playlist.clone(), PlaylistChange::Add { songs: choices[at].added(vec![theirs.clone()]) })).unwrap();
         assert!(matches!(add(0), PlaylistChanged::Done { .. }));
         assert_eq!(c.core.mixed_playlist(mine.id.clone()).unwrap().unwrap().songs.into_iter().map(|s| (s.id, s.source)).collect::<Vec<_>>(), [("f-1".to_string(), Some("yt".to_string()))]);
         assert_eq!(add(2), PlaylistChanged::Refused { why: crate::menus::PlaylistRefusal::OtherSource { source: None } });
@@ -3389,7 +3379,7 @@ pub(crate) mod tests {
         assert_eq!(saved.songs.iter().map(crate::Keyed::key).collect::<Vec<_>>(), [own.key(), theirs.key()]);
         let stored: Vec<Option<String>> = {
             let c = home.core.db.lock();
-            let mut st = c.prepare("SELECT json_extract(song, '$.source') FROM queue_songs WHERE server=sid() ORDER BY id").unwrap();
+            let mut st = c.prepare("SELECT source FROM queue_songs WHERE server=sid() ORDER BY id").unwrap();
             let rows = st.query_map([], |r| r.get(0)).unwrap();
             rows.map(Result::unwrap).collect()
         };

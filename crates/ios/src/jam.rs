@@ -8,7 +8,7 @@ use nori_core::browse::{library_sections_shown, LibrarySection, ProfileRules};
 use nori_core::remote::{Controls, JamControls, JamError, JamView, Listening, Reach};
 use serde_json::{json, Value};
 
-use crate::pages::owned;
+use crate::value::owned;
 use crate::session::{c_text, report, with_session, DEVICE_NAME, REPORT_JAM_JOINED, REPORT_JAM_LEFT};
 
 /// [`nori_ios_jam_join`]: joining started; its answer is a `REPORT_JAM_JOINED`.
@@ -59,17 +59,17 @@ fn rules_json(r: &ProfileRules) -> Value {
     json!({ "asks": r.asks, "account": r.account, "playlists": r.playlists, "downloads": r.downloads, "stars": r.stars, "feed": r.feed, "indexed": r.indexed, "sections": sections, "settings": settings, "signedOut": r.signed_out, "needsAccount": r.needs_account })
 }
 
-/// What the open profile offers (a jam guest's: the host's library, its picks asked of the host), as JSON
-/// to free ([`rules_json`]); NULL with no session.
+/// What the open profile offers (a jam guest's: the host's library, its picks asked of the host), as an
+/// owned result ([`rules_json`]); NULL with no session.
 #[no_mangle]
-pub extern "C" fn nori_ios_rules() -> *mut c_char {
+pub extern "C" fn nori_ios_rules() -> *mut Value {
     nori_core::door::door(|| {
         with_session(|s|  {
             let mut rules = s.rules();
             if let Some(c) = s.remote().and_then(|r| r.jam_controls()) {
                 rules.asks = c.asks;
             }
-            owned(&rules_json(&rules))
+            owned(rules_json(&rules))
         }).unwrap_or(std::ptr::null_mut())
     })
 }
@@ -160,11 +160,11 @@ pub unsafe extern "C" fn nori_ios_jam_admit(member: *const c_char, accept: i32) 
     })
 }
 
-/// The jam this iPhone is a guest in, as JSON to free ([`jam_json`]); NULL in none.
+/// The jam this iPhone is a guest in, as an owned result ([`jam_json`]); NULL in none.
 #[no_mangle]
-pub extern "C" fn nori_ios_jam() -> *mut c_char {
+pub extern "C" fn nori_ios_jam() -> *mut Value {
     nori_core::door::door(|| {
-        with_session(|s| s.remote().filter(|_| s.guest).and_then(|r| r.jam_view().map(|v| owned(&jam_json(&v, r.jam_controls())))))
+        with_session(|s| s.remote().filter(|_| s.guest).and_then(|r| r.jam_view().map(|v| owned(jam_json(&v, r.jam_controls())))))
             .flatten()
             .unwrap_or(std::ptr::null_mut())
     })

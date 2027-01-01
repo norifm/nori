@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pack } from "../records";
   import { ask, Elsewhere } from "../rpc";
   import { library } from "../state/library.svelte";
   import { refreshPlaylistSearch } from "../state/search.svelte";
@@ -7,7 +8,7 @@
   import Cover from "./Cover.svelte";
 
   let { edit }: { edit: NonNullable<typeof ui.editingPlaylist> } = $props();
-  const original = $derived(JSON.stringify({ ...edit.playlist, name: edit.head.title }));
+  const original = $derived(pack({ ...edit.playlist, name: edit.head.title }));
   let name = $state(ui.editingPlaylist?.head.title ?? "");
   let allowed = $state(false);
   let busy = $state(false);
@@ -22,7 +23,7 @@
   $effect(() => {
     dialog.showModal();
     field.select();
-    void ask<boolean>("playlist_cover_allowed", original).then((ok) => (allowed = ok), () => {});
+    void ask("playlist_cover_allowed", original).then((ok) => (allowed = ok), () => {});
   });
   $effect(() => {
     if (!png) return;
@@ -38,8 +39,8 @@
     busy = true;
     error = "";
     try {
-      const limit = await ask<number>("picture_read_most");
-      png = await ask<Uint8Array<ArrayBuffer>>("playlist_picture", new Uint8Array(await file.slice(0, limit).arrayBuffer()));
+      const limit = await ask("picture_read_most");
+      png = await ask("playlist_picture", new Uint8Array(await file.slice(0, limit).arrayBuffer()));
     } catch (e) {
       error = W.pictureError(e);
     } finally {

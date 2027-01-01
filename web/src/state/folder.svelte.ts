@@ -3,11 +3,11 @@
 // which reads them (crates/web files.rs). A picked folder's handle is kept by its profile's id, so a later
 // visit reads it again once the browser allows it; a folder from the input is picked again each visit.
 
-import { ask, handFolder, indexStopped } from "../rpc";
+import { type Args, ask, handFolder, indexStopped } from "../rpc";
 import { library } from "./library.svelte";
 
 /** One file of the folder as the worker takes it: `path` from the folder's name on. */
-type Found = { path: string; size: number; modified: number; file: File };
+type Found = Args<"local_files">[1][number];
 
 /** What of the File System Access API is used here (TypeScript's DOM types lack most of it). */
 type Permission = { mode: "read" };
@@ -49,7 +49,7 @@ class Folder {
    * otherwise waits for `allow`. */
   async opened() {
     const turn = ++this.turn;
-    const id = await ask<string | null>("local_waits");
+    const id = await ask("local_waits");
     if (turn !== this.turn) return;
     this.waits = false;
     if (!id) return;
@@ -77,7 +77,7 @@ class Folder {
   /** Adds a profile of `picked`, open from then on. */
   async add(picked: Picked) {
     const turn = this.turn;
-    const id = await ask<string>("new_profile_id");
+    const id = await ask("new_profile_id");
     await ask("add_local", id, picked.name);
     this.id = id;
     await this.read(id, turn, picked);

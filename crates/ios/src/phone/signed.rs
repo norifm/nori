@@ -114,12 +114,11 @@ fn close(settings: &Settings, now_ms: i64) {
 /// What is remembered; None before the first signing seen. One that doesn't read counts as closed: better no card
 /// than one that comes back.
 fn kept(settings: &Settings) -> Option<Kept> {
-    let text = settings.app_value(KEY)?;
-    Some(serde_json::from_str(&text).unwrap_or(Kept { closed: Some(0), ..Kept::default() }))
+    settings.app_record(KEY).unwrap_or(Some(Kept { closed: Some(0), ..Kept::default() }))
 }
 
 fn keep(settings: &Settings, now: &Kept) {
-    settings.keep_app_value(KEY, serde_json::to_string(now).expect("plain data"));
+    settings.keep_app_record(KEY, now);
 }
 
 fn listened_enough(settings: &Settings, now_ms: i64) -> Result<bool, CoreError> {
@@ -256,9 +255,17 @@ mod tests {
         assert!(p.shows(NEXT, CLEAR));
         close(&p.settings, NOW - REST_MS);
         assert!(!p.shows(NEXT, CLEAR) && !p.shows(NEXT + 7 * DAY_S, CLEAR));
+        p.settings.keep_app_value(KEY, r#"{"until":1,"due":true,"closed":123}"#.into());
+        p.settings.writer.flush();
+        assert!(!p.shows(NEXT, CLEAR));
+        assert_eq!(kept(&p.settings).unwrap().closed, Some(123));
+        assert!(p.settings.app_blob(KEY).is_some());
         let p = Phone::listener("signed-damaged");
         p.settings.keep_app_value(KEY, "{".into());
         assert!(!p.shows(NEXT, CLEAR), "what doesn't read counts as closed");
+        p.settings.keep_app_blob(KEY, vec![0x81]);
+        assert!(!p.shows(NEXT, CLEAR) && !p.shows(NEXT + 7 * DAY_S, CLEAR));
+        assert_eq!(p.settings.app_blob(KEY).unwrap(), [0x81]);
     }
 
     /// Either card closed keeps the other away for an hour.

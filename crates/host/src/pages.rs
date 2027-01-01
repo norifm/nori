@@ -2,9 +2,9 @@
 //! then the server's when it differs. Home's shelves come in the core's order (`browse::home_shelves`),
 //! all that is stored at once (`home::home_kept`), then the server's answers.
 
-use nori_core::browse::{home_row_more, home_row_page, home_shelves, shelf_albums_read, AlbumOrder, HomeShelf, LibraryFacets, LibraryFilter, LibrarySort};
+use nori_core::browse::{home_shelves, AlbumOrder, FilterFacet, LibraryFilter, LibrarySort};
 pub use nori_core::home::ShelfItems;
-use nori_core::home::{home_woven, shelf_items, shelf_read, HomePlace};
+use nori_core::home::{home_woven, shelf_items, shelf_read, HomePlace, HomeRowRead};
 use nori_core::cache_policy::{Page, Read};
 use nori_core::browse::{decade_scope, genre_scope, Decade, GenreTile, ScopeSummary, HistoryAfter, HistoryPage, ServerHistory, StatsPage, StatsPeriod, StatsSource};
 use nori_core::library::{DownloadedLibrary, QueueOffer};
@@ -17,9 +17,6 @@ use nori_core::overview::LibraryShelf;
 use nori_core::{Album, AlbumDetail, Artist, ArtistDetail, CoreError, Directory, FeedShelf, Playlist, PlaylistDetail, Song, Starred};
 
 use crate::session::{read_pages_in, Handle};
-
-/// A read handing each page it gets to the function it is given.
-pub type PageReader<'a> = dyn FnMut(&mut dyn FnMut(Page)) -> Result<(), NetError> + 'a;
 
 /// A page a client reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,7 +129,7 @@ pub enum PageGot {
     Favorites(Box<Starred>),
     LibraryShelves(Vec<LibraryShelf>),
     Songs { songs: Vec<Song>, exhausted: bool },
-    LibraryFacets(LibraryFacets),
+    LibraryFacets(Vec<FilterFacet>),
     Genres(Vec<GenreTile>),
     /// A genre's songs, for Play and its Songs view without an index, and what its lists hold
     /// (`Core::scope_summary`; None without an index), its picture the summary's covers.
@@ -177,6 +174,18 @@ pub enum PageFailed {
     Stored(CoreError),
     /// The mix has no songs yet.
     EmptyMix,
+}
+
+impl From<NetError> for PageFailed {
+    fn from(error: NetError) -> Self {
+        Self::Net(error)
+    }
+}
+
+impl From<CoreError> for PageFailed {
+    fn from(error: CoreError) -> Self {
+        Self::Stored(error)
+    }
 }
 
 /// Albums asked for a page of the album list.
@@ -240,206 +249,159 @@ impl Handle {
     /// came. Only where none could be read and the index fills no shelf is there no page.
     fn library_shelves(&self, sort: LibrarySort, reversed: bool, seed: u64, each: &dyn Fn(Result<PageGot, PageFailed>)) {
         let reads = self.core.library_overview_reads(sort, reversed, seed);
-        let mut pages: Vec<Option<Page>> = vec![None; reads.len()];
-        let mut settled = vec![false; reads.len()];
-        let (mut sent, mut failed) = (false, None);
-        let shelves = |pages: &[Option<Page>]| self.client.clone().library_overview(pages.iter().flatten().cloned().collect(), sort, reversed, seed);
-        // A page a read brought, or its end (with why it failed): the read is settled by either.
+        let mut pending = reads.len();
+        let mut pages: Vec<Option<Page>> = vec![None; pending];
+        let mut failed = None;
+        // A read settles on its first page, or by ending without one.
         enum Came {
-            Page(usize, Box<Page>),
-            Ended(usize, Option<NetError>),
+            Page(Box<Page>),
+            Empty(Option<NetError>),
         }
         std::thread::scope(|scope| {
-            let (tx, rx) = std::sync::mpsc::channel::<Came>();
+            let (tx, rx) = std::sync::mpsc::channel();
             for (at, read) in reads.into_iter().enumerate() {
                 let tx = tx.clone();
                 let client = &self.client;
                 scope.spawn(move || {
-                    let r = read_pages_in(client, None, read, |p| _ = tx.send(Came::Page(at, Box::new(p))));
-                    _ = tx.send(Came::Ended(at, r.err()));
+                    let mut empty = true;
+                    let result = read_pages_in(client, None, read, |p| {
+                        empty = false;
+                        _ = tx.send((at, Came::Page(Box::new(p))));
+                    });
+                    if empty {
+                        _ = tx.send((at, Came::Empty(result.err())));
+                    }
                 });
             }
             drop(tx);
-            for came in rx {
+            for (at, came) in rx {
+                pending -= usize::from(pages[at].is_none());
                 match came {
-                    // A read's page again as it was (the server's answer, the same as the one kept) changes
-                    // no shelf: the shelves, a second's work over a big index, are not made again.
-                    Came::Page(at, page) if pages[at].as_ref().is_some_and(|was| same_page(was, &page)) => {
-                        settled[at] = true;
-                        continue;
-                    }
-                    Came::Page(at, page) => (pages[at], settled[at]) = (Some(*page), true),
-                    Came::Ended(at, err) => {
-                        failed = err.or(failed.take());
-                        if std::mem::replace(&mut settled[at], true) {
-                            continue;
-                        }
-                    }
+                    // Rebuilding shelves for an unchanged server answer can take a second over a big index.
+                    Came::Page(page) if pages[at].as_ref().is_some_and(|was| same_page(was, &page)) => continue,
+                    Came::Page(page) => pages[at] = Some(*page),
+                    Came::Empty(Some(err)) => failed = Some(err),
+                    Came::Empty(None) => {}
                 }
-                if settled.iter().all(|s| *s) && pages.iter().any(Option::is_some) {
-                    sent = true;
-                    each(shelves(&pages).map(PageGot::LibraryShelves).map_err(PageFailed::Stored));
+                if pending == 0 && pages.iter().any(Option::is_some) {
+                    let got = self.client.clone().library_overview(pages.iter().flatten().cloned().collect(), sort, reversed, seed);
+                    each(got.map(PageGot::LibraryShelves).map_err(PageFailed::Stored));
                 }
             }
         });
-        if sent {
-            return;
-        }
-        match (shelves(&pages), failed) {
-            (Ok(v), Some(e)) if v.is_empty() => each(Err(PageFailed::Net(e))),
-            (got, _) => each(got.map(PageGot::LibraryShelves).map_err(PageFailed::Stored)),
+        if pages.iter().all(Option::is_none) {
+            match (self.client.clone().library_overview(Vec::new(), sort, reversed, seed), failed) {
+                (Ok(v), Some(e)) if v.is_empty() => each(Err(PageFailed::Net(e))),
+                (got, _) => each(got.map(PageGot::LibraryShelves).map_err(PageFailed::Stored)),
+            }
         }
     }
 
     /// Reads `ask` on a thread of its own; `each` gets every answer, or why there is none.
     pub fn read_page(&self, ask: PageAsk, each: impl Fn(Result<PageGot, PageFailed>) + Send + 'static) {
         let me = self.clone();
-        crate::spawn("nori-read", move || me.page(ask, &each));
+        crate::spawn("nori-read", move || {
+            if let Err(e) = me.page(ask, &each) {
+                each(Err(e));
+            }
+        });
     }
 
-    fn page(&self, ask: PageAsk, each: &dyn Fn(Result<PageGot, PageFailed>)) {
-        // Reads with `read`, each page `make` takes coming as it comes; nothing at all is a failure too.
-        let reading = |read: &mut PageReader<'_>, make: &dyn Fn(Page) -> Option<PageGot>| {
-            let mut any = false;
-            let r = read(&mut |p| {
-                if let Some(got) = make(p) {
-                    any = true;
-                    each(Ok(got));
-                }
-            });
-            match r {
-                Ok(()) if !any => each(Err(PageFailed::Nothing)),
-                Ok(()) => {}
-                Err(e) => each(Err(PageFailed::Net(e))),
-            }
+    fn page(&self, ask: PageAsk, each: &dyn Fn(Result<PageGot, PageFailed>)) -> Result<(), PageFailed> {
+        // A provider can return several pages. Only answers of the requested kind count.
+        let mut sent = false;
+        let mut show = |page| {
+            sent = true;
+            each(Ok(page));
         };
-        let pages_in = |source: Option<String>, read: Read, make: &dyn Fn(Page) -> Option<PageGot>| reading(&mut |got| read_pages_in(&self.client, source.clone(), read.clone(), got), make);
-        let pages = |read: Read, make: &dyn Fn(Page) -> Option<PageGot>| pages_in(None, read, make);
+        let read = |source, read, got: &mut dyn FnMut(Page)| read_pages_in(&self.client, source, read, got);
         match ask {
-            PageAsk::Albums { order, offset, favorites, filter } => reading(
-                &mut |got| block_on(self.client.read_album_grid(order, favorites, filter.clone(), offset, ALBUM_PAGE, got)),
-                &|p| if let Page::Albums { v } = p { Some(PageGot::Albums(v)) } else { None },
-            ),
-            PageAsk::Artists => pages(Read::ArtistIndex, &|p| if let Page::Artists { v } = p { Some(PageGot::Artists(v)) } else { None }),
-            PageAsk::Favorites => pages(Read::StarredItems, &|p| if let Page::StarredPage { v } = p { Some(PageGot::Favorites(Box::new(v))) } else { None }),
-            PageAsk::Playlists => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(v)) } else { None }),
-            PageAsk::LibraryShelves { sort, reversed, seed } => self.library_shelves(sort, reversed, seed, each),
-            PageAsk::Album(id, source) => pages_in(source, Read::AlbumById { id }, &|p| if let Page::AlbumPage { v } = p { Some(PageGot::Album(Box::new(v))) } else { None }),
-            // One artist across the profile's sources.
-            PageAsk::Artist(id, source) => reading(
-                &mut |got| block_on(self.client.clone().read_each_artist(source.clone(), id.clone(), got)),
-                &|p| if let Page::ArtistPage { v } = p { Some(PageGot::Artist(Box::new(v))) } else { None },
-            ),
-            PageAsk::ArtistAbout(id, source) => pages_in(source, Read::ArtistAbout { id }, &|p| if let Page::About { v } = p { Some(PageGot::ArtistAbout(Box::new(nori_core::pages::ArtistAbout::of(v)))) } else { None }),
-            PageAsk::Playlist(id, at) => reading(
-                &mut |got| block_on(self.client.clone().read_each_playlist(id.clone(), at.clone(), got)),
-                &|p| if let Page::PlaylistPage { v } = p { Some(PageGot::Playlist(Box::new(v))) } else { None },
-            ),
-            PageAsk::DownloadedAlbum(id, source) => each(match self.downloaded_album(id, source) {
-                Ok(Some(a)) => Ok(PageGot::Album(Box::new(a))),
-                Ok(None) => Err(PageFailed::NotDownloaded),
-                Err(e) => Err(PageFailed::Stored(e)),
+            PageAsk::Albums { order, offset, favorites, filter } => {
+                block_on(self.client.read_album_grid(order, favorites, filter, offset, ALBUM_PAGE, |p| {
+                    if let Page::Albums { v } = p { show(PageGot::Albums(v)); }
+                }))?;
+            }
+            PageAsk::Artists => read(None, Read::ArtistIndex, &mut |p| if let Page::Artists { v } = p { show(PageGot::Artists(v)) })?,
+            PageAsk::Favorites => read(None, Read::StarredItems, &mut |p| if let Page::StarredPage { v } = p { show(PageGot::Favorites(Box::new(v))) })?,
+            PageAsk::Playlists => read(None, Read::PlaylistList, &mut |p| if let Page::Playlists { v } = p { show(PageGot::Playlists(v)) })?,
+            PageAsk::LibraryShelves { sort, reversed, seed } => {
+                self.library_shelves(sort, reversed, seed, each);
+                return Ok(());
+            }
+            PageAsk::Album(id, source) => read(source, Read::AlbumById { id }, &mut |p| if let Page::AlbumPage { v } = p { show(PageGot::Album(Box::new(v))) })?,
+            PageAsk::Artist(id, source) => block_on(self.client.clone().read_each_artist(source, id, |p| {
+                if let Page::ArtistPage { v } = p { show(PageGot::Artist(Box::new(v))); }
+            }))?,
+            PageAsk::ArtistAbout(id, source) => read(source, Read::ArtistAbout { id }, &mut |p| {
+                if let Page::About { v } = p { show(PageGot::ArtistAbout(Box::new(nori_core::pages::ArtistAbout::of(v)))); }
+            })?,
+            PageAsk::Playlist(id, at) => block_on(self.client.clone().read_each_playlist(id, at, |p| {
+                if let Page::PlaylistPage { v } = p { show(PageGot::Playlist(Box::new(v))); }
+            }))?,
+            PageAsk::DownloadedAlbum(id, source) => show(PageGot::Album(Box::new(self.downloaded_album(id, source)?.ok_or(PageFailed::NotDownloaded)?))),
+            PageAsk::DownloadedArtist { id, name, source } => show(PageGot::Artist(Box::new(self.core.downloaded_artist(id, name, source)?.ok_or(PageFailed::NotDownloaded)?))),
+            PageAsk::DownloadedPlaylist { id, source, mixed } => show(PageGot::Playlist(Box::new(self.core.downloaded_playlist(id, source, mixed)?.ok_or(PageFailed::NotDownloaded)?))),
+            PageAsk::Songs { sort, reversed, favorites, offset, filter } => {
+                let p = block_on(self.client.songs_listed_filtered(sort, reversed, favorites, filter, offset))?;
+                show(PageGot::Songs { songs: p.songs, exhausted: p.exhausted });
+            }
+            PageAsk::LibraryFacets { albums } => show(PageGot::LibraryFacets(self.core.filter_choices(albums, None)?)),
+            PageAsk::ScopeFacets { albums, scope } => show(PageGot::LibraryFacets(self.core.filter_choices(albums, Some(scope))?)),
+            PageAsk::ScopeArtists(scope) => show(PageGot::Artists(self.core.artists_in(scope)?)),
+            PageAsk::Genres => read(None, Read::GenreList, &mut |p| if let Page::Genres { v } = p { show(PageGot::Genres(self.core.genres_listed(v))) })?,
+            PageAsk::Genre(name) => {
+                let songs = block_on(self.client.genre_songs(name.clone()))?;
+                show(PageGot::Genre { songs, summary: self.core.scope_summary(genre_scope(name))? });
+            }
+            PageAsk::Browse => show(PageGot::Browse {
+                genres: self.core.genre_tiles(nori_core::browse::search_genres_shown())?,
+                decades: self.core.browse_decades()?,
             }),
-            PageAsk::DownloadedArtist { id, name, source } => each(match self.core.downloaded_artist(id, name, source) {
-                Ok(Some(a)) => Ok(PageGot::Artist(Box::new(a))),
-                Ok(None) => Err(PageFailed::NotDownloaded),
-                Err(e) => Err(PageFailed::Stored(e)),
+            PageAsk::Decades => show(PageGot::Decades(self.core.browse_decades()?)),
+            PageAsk::Decade(start) => show(PageGot::Decade {
+                songs: self.core.decade_songs(start)?,
+                summary: self.core.scope_summary(decade_scope(start))?,
             }),
-            PageAsk::DownloadedPlaylist { id, source, mixed } => each(match self.core.downloaded_playlist(id, source, mixed) {
-                Ok(Some(p)) => Ok(PageGot::Playlist(Box::new(p))),
-                Ok(None) => Err(PageFailed::NotDownloaded),
-                Err(e) => Err(PageFailed::Stored(e)),
-            }),
-            PageAsk::Songs { sort, reversed, favorites, offset, filter } => each(match block_on(self.client.songs_listed_filtered(sort, reversed, favorites, filter, offset)) {
-                Ok(p) => Ok(PageGot::Songs { songs: p.songs, exhausted: p.exhausted }),
-                Err(e) => Err(PageFailed::Net(e)),
-            }),
-            PageAsk::LibraryFacets { albums } => each(self.core.library_facets(albums).map(PageGot::LibraryFacets).map_err(PageFailed::Stored)),
-            PageAsk::ScopeFacets { albums, scope } => each(self.core.library_facets_in(albums, scope).map(PageGot::LibraryFacets).map_err(PageFailed::Stored)),
-            PageAsk::ScopeArtists(scope) => each(self.core.artists_in(scope).map(PageGot::Artists).map_err(PageFailed::Stored)),
-            PageAsk::Genres => pages(Read::GenreList, &|p| if let Page::Genres { v } = p { Some(PageGot::Genres(self.core.genres_listed(v))) } else { None }),
-            PageAsk::Genre(name) => each(match block_on(self.client.genre_songs(name.clone())) {
-                Ok(songs) => self.core.scope_summary(genre_scope(name)).map(|summary| PageGot::Genre { songs, summary }).map_err(PageFailed::Stored),
-                Err(e) => Err(PageFailed::Net(e)),
-            }),
-            PageAsk::Browse => each(
-                self.core
-                    .genre_tiles(nori_core::browse::search_genres_shown())
-                    .and_then(|genres| Ok(PageGot::Browse { genres, decades: self.core.browse_decades()? }))
-                    .map_err(PageFailed::Stored),
-            ),
-            PageAsk::Decades => each(self.core.browse_decades().map(PageGot::Decades).map_err(PageFailed::Stored)),
-            PageAsk::Decade(start) => each(
-                self.core
-                    .decade_songs(start)
-                    .and_then(|songs| Ok(PageGot::Decade { summary: self.core.scope_summary(decade_scope(start))?, songs }))
-                    .map_err(PageFailed::Stored),
-            ),
-            PageAsk::Folders => pages(Read::FolderIndex, &|p| if let Page::Artists { v } = p { Some(PageGot::Folders(v)) } else { None }),
-            PageAsk::Folder(id, source) => pages_in(source, Read::FolderById { id }, &|p| if let Page::DirectoryPage { v } = p { Some(PageGot::Folder(Box::new(v))) } else { None }),
-            PageAsk::Stations => pages(Read::RadioList, &|p| if let Page::Stations { v } = p { Some(PageGot::Stations(v)) } else { None }),
-            PageAsk::History(after) => each(self.core.history_page(after).map(PageGot::History).map_err(PageFailed::Stored)),
+            PageAsk::Folders => read(None, Read::FolderIndex, &mut |p| if let Page::Artists { v } = p { show(PageGot::Folders(v)) })?,
+            PageAsk::Folder(id, source) => read(source, Read::FolderById { id }, &mut |p| if let Page::DirectoryPage { v } = p { show(PageGot::Folder(Box::new(v))) })?,
+            PageAsk::Stations => read(None, Read::RadioList, &mut |p| if let Page::Stations { v } = p { show(PageGot::Stations(v)) })?,
+            PageAsk::History(after) => show(PageGot::History(self.core.history_page(after)?)),
             PageAsk::Stats { period, source, sync } => {
                 let now = nori_core::db::now_ms();
                 let tz = (nori_core::library::local_offset_s(now / 1000) * 1000) as i32;
                 // The plays kept from before show while the server is asked for the new ones.
                 if sync && self.client.has_dated_history() {
-                    if let Ok(page) = self.core.stats_page(period, source, tz) {
-                        if page.stats.plays > 0 {
-                            each(Ok(PageGot::Stats { page: Box::new(page), server: None }));
-                        }
+                    if let Some(page) = self.core.stats_page(period, source, tz).ok().filter(|p| p.stats.plays > 0) {
+                        show(PageGot::Stats { page: Box::new(page), server: None });
                     }
                 }
-                each(block_on(self.client.listening_stats(period, source, tz, sync))
-                    .map(|page| PageGot::Stats { server: page.server, page: Box::new(page) })
-                    .map_err(PageFailed::Stored));
+                let page = block_on(self.client.listening_stats(period, source, tz, sync))?;
+                show(PageGot::Stats { server: page.server, page: Box::new(page) });
             }
-            PageAsk::Downloads => each(
-                self.core
-                    .downloaded_library()
-                    .and_then(|stored| Ok(Downloads { sections: self.core.download_sections()?, stored }))
-                    .map(|d| PageGot::Downloads(Box::new(d)))
-                    .map_err(PageFailed::Stored),
-            ),
-            PageAsk::DownloadProgress { finished } => each(
-                self.core
-                    .download_sections()
-                    .and_then(|sections| download_progress(sections, finished, || self.core.downloaded_library()))
-                    .map_err(PageFailed::Stored),
-            ),
-            // Offline mode's rows are the songs on this device, in the shelves' orders and pages.
-            PageAsk::HomeRow { row, offset } if self.client.offline_mode() => each(match self.client.home_row_downloaded(row, offset) {
-                Ok(None) => Err(PageFailed::Nothing),
-                Ok(Some(ShelfItems::Albums { v })) => Ok(PageGot::Albums(v)),
-                Ok(Some(ShelfItems::Playlists { v })) => Ok(PageGot::Playlists(v)),
-                Ok(Some(ShelfItems::Songs { v })) => {
-                    let exhausted = !home_row_page(row, offset).is_some_and(|shelf| home_row_more(shelf, v.len() as u32));
-                    Ok(PageGot::Songs { songs: v, exhausted })
-                }
-                Err(e) => Err(PageFailed::Net(e)),
-            }),
-            PageAsk::HomeRow { row, offset } => match home_row_page(row, offset).map(|s| (s.clone(), s)) {
-                // Nothing past `offset`: the row is all here.
-                None => each(Err(PageFailed::Nothing)),
-                Some((_, HomeShelf::Albums { sort, size, follows_stars })) => {
-                    pages(shelf_albums_read(sort, size, follows_stars, offset), &|p| if let Page::Albums { v } = p { Some(PageGot::Albums(v)) } else { None });
-                }
-                Some((shelf, HomeShelf::Songs { sort, descending, limit })) => each(match self.core.browse_songs(sort, descending, false, 0, 0, offset, limit) {
-                    Ok(songs) => Ok(PageGot::Songs { exhausted: !home_row_more(shelf, songs.len() as u32), songs }),
-                    Err(e) => Err(PageFailed::Stored(e)),
-                }),
-                Some((_, HomeShelf::Playlists { take })) => pages(Read::PlaylistList, &|p| if let Page::Playlists { v } = p { Some(PageGot::Playlists(self.core.home_playlists(v, take))) } else { None }),
-            },
+            PageAsk::Downloads => show(PageGot::Downloads(Box::new(Downloads {
+                stored: self.core.downloaded_library()?,
+                sections: self.core.download_sections()?,
+            }))),
+            PageAsk::DownloadProgress { finished } => show(download_progress(self.core.download_sections()?, finished, || self.core.downloaded_library())?),
+            PageAsk::HomeRow { row, offset } => {
+                block_on(self.client.read_home_row::<PageFailed>(row, offset, HomeRowRead::Profile, |items, next| {
+                    show(match items {
+                        ShelfItems::Albums { v } => PageGot::Albums(v),
+                        ShelfItems::Playlists { v } => PageGot::Playlists(v),
+                        ShelfItems::Songs { v } => PageGot::Songs { songs: v, exhausted: next.is_none() },
+                    });
+                }))?;
+            }
             PageAsk::Mix(id) => {
                 let ready = || each(match self.core.mix_page(id.clone()) {
                     MixLookup::Ready { sheet } => Ok(PageGot::Mix(Box::new(sheet))),
                     MixLookup::NotDrawn | MixLookup::Unknown => Err(PageFailed::EmptyMix),
                 });
-                if let Err(e) = block_on(self.client.mix_each(id.clone(), ready)) {
-                    each(Err(PageFailed::Net(e)));
-                }
+                block_on(self.client.mix_each(id.clone(), ready))?;
+                return Ok(());
             }
         }
+        if sent { Ok(()) } else { Err(PageFailed::Nothing) }
     }
 
     /// The Home rows the profile shows, in the order kept: a jam guest's only the server's album shelves
@@ -509,10 +471,10 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         }
         return each(Ok(HomePart::Shelves(HomeShelves { rows: kept.shelves, places: kept.places, ..Default::default() })));
     }
-    let mut home = HomeShelves { rows: kept.shelves.clone(), feed: kept.feed.clone().unwrap_or_default(), places: kept.places.clone(), filters: client.home_filters().unwrap_or_default(), refused: false };
     // With nothing kept below "For you", the page waits for the sources' Homes: until then it is still
     // reading, its placeholders standing in.
     let waits = kept.feed.is_none() && kept.shelves.iter().all(Option::is_none);
+    let mut home = HomeShelves { rows: kept.shelves, feed: kept.feed.unwrap_or_default(), places: kept.places, filters: client.home_filters().unwrap_or_default(), refused: false };
     let first = due && !waits;
     if first {
         each(Ok(HomePart::Shelves(home.clone())));
@@ -529,161 +491,135 @@ fn home(client: &std::sync::Arc<nori_core::client::Client>, rows: Vec<HomeRow>, 
         if mixes {
             each(Ok(HomePart::Mixes(kept.mixes.clone())));
         }
-        each(Ok(HomePart::Shelves(home.clone())));
+        if !first {
+            each(Ok(HomePart::Shelves(home.clone())));
+        }
     };
-    if first {
-        each(Ok(HomePart::Mixes(kept.mixes.clone())));
-    } else if !waits {
+    if !waits {
         opened(&home);
     }
     let shelves = home_shelves(if client.library_home() { rows } else { Vec::new() });
-    // What an answer may still say of Home: an error only while nothing has come.
-    let mut any = mixes || kept.feed.is_some() || kept.shelves.iter().any(Option::is_some);
-    let (mut answers, mut failed, mut feed_failed) = (0, None, None);
-    let refused = |r: &Result<(), NetError>| matches!(r, Err(NetError::Api { code: NOT_ALLOWED, .. }));
-    // A feed that failed ends Home only when no shelf of the library follows: a group's other members
-    // still have theirs, and say so if they fail too.
-    let library = shelves.iter().any(|s| shelf_read(s).is_some());
     use futures_util::{future::BoxFuture, stream::FuturesUnordered, FutureExt, StreamExt};
-    // All asked together, each shown as it comes: a slow source holds up no other's shelf.
+    // All asked together. Finish the sources and mixes without waiting for a slow plugin.
     let mut asks: FuturesUnordered<BoxFuture<'_, HomeCame>> = plugin_asks.into_iter().map(|ask| ask.map(|()| HomeCame::Plugin).boxed()).collect();
     let plugins = asks.len();
-    // Puts what the plugins' shelves are now under the sources'; whether that is another feed than `home` has.
-    let plugin_came = |home: &mut HomeShelves| match client.home_feed_kept() {
-        Ok(feed) if feed.as_deref().unwrap_or_default() != home.feed => {
-            home.feed = feed.unwrap_or_default();
-            home.places = home_woven(&home.rows, &home.feed);
-            true
+    asks.push(Box::pin(async { HomeCame::Feed(client.clone().home_feed_refreshed().await) }));
+    for (at, shelf) in shelves.iter().enumerate() {
+        if let Some(read) = shelf_read(shelf) {
+            asks.push(Box::pin(async move { HomeCame::Shelf(at, Box::new(client.read_refreshed(read).await)) }));
         }
-        _ => false,
-    };
-    let ended = block_on(async {
-        asks.push(Box::pin(async { HomeCame::Feed(client.clone().home_feed_refreshed().await) }));
-        for (at, shelf) in shelves.iter().enumerate() {
-            if let Some(read) = shelf_read(shelf) {
-                asks.push(Box::pin(async move { HomeCame::Shelf(at, Box::new(client.read_refreshed(read).await)) }));
+    }
+    let mut left = asks.len() - plugins;
+    let library = left > 1; // Besides the feed, at least one library shelf.
+    let mut opening = waits;
+    let mut any = mixes || !waits;
+    let (mut answered, mut failed) = (false, None);
+    block_on(async {
+        while let Some(came) = asks.next().await {
+            if left > 0 && client.offline_mode() {
+                return;
             }
-        }
-        // With nothing kept, a shelf that comes before the sources' Homes waits for them, as the page does.
-        let mut opening = waits;
-        // The plugins' own are waited for last: nothing below waits for one still at work.
-        let mut left = asks.len() - plugins;
-        while left > 0 {
-            let Some(came) = asks.next().await else { break };
-            if client.offline_mode() {
-                return true;
-            }
+            let feed = matches!(came, HomeCame::Feed(_));
             let mut changed = false;
-            left -= usize::from(!matches!(came, HomeCame::Plugin));
-            let r = match came {
+            let mut error = None;
+            match came {
                 HomeCame::Plugin => {
-                    if plugin_came(&mut home) {
-                        // Also while the page still waits: it opens with this shelf, which no error may replace.
-                        any |= !home.feed.is_empty();
-                        if !opening {
-                            each(Ok(HomePart::Shelves(home.clone())));
-                        }
+                    let Ok(feed) = client.home_feed_kept() else { continue };
+                    if feed.as_deref().unwrap_or_default() == home.feed {
+                        continue;
+                    }
+                    home.feed = feed.unwrap_or_default();
+                    home.places = home_woven(&home.rows, &home.feed);
+                    any |= !home.feed.is_empty();
+                    if !opening {
+                        each(Ok(HomePart::Shelves(home.clone())));
                     }
                     continue;
                 }
                 HomeCame::Feed(answer) => {
-                    let r = answer.map(|fresh| {
-                        if let Some(mut v) = fresh {
-                            v.extend(client.plugin_shelves_kept());
-                            home.places = home_woven(&home.rows, &v);
-                            home.feed = v;
-                            home.filters = client.home_filters().unwrap_or_default();
-                            changed = true;
-                        }
-                    });
-                    home.refused |= refused(&r);
+                    if let Some(mut feed) = home_answer(answer, &mut home.refused, &mut error) {
+                        feed.extend(client.plugin_shelves_kept());
+                        home.places = home_woven(&home.rows, &feed);
+                        home.feed = feed;
+                        home.filters = client.home_filters().unwrap_or_default();
+                        changed = !opening;
+                    }
                     if opening {
                         opening = false;
-                        changed = false;
                         opened(&home);
-                    }
-                    match r {
-                        Err(e) if library => {
-                            feed_failed = Some(e);
-                            continue;
-                        }
-                        r => r,
                     }
                 }
                 HomeCame::Shelf(at, answer) => {
-                    let (page, r) = match *answer {
-                        Ok(page) => (page, Ok(())),
-                        Err(e) => (None, Err(e)),
-                    };
-                    home.refused |= refused(&r);
-                    // A shelf with nothing stored ends with the server's answer: empty when it has none or the read failed.
-                    if let Some(kept) = home.rows.get_mut(at) {
-                        match page.and_then(|p| shelf_items(&shelves[at], p, core)) {
-                            Some(items) => (*kept, changed) = (Some(items), true),
-                            None if kept.is_none() => (*kept, changed) = (Some(ShelfItems::Albums { v: Vec::new() }), true),
-                            None => {}
+                    let page = home_answer(*answer, &mut home.refused, &mut error);
+                    // A shelf with nothing stored ends empty even if the read failed.
+                    if let Some(row) = home.rows.get_mut(at) {
+                        let fresh = page.and_then(|p| shelf_items(&shelves[at], p, core));
+                        changed = fresh.is_some() || row.is_none();
+                        if changed {
+                            *row = Some(fresh.unwrap_or_else(|| ShelfItems::Albums { v: Vec::new() }));
                         }
                     }
-                    r
                 }
-            };
-            match r {
-                Ok(()) => (any, answers) = (true, answers + 1),
-                Err(e) if !any => {
-                    each(Err(e));
-                    return true;
-                }
-                Err(e) => failed = Some(e),
+            }
+            match error {
+                None => (any, answered) = (true, true),
+                // A group's other sources may still answer. A library error takes precedence.
+                Some(e) if feed && library => { failed.get_or_insert(e); }
+                Some(e) if !any => return each(Err(e)),
+                Some(e) => failed = Some(e),
             }
             if changed && !opening {
                 each(Ok(HomePart::Shelves(home.clone())));
             }
-        }
-        false
-    });
-    if ended {
-        return;
-    }
-    // The plugins still at work, each shelf shown as it comes.
-    let mut shelves_of_plugins = |home: &mut HomeShelves| {
-        while let Some(came) = block_on(asks.next()) {
-            if matches!(came, HomeCame::Plugin) && plugin_came(home) {
-                each(Ok(HomePart::Shelves(home.clone())));
+            left -= 1;
+            if left == 0 {
+                let error = failed.take().filter(|_| !answered);
+                finish_home(client, &mut home, mixes.then_some(&kept.mixes), error, each).await;
             }
         }
-    };
+    });
+}
+
+/// Keep the reason for an empty answer. Access denied also changes the guest's Home controls.
+fn home_answer<T>(answer: Result<Option<T>, NetError>, refused: &mut bool, error: &mut Option<NetError>) -> Option<T> {
+    match answer {
+        Ok(fresh) => fresh,
+        Err(e) => {
+            *refused |= matches!(e, NetError::Api { code: NOT_ALLOWED, .. });
+            *error = Some(e);
+            None
+        }
+    }
+}
+
+async fn finish_home(client: &nori_core::client::Client, home: &mut HomeShelves, mixes: Option<&[MixTile]>, error: Option<NetError>, each: &dyn Fn(Result<HomePart, NetError>)) {
     let woven = home_woven(&home.rows, &home.feed);
     if woven != home.places {
         home.places = woven;
         each(Ok(HomePart::Shelves(home.clone())));
     }
-    // Nothing could be read and nothing was kept: the page says why, rather than stand empty.
-    let empty = |items: &Option<ShelfItems>| items.as_ref().is_none_or(|i| match i {
-        ShelfItems::Albums { v } => v.is_empty(),
-        ShelfItems::Playlists { v } => v.is_empty(),
-        ShelfItems::Songs { v } => v.is_empty(),
-    });
-    if let (0, Some(e)) = (answers, failed.or(feed_failed)) {
-        if home.feed.is_empty() && home.rows.iter().all(empty) {
-            each(Err(e));
-            // Nothing more comes of the sources; a plugin may still have a shelf.
-            return shelves_of_plugins(&mut home);
+    // When every source failed, keep any stored shelves on screen.
+    if let Some(e) = error {
+        let empty = |items: &ShelfItems| match items {
+            ShelfItems::Albums { v } => v.is_empty(),
+            ShelfItems::Playlists { v } => v.is_empty(),
+            ShelfItems::Songs { v } => v.is_empty(),
+        };
+        if home.feed.is_empty() && home.rows.iter().flatten().all(empty) {
+            return each(Err(e));
         }
     }
-    if mixes && !client.offline_mode() && client.mixes_anywhere() {
-        match client.mix_favourites_kept() {
-            Ok(f) if f.fresh => {}
-            stored => {
-                let _ = block_on(client.mix_favourites_refresh(stored.ok().and_then(|f| f.digest)));
-            }
-        }
-        block_on(client.mix_warm_all());
-        let now = core.mix_cards(core.session.settings.in_effect(|p| p.taste_model));
-        if now != kept.mixes {
-            each(Ok(HomePart::Mixes(now)));
-        }
+    let Some(before) = mixes.filter(|_| !client.offline_mode() && client.mixes_anywhere()) else { return };
+    let stored = client.mix_favourites_kept().ok();
+    if !stored.as_ref().is_some_and(|f| f.fresh) {
+        let _ = client.mix_favourites_refresh(stored.and_then(|f| f.digest)).await;
     }
-    shelves_of_plugins(&mut home);
+    client.mix_warm_all().await;
+    let core = client.core();
+    let now = core.mix_cards(core.session.settings.in_effect(|p| p.taste_model));
+    if now != before {
+        each(Ok(HomePart::Mixes(now)));
+    }
 }
 
 /// The Downloads page as the downloads go on, after it read what is downloaded with `finished` songs of

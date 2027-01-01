@@ -586,8 +586,8 @@ Pass a response or page per call. Keep per-frame and per-buffer operations on th
 |---|---|
 | Rust | Depend on `nori-core` with `default-features = false`. Enable `plugins` for plugin providers. |
 | Android | Generate Kotlin bindings with UniFFI. Use direct JNI methods for per-frame, per-buffer and per-row operations. |
-| iPhone | Declare the C ABI in `iphone/App/nori_ios.h` and `nori_iphone.h`. Use JSON for page data and a render callback for audio. |
-| Web | Export functions through wasm-bindgen and return JSON for page data. |
+| iPhone | Declare the C ABI in `iphone/App/nori_ios.h` and `nori_iphone.h`. Borrow page data in the page callback and use a render callback for audio. |
+| Web | Export through wasm-bindgen. Send each page once as MessagePack and transfer its buffer from the worker. Use [the shared codec](../../web/src/records.ts) for records. |
 
 ### Android bindings
 

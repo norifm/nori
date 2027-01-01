@@ -20,7 +20,7 @@ function again() {
  * it here: it says when one refused for the login is worth loading again. */
 export function coverMissed(e: Event): string {
   const at = (e.currentTarget as HTMLImageElement).getAttribute("src") ?? "";
-  void ask<boolean>("cover_failed", at)
+  void ask("cover_failed", at)
     .then((worth) => worth && again())
     .catch(() => {});
   return at;

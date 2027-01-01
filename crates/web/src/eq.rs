@@ -2,6 +2,7 @@
 //! editor, presets, pre-amp, AutoEQ's headphone curves, the sound profiles, balance, mono and limiter.
 //! Every edit answers with the page as it is now.
 
+use crate::packed;
 use nori_core::dsp::{eq_drawing, eq_presets, graphic_bands, graphic_layouts, CURVE_DB};
 use nori_core::numbers::{self, POINT};
 use nori_core::settings::{eq_bypass, BandField, EqMode, SoundError, StoredPrefs, EQ_RANGES};
@@ -14,12 +15,12 @@ use crate::Nori;
 /// Points across the drawn curve.
 const SAMPLES: u32 = 129;
 
-/// The page as JSON: `{ on, graphic, count, layouts, reach, curve, each, bands, presets, preamp, auto,
+/// The page as MessagePack: `{ on, graphic, count, layouts, reach, curve, each, bands, presets, preamp, auto,
 /// balance, mono, limiter, ceiling, ranges, bypass }`. A band is `{ x, db, gain, label, value, usesGain,
 /// kind, channel, q, freq, shape }`: `x` across the curve (0..1), `db` its point's height; the rest
 /// what its editor shows. `presets` are `PresetKind` names and `bypass` an `EqBypass` name, for the
 /// page to word.
-fn page(p: &StoredPrefs) -> String {
+fn page(p: &StoredPrefs) -> Vec<u8> {
     let drawing = eq_drawing(p, SAMPLES);
     let signed = |v: f32| numbers::signed_db(v, POINT);
     let bands: Vec<Value> = if p.eq_mode == EqMode::Graphic {
@@ -45,7 +46,7 @@ fn page(p: &StoredPrefs) -> String {
             .collect()
     };
     let r = EQ_RANGES;
-    json!({
+    packed(&json!({
         "on": p.eq_enabled,
         "graphic": p.eq_mode == EqMode::Graphic,
         "count": p.eq_graphic.len(),
@@ -65,20 +66,19 @@ fn page(p: &StoredPrefs) -> String {
         "ranges": { "gain": [r.gain.min, r.gain.max], "preamp": [r.preamp.min, r.preamp.max], "balance": [r.balance.min, r.balance.max],
                     "limiter": [r.limiter.min, r.limiter.max], "q": [r.q.min, r.q.max] },
         "bypass": eq_bypass(p.bit_perfect, p.sound_bypass).map(|b| format!("{b:?}")),
-    })
-    .to_string()
+    }))
 }
 
 #[wasm_bindgen]
 impl Nori {
     /// The equalizer page ([`page`]).
-    pub fn equalizer(&self) -> String {
+    pub fn equalizer(&self) -> Vec<u8> {
         page(&self.app.settings.current().unwrap_or_default())
     }
 
     /// Sets band `i` as the curve or its editor left it: `pos` its place across the curve (a graphic
     /// band keeps its own), its gain, Q, and kind and channel ordinals.
-    pub fn eq_band(&self, i: u32, pos: f32, gain: f32, q: f32, kind: i32, channel: i32) -> String {
+    pub fn eq_band(&self, i: u32, pos: f32, gain: f32, q: f32, kind: i32, channel: i32) -> Vec<u8> {
         if let Some(effect) = self.app.settings.edit_point(i, BandPoint { pos, gain_db: gain, q, kind, channel }) {
             self.sound_applied(effect);
         }
@@ -87,7 +87,7 @@ impl Nori {
 
     /// What was typed for `field` ("freq", "gain" or "q") of band `i` (`settings::band_typed`); the page
     /// unchanged when it reads as nothing.
-    pub fn eq_typed(&self, i: u32, field: String, text: String) -> String {
+    pub fn eq_typed(&self, i: u32, field: String, text: String) -> Vec<u8> {
         let field = match field.as_str() {
             "freq" => BandField::Frequency,
             "gain" => BandField::Gain,
@@ -100,12 +100,12 @@ impl Nori {
     }
 
     /// Adds a parametric band where the curve was clicked.
-    pub fn eq_add(&self, pos: f32, gain: f32) -> String {
+    pub fn eq_add(&self, pos: f32, gain: f32) -> Vec<u8> {
         self.eq_sound_tool(SoundTool::AddBand { freq: nori_core::dsp::band_freq_at(pos), gain_db: gain })
     }
 
     /// Preset `i`, or band `i` removed, or the bands reset (`what`: "preset", "remove", "reset").
-    pub fn eq_tool(&self, what: String, i: u32) -> String {
+    pub fn eq_tool(&self, what: String, i: u32) -> Vec<u8> {
         let tool = match what.as_str() {
             "preset" => eq_presets().into_iter().nth(i as usize).map(|preset| SoundTool::Preset { preset }),
             "remove" => Some(SoundTool::RemoveBand { index: i }),
@@ -121,35 +121,35 @@ impl Nori {
     /// The headphones and profiles parts: `{ headphones, profiles: [{ name, outputs }] }`, `headphones` how
     /// many the AutoEQ list kept here has (0: it was never fetched), each profile's `outputs` the devices it
     /// is used on by itself.
-    pub fn eq_extras(&self) -> String {
+    pub fn eq_extras(&self) -> Vec<u8> {
         let core = self.client().map(|c| c.core().clone());
         let headphones = core.as_ref().and_then(|c| c.autoeq_count().ok()).unwrap_or(0);
         let profiles: Vec<Value> = core.and_then(|c| c.profiles().ok()).unwrap_or_default().into_iter().map(|p| json!({ "name": p.name, "outputs": p.outputs })).collect();
-        json!({ "headphones": headphones, "profiles": profiles }).to_string()
+        packed(&json!({ "headphones": headphones, "profiles": profiles }))
     }
 
     /// The AutoEQ list's headphones `query` finds (`Core::autoeq_browse`): `{ tooShort, hits: [{ name,
     /// source, form, target, path }] }`, no hits for a query too short, which is no empty result. A browser
     /// can't name the headphones it plays on, so nothing is suggested before a search.
-    pub fn autoeq_search(&self, query: String) -> String {
+    pub fn autoeq_search(&self, query: String) -> Vec<u8> {
         let found = self.client().map(|c| c.core().autoeq_browse(query));
         let too_short = found.as_ref().is_none_or(|f| f.too_short);
         let hits: Vec<Value> = found.map(|f| f.hits).unwrap_or_default().iter().map(|e| json!({ "name": e.name, "source": e.source, "form": e.form, "target": e.target, "path": e.path })).collect();
-        json!({ "tooShort": too_short, "hits": hits }).to_string()
+        packed(&json!({ "tooShort": too_short, "hits": hits }))
     }
 
     /// Fetches the curve of the headphones a search found (its hit's fields) and makes it the equalizer:
     /// the page as it is then, or null when AutoEQ has no curve for those headphones.
-    pub async fn autoeq_pick(&self, name: String, source: String, form: String, target: String, path: String) -> Result<String, JsValue> {
-        let client = self.client().ok_or_else(|| crate::error("not signed in"))?;
+    pub async fn autoeq_pick(&self, name: String, source: String, form: String, target: String, path: String) -> Result<Vec<u8>, JsValue> {
+        let client = self.require_client()?;
         let entry = nori_core::AutoEqEntry { name, source, form, target, path };
-        let Some(text) = client.autoeq_curve(entry).await.map_err(crate::error)? else { return Ok("null".into()) };
+        let Some(text) = client.autoeq_curve(entry).await.map_err(crate::error)? else { return Ok(packed(&())) };
         Ok(self.eq_sound_tool(SoundTool::Import { text }))
     }
 
     /// Pasted AutoEQ or Equalizer APO text made the equalizer (`SoundTool::Import`): the page as it is then,
     /// or null when the text holds no filters, for the dialog to say so and keep the text.
-    pub fn eq_import(&self, text: String) -> Result<String, JsValue> {
+    pub fn eq_import(&self, text: String) -> Result<Vec<u8>, JsValue> {
         match self.app.settings.sound_tool(SoundTool::Import { text }) {
             Ok(change) => {
                 if let Some(change) = change {
@@ -157,23 +157,22 @@ impl Nori {
                 }
                 Ok(self.equalizer())
             }
-            Err(SoundError::NoFilters) => Ok("null".into()),
+            Err(SoundError::NoFilters) => Ok(packed(&())),
             Err(e) => Err(crate::error(e)),
         }
     }
 
     /// Fetches the AutoEQ list, asked for.
     pub async fn autoeq_download(&self) -> Result<(), JsValue> {
-        let client = self.client().ok_or_else(|| crate::error("not signed in"))?;
+        let client = self.require_client()?;
         client.autoeq_update(true, false).await.map(drop).map_err(crate::error)
     }
 
     /// Makes saved profile `name`'s sound the one in use: the page as it is then.
-    pub fn sound_profile_apply(&self, name: String) -> String {
-        let core = self.client().map(|c| c.core().clone());
-        let profile = core.and_then(|c| c.profiles().ok()).unwrap_or_default().into_iter().find(|p| p.name == name);
+    pub fn sound_profile_apply(&self, name: String) -> Vec<u8> {
+        let sound = self.client().and_then(|c| c.core().profile_sound(&name).ok().flatten());
         let store = &self.app.settings;
-        if let (Some(sound), Some(prefs)) = (profile.and_then(|p| nori_core::settings::sound_from_json(p.json)), store.current()) {
+        if let (Some(sound), Some(prefs)) = (sound, store.current()) {
             self.sound_applied(store.put(prefs.with_sound(sound)));
         }
         self.equalizer()
@@ -181,17 +180,17 @@ impl Nori {
 
     /// Saves the sound in use as profile `name`, keeping the devices one by that name was used on.
     pub fn sound_profile_save(&self, name: String) -> Result<(), JsValue> {
-        let client = self.client().ok_or_else(|| crate::error("not signed in"))?;
+        let client = self.require_client()?;
         let sound = self.app.settings.current().unwrap_or_default().sound();
         client.core().profile_save_sound(name, sound).map_err(crate::error)
     }
 
     pub fn sound_profile_delete(&self, name: String) -> Result<(), JsValue> {
-        let client = self.client().ok_or_else(|| crate::error("not signed in"))?;
+        let client = self.require_client()?;
         client.core().profile_delete(name).map_err(crate::error)
     }
 
-    fn eq_sound_tool(&self, tool: SoundTool) -> String {
+    fn eq_sound_tool(&self, tool: SoundTool) -> Vec<u8> {
         if let Ok(Some(change)) = self.app.settings.sound_tool(tool) {
             self.sound_applied(change.effect);
         }

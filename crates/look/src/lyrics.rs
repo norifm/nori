@@ -212,6 +212,22 @@ impl LineStarts {
     }
 }
 
+/// Lead and backing words are adjacent in the clock's word buffer. Their text offsets
+/// are relative to separate strings.
+struct LineWords {
+    lead: u32,
+    backing: u32,
+    end: u32,
+    len: u32,
+    backing_len: u32,
+}
+
+impl LineWords {
+    fn all(&self) -> std::ops::Range<usize> {
+        self.lead as usize..self.end as usize
+    }
+}
+
 /// Precomputed line switch times, glide durations and word timings.
 pub struct LyricTiming {
     synced: bool,
@@ -219,11 +235,7 @@ pub struct LyricTiming {
     starts: LineStarts,
     switch_at: Vec<i64>,
     glide: Vec<i32>,
-    lens: Vec<u32>,
-    /// Each line's range in `words`.
-    spans: Vec<(u32, u32)>,
-    backing_lens: Vec<u32>,
-    backing_spans: Vec<(u32, u32)>,
+    spans: Vec<LineWords>,
     words: Vec<Word>,
     /// Until when each line is sung beside those after it; 0 for one that is over as the next begins.
     held_until: Vec<i64>,
@@ -236,35 +248,28 @@ impl LyricTiming {
     /// start, so the line is fully lit as it is sung.
     pub fn new(synced: bool, word_timed: bool, lines: impl IntoIterator<Item = Line>) -> Self {
         let mut starts = Vec::new();
-        let mut lens = Vec::new();
         let mut spans = Vec::new();
-        let mut backing_lens = Vec::new();
-        let mut backing_spans = Vec::new();
         let mut words = Vec::new();
         let mut ends = Vec::new();
         for l in lines.into_iter().take(MAX_LINES) {
             ends.push(l.end_ms);
             starts.push(l.start_ms);
-            lens.push(l.len);
-            let from = words.len() as u32;
+            let lead = words.len() as u32;
             words.extend_from_slice(&l.words);
-            spans.push((from, words.len() as u32));
-            backing_lens.push(l.backing_len);
-            let from = words.len() as u32;
+            let backing = words.len() as u32;
             words.extend_from_slice(&l.backing);
-            backing_spans.push((from, words.len() as u32));
+            spans.push(LineWords { lead, backing, end: words.len() as u32, len: l.len, backing_len: l.backing_len });
         }
         let n = starts.len();
         // A last word ending at the next line's start and longer than any word is a guessed end (older
         // cached lyrics): shorten it to an estimate. One sung on past that start is a note held over the line.
         for i in 0..n.saturating_sub(1) {
             let next = starts[i + 1];
-            for &(from, to) in [&spans[i], &backing_spans[i]] {
-                if let Some(w) = (from < to).then(|| &mut words[to as usize - 1]) {
-                    let longest = word_ms_estimate(w.end.saturating_sub(w.start));
-                    if next > starts[i] && w.end_ms == next && w.end_ms - w.start_ms > WORD_MS_MAX {
-                        w.end_ms = w.start_ms + longest;
-                    }
+            let s = &spans[i];
+            for range in [s.lead..s.backing, s.backing..s.end] {
+                let Some(w) = words[range.start as usize..range.end as usize].last_mut() else { continue };
+                if next > starts[i] && w.end_ms == next && w.end_ms - w.start_ms > WORD_MS_MAX {
+                    w.end_ms = w.start_ms + word_ms_estimate(w.end.saturating_sub(w.start));
                 }
             }
         }
@@ -275,7 +280,7 @@ impl LyricTiming {
             })
             .collect();
         // When the words of each line are sung.
-        let sung_by = |i: usize| [spans[i], backing_spans[i]].iter().flat_map(|&(from, to)| &words[from as usize..to as usize]).map(|w| w.end_ms).max();
+        let sung_by = |i: usize| words[spans[i].all()].iter().map(|w| w.end_ms).max();
         // Switch times stay in order. Filled word by word, a line is left only once its last word is
         // sung (by the next line's start at the latest), so a quick change does not rush that word.
         let mut switch_at: Vec<i64> = Vec::with_capacity(n);
@@ -297,7 +302,7 @@ impl LyricTiming {
         }
         let held_until: Vec<i64> = (0..n)
             .map(|i| {
-                let Some(&next) = starts.get(i + 1).filter(|_| lens[i] > 0) else { return 0 };
+                let Some(&next) = starts.get(i + 1).filter(|_| spans[i].len > 0) else { return 0 };
                 // Words that are not timed end where they were guessed to.
                 let end = sung_by(i).filter(|_| word_timed).unwrap_or(ends[i]);
                 if end >= next.saturating_add(TOGETHER_MS) { end } else { 0 }
@@ -311,7 +316,7 @@ impl LyricTiming {
             let beside = held_until[last.saturating_sub(MOST_HELD)..].iter().copied().max().unwrap_or(0);
             end.max(sung.unwrap_or(end)).max(beside).max(switch_at[last] + 1)
         });
-        LyricTiming { synced, word_timed, starts: LineStarts::new(starts), switch_at, glide, lens, spans, backing_lens, backing_spans, words, held_until, over_at }
+        LyricTiming { synced, word_timed, starts: LineStarts::new(starts), switch_at, glide, spans, words, held_until, over_at }
     }
 
     pub fn synced(&self) -> bool {
@@ -387,29 +392,24 @@ impl LyricTiming {
     /// Fill position in `line` at `ms`: linear within a word, resting between words; all or nothing
     /// without words. `f32` maths matches the former Kotlin exactly.
     pub fn sung_offset(&self, line: usize, ms: i64) -> f32 {
-        let (Some(&span), Some(&len), Some(start)) = (self.spans.get(line), self.lens.get(line), self.starts.start_ms(line)) else {
-            return 0.0;
-        };
-        self.sung_in(span, len, start, ms)
+        let Some(s) = self.spans.get(line) else { return 0.0 };
+        Self::sung_in(&self.words[s.lead as usize..s.backing as usize], s.len, self.starts.ms[line], ms)
     }
 
     /// [`LyricTiming::sung_offset`] for the line's backing vocals.
     pub fn backing_sung(&self, line: usize, ms: i64) -> f32 {
-        let (Some(&span), Some(&len), Some(start)) = (self.backing_spans.get(line), self.backing_lens.get(line), self.starts.start_ms(line)) else {
-            return 0.0;
-        };
-        self.sung_in(span, len, start, ms)
+        let Some(s) = self.spans.get(line) else { return 0.0 };
+        Self::sung_in(&self.words[s.backing as usize..s.end as usize], s.backing_len, self.starts.ms[line], ms)
     }
 
     /// The last word extends to the end of the text (e.g. a closing bracket) so the line fills fully.
-    fn sung_in(&self, (from, to): (u32, u32), len: u32, start: i64, ms: i64) -> f32 {
-        if from == to {
+    fn sung_in(words: &[Word], len: u32, start: i64, ms: i64) -> f32 {
+        if words.is_empty() {
             return if ms >= start { len as f32 } else { 0.0 };
         }
         let mut at = 0f32;
-        let last = to as usize - 1;
-        for (i, w) in self.words.iter().enumerate().take(to as usize).skip(from as usize) {
-            let end = if i == last { w.end.max(len) } else { w.end };
+        for (i, w) in words.iter().enumerate() {
+            let end = if i + 1 == words.len() { w.end.max(len) } else { w.end };
             if ms >= w.end_ms {
                 at = end as f32;
                 continue;
@@ -432,15 +432,15 @@ impl LyricTiming {
 
     /// Whether every word of `line` and its backing vocals is sung and at rest at `t`.
     pub fn settled(&self, line: usize, t: i64) -> bool {
-        self.words_of(line).all(|w| t > w.end_ms + MOTION_TAIL_MS)
+        self.words_of(line).iter().all(|w| t > w.end_ms + MOTION_TAIL_MS)
     }
 
-    fn words_of(&self, line: usize) -> impl Iterator<Item = &Word> {
-        [self.spans.get(line), self.backing_spans.get(line)].into_iter().flatten().flat_map(|&(from, to)| &self.words[from as usize..to as usize])
+    fn words_of(&self, line: usize) -> &[Word] {
+        self.spans.get(line).map_or(&[], |s| &self.words[s.all()])
     }
 
     fn stirs(&self, line: usize, t: i64) -> bool {
-        self.words_of(line).any(|w| t >= w.start_ms && t <= w.end_ms + MOTION_TAIL_MS)
+        self.words_of(line).iter().any(|w| t >= w.start_ms && t <= w.end_ms + MOTION_TAIL_MS)
     }
 
     pub fn frame(&self, t: i64) -> Frame {
@@ -479,15 +479,15 @@ impl LyricTiming {
                 }
                 let over = self.over_at.filter(|&at| at > t && line + 1 == self.starts.ms.len());
                 let mut next = self.starts.start_ms(line + 1).filter(|&s| s > t).or(over);
+                let mut sooner = |at: i64| next = Some(next.map_or(at, |n| n.min(at)));
                 for held in self.held_lines(t) {
-                    next = Some(next.map_or(self.held_until[held], |n| n.min(self.held_until[held])));
+                    sooner(self.held_until[held]);
                 }
                 for w in self.held_lines(t).filter(|held| *held != line).chain([line]).flat_map(|line| self.words_of(line)) {
-                    if t >= w.start_ms && t < w.end_ms {
-                        return None;
-                    }
                     if w.start_ms > t {
-                        next = Some(next.map_or(w.start_ms, |n| n.min(w.start_ms)));
+                        sooner(w.start_ms);
+                    } else if t < w.end_ms {
+                        return None;
                     }
                 }
                 next
@@ -544,9 +544,13 @@ impl LyricClock {
         if redraw {
             self.shown.store(t, Relaxed);
         }
-        let (wait, still) = match self.timing.quiet_ms(t, lively) {
-            Some(ms) if sweep => (ms, true),
-            _ => (self.timing.wait(t, sweep, lively), false),
+        let (wait, still) = if sweep {
+            match self.timing.quiet_ms(t, lively) {
+                Some(ms) => (ms, true),
+                None => (if lively { 1 } else { SWEEP_FRAMES }, false),
+            }
+        } else {
+            (self.timing.wait(t, false, lively), false)
         };
         Step { frame: self.timing.frame(self.shown.load(Relaxed)), wait, still, redraw }
     }

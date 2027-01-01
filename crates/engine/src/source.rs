@@ -36,6 +36,19 @@ use crate::span::{self, Missing, Span};
 use crate::store::Writer;
 use crate::Clock;
 
+/// A short source cannot match a header. An I/O error still fails the open.
+pub(crate) fn read_header(source: &mut dyn Read, mut buf: &mut [u8]) -> io::Result<bool> {
+    while !buf.is_empty() {
+        match source.read(buf) {
+            Ok(0) => return Ok(false),
+            Ok(n) => buf = &mut buf[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
+
 /// Makes the stream cache entry a loader writes into, on the loader's thread (it may wait for the
 /// fetching ahead to hand the song over, `Store::writer_for_player`). A partly written entry is continued.
 pub type Keep = Box<dyn FnOnce() -> Option<Writer> + Send>;

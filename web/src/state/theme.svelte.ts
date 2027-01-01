@@ -1,6 +1,7 @@
 // The page's colors: the core's season palette (the `season` and appearance settings, the date and the
 // browser's zone) written into CSS custom properties on :root. Worked out again on load, when the page
 // becomes visible again, when the system's color scheme changes and when a setting changes; never on a timer.
+import { unpack, same } from "../records";
 import { publicApp } from "./hostConfig.svelte";
 import { ask } from "../rpc";
 
@@ -58,7 +59,10 @@ function apply(c: Colors) {
 /** The colors worn last, so the first paint is not a flash of the system's. */
 function remembered() {
   try {
-    const c = JSON.parse(localStorage.getItem(KEY) ?? "null") as Colors | null;
+    const saved = localStorage.getItem(KEY);
+    if (!saved) return;
+    // The first paint runs before the database opens. Upgrade the previous theme at the next refresh.
+    const c = saved.startsWith("{") ? JSON.parse(saved) as Colors : unpack<Colors>(Uint8Array.from(atob(saved), (ch) => ch.charCodeAt(0)));
     if (c) apply({ ...c, idle: c.idle ?? c.ink2 });
   } catch {
     /* no storage: the core's answer comes in a moment */
@@ -67,18 +71,19 @@ function remembered() {
 
 /** Asks the core for the colors and wears them; later changes fade in (the `themed` class turns the transition on). */
 export async function refreshTheme() {
-  const said = await ask<string>("theme", ...today());
-  const c = JSON.parse(said) as Colors;
+  const said = await ask("theme", ...today());
+  const c = unpack(said) as Colors;
   // A plugin can disable notes while a playlist card is retained. Only trust the live setting.
   worn.playlistNotes = c.playlistNotes;
   apply(c);
   looks.day = today().slice(0, 3).join(" ");
-  if (said !== last) looks.rev++;
-  last = said;
+  if (same(c, last)) return;
+  looks.rev++;
+  last = c;
   // After the first colors are in, so they do not fade in from the system's.
   requestAnimationFrame(() => document.documentElement.classList.add("themed"));
   try {
-    localStorage.setItem(KEY, JSON.stringify(c));
+    localStorage.setItem(KEY, btoa(String.fromCharCode(...said)));
   } catch {
     /* private window */
   }
@@ -88,7 +93,7 @@ export async function refreshTheme() {
  * and zone here, for what is a day's (the mixes). */
 export const looks = $state({ rev: 0, day: "" });
 /** The colors as last said. */
-let last = "";
+let last: Colors | undefined;
 
 /** Wears the colors from last time and keeps them current once the core is up (`refreshTheme`). */
 export function startTheme() {

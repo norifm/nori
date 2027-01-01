@@ -1,19 +1,7 @@
-<script lang="ts" module>
-  import { ask, askShowing, facts, readShowing } from "../rpc";
-  import type { Album, Found, MixTile, Playlist, Song } from "../state/types";
-
-  /** A plugin's shelf, in its words. */
-  export type FeedShelf = Found & { title: string };
-  /** One of Home's rows, or of the plugins' shelves. */
-  type Place = ["row" | "feed", number];
-  type HomeFeed = { shelves: FeedShelf[]; places: Place[] };
-  /** The plugins' shelves in their places among the rows: `shown` has them as kept, then as they change. */
-  export const homeFeed = (shown: (feed: HomeFeed) => void) => askShowing<HomeFeed>("home_feed_showing", [], shown);
-  /** One of Home's rows as the core lays it out (`home_rows`): its albums, its playlists, or its songs. */
-  export type HomeRow = { row: string; kind: "albums"; sort: string; size: number } | { row: string; kind: "playlists"; take: number } | { row: string; kind: "songs" };
-</script>
-
 <script lang="ts">
+  import { unpack } from "../records";
+  import { ask, facts, homeFeed, paged, type HomeFeed } from "../rpc";
+  import type { Album, MixTile, Playlist, Song } from "../state/types";
   import { keyAt } from "../state/keys";
   // Home: a local profile's folder to allow again, when this visit may not read it yet; the queue another
   // device left, offered to carry on here; then "For you", the mixes made from
@@ -39,32 +27,21 @@
 
   type Row = { row: string; albums: Album[]; playlists: Playlist[]; songs: Song[] };
   const page = reading("home", () => "home", async (_, shown: (part: Row[]) => void) => {
-    const rows = JSON.parse(await ask<string>("home_rows")) as HomeRow[];
-    const shelves: (Row | undefined)[] = rows.map(() => undefined);
-    let whole = false;
-    /** Each shelf as it comes, what is kept of it first. A shelf waits for those above it, or it would push
-     * itself down as they come. */
-    const came = (at: number, row: Partial<Row>) => {
-      shelves[at] = { row: rows[at].row, albums: [], playlists: [], songs: [], ...row };
-      const next = shelves.findIndex((s) => !s);
-      if (!whole && next !== 0) shown(shelves.slice(0, next < 0 ? undefined : next) as Row[]);
-    };
-    await Promise.all(
-      rows.map(async (r, at) => {
-        type Part = { albums?: Album[]; playlists?: Playlist[]; songs?: Song[] } | null;
-        // Playlists in the core's order for Home (`home_playlists`): the sealed first, then the last played.
-        const part = (p: Part) => came(at, { albums: p?.albums ?? [], playlists: (p?.playlists ?? []).slice(0, r.kind === "playlists" ? r.take : 0), songs: p?.songs ?? [] });
-        const read = r.kind === "albums"
-          ? readShowing<Part>({ kind: "albums", sort: r.sort, size: r.size, offset: 0 }, part)
-          : askShowing<Part>("home_row_page_showing", [r.row, 0], part);
-        // One that can't be read leaves what is kept of it, or has nothing.
-        await read.then(part, () => shelves[at] ?? part(null));
-      }),
-    );
-    whole = true;
-    const all = shelves as Row[];
-    facts.albums = all.reduce((n, s) => n + s.albums.length, 0);
-    return all;
+    const rows = await ask("home_rows");
+    const shelves: Row[] = [];
+    // A shelf waits for all those above it, including any that failed without showing a cached page.
+    let ready = 0;
+    await Promise.all(rows.map(async (row, at) => {
+      const came = (part: Partial<Row>) => {
+        shelves[at] = { row, albums: [], playlists: [], songs: [], ...part };
+        while (shelves[ready]) ready++;
+        if (at < ready) shown(shelves.slice(0, ready));
+      };
+      await paged("home_row_page_showing", [row, undefined], came).catch(() => null);
+      if (!shelves[at]) came({});
+    }));
+    facts.albums = shelves.reduce((n, s) => n + s.albums.length, 0);
+    return shelves;
   });
 
   /** The plugins' shelves, and the order they and the rows show in. */
@@ -86,7 +63,7 @@
   });
   const feed = $derived(fed?.opened === library.opened ? fed.feed : undefined);
   /** What shows: as the rows, a shelf waits for those above it. */
-  const places = $derived.by<Place[]>(() => {
+  const places = $derived.by<HomeFeed["places"]>(() => {
     const rows = page.data ?? [];
     if (!feed) return rows.map((_, at) => ["row", at]);
     const next = feed.places.findIndex(([of, at]) => of === "row" && at >= rows.length);
@@ -101,7 +78,7 @@
     void looks.rev;
     let gone = false;
     const read = async (warm: boolean) => {
-      const tiles = JSON.parse(await ask<string>("mixes", warm, ...today())) as MixTile[];
+      const tiles = unpack<MixTile[]>(await ask("mixes", warm, ...today()));
       if (!gone) mixes = tiles;
     };
     void read(false).then(() => (gone ? undefined : read(true)));

@@ -36,7 +36,7 @@ struct EqualizerPage: View {
                     .background(Color.wrong.opacity(0.12), in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous)).padding(.horizontal, Space.gutter).padding(.bottom, 8)
             }
             HStack(spacing: 0) {
-                Strip(all: [true, false], now: graphic, words: { $0 ? Say.graphic : Say.parametric }) { mode($0 ? "GRAPHIC" : "PARAMETRIC") }.frame(maxWidth: .infinity, alignment: .leading)
+                Strip(all: [true, false], now: graphic, words: { $0 ? L("Graphic") : Say.parametric }) { mode($0 ? "GRAPHIC" : "PARAMETRIC") }.frame(maxWidth: .infinity, alignment: .leading)
                 Button(L("Reset"), action: reset).type(14, .semibold, most: 21).foregroundStyle(look.text).buttonStyle(Pressed()).padding(.trailing, Space.gutter)
             }
             // In line with what stands in the cards.
@@ -121,7 +121,7 @@ struct EqualizerPage: View {
         .onChange(of: Nori.shared.changes.settings) { read() }
     }
 
-    private var presets: [Int] { takenJSON(nori_ios_presets()) as? [Int] ?? [] }
+    private var presets: [Int] { takenValue(nori_ios_presets()) as? [Int] ?? [] }
     private var layouts: [Int] { eq["layouts"] as? [Int] ?? [] }
 
     private func level(_ name: String) -> (at: Double, range: ClosedRange<Double>) {
@@ -142,7 +142,7 @@ struct EqualizerPage: View {
     /// Asked first when it would throw away bands or a pre-amp set by hand.
     private func reset() {
         let shaped = eq["autoPreamp"] as? Bool == false || (graphic ? bands.contains { ($0["gain"] as? NSNumber)?.doubleValue ?? 0 != 0 } : !bands.isEmpty)
-        let go = { _ = Ask.eqReset.send(); chosen = -1; withAnimation(Theme.shared.motion) { read() } }
+        let go = { _ = Ask(name: .eqReset).send(); chosen = -1; withAnimation(Theme.shared.motion) { read() } }
         guard shaped else { return go() }
         Nori.shared.question = Question(title: graphic ? L("Reset the graphic equalizer?") : L("Reset the parametric equalizer?"),
                                         text: graphic ? L("Every band goes back to 0 dB, and the pre-amp to automatic.") : L("Every band is removed, and the pre-amp goes back to automatic."),
@@ -158,7 +158,7 @@ struct EqualizerPage: View {
                 GlyphButton(glyph: Iconoir.minusCircle, label: L("Lower by half a dB"), size: 22) { set(chosen, x: x, db: gain - 0.5) }.disabled(gain <= gains.lowerBound).opacity(gain <= gains.lowerBound ? 0.38 : 1)
                 NoriSlider(value: gain, range: gains, step: 0.5, centered: true) { set(chosen, x: x, db: $0) }
                 GlyphButton(glyph: Iconoir.plusCircle, label: L("Raise by half a dB"), size: 22) { set(chosen, x: x, db: gain + 0.5) }.disabled(gain >= gains.upperBound).opacity(gain >= gains.upperBound ? 0.38 : 1)
-                number(L("Gain"), b["value"] as? String ?? "", "dB", "gain").id(chosen)
+                number(L("Gain"), b["value"] as? String ?? "", "dB", .gain).id(chosen)
             }
             .padding(.leading, 4).padding(.trailing, Space.groupInset).padding(.bottom, 6)
         }
@@ -191,7 +191,7 @@ struct EqualizerPage: View {
     }
 
     /// A number to type, read by the core; words it can't read leave the value as it was.
-    private func number(_ name: String, _ shown: String, _ unit: String, _ field: String) -> some View {
+    private func number(_ name: String, _ shown: String, _ unit: String, _ field: Ask.BandField) -> some View {
         let i = chosen
         return NumberField(name: name, shown: shown, unit: unit) { _ = Ask.eqTyped(i, field, $0).send(); read() }
     }
@@ -202,7 +202,7 @@ struct EqualizerPage: View {
         if nori_ios_eq_band(0, x, 0) == 1 { read(); chosen = points.count - 1 }
     }
 
-    private func read() { eq = takenJSON(nori_ios_equalizer()) as? [String: Any] ?? [:] }
+    private func read() { eq = takenValue(nori_ios_equalizer()) as? [String: Any] ?? [:] }
 
     private func mode(_ m: String) {
         Setting.set("eqMode", m)
@@ -332,18 +332,18 @@ struct EqualizerPage: View {
         return VStack(spacing: 0) {
             header(named(b)) {
                 GlyphButton(glyph: Iconoir.plus, label: L("Add band"), size: 20, quiet: true, action: add)
-                GlyphButton(glyph: Iconoir.trash, label: Say.removeBand, size: 20, quiet: true) { _ = nori_ios_eq_band(UInt32(chosen), -1, 0); chosen = -1; read() }
+                GlyphButton(glyph: Iconoir.trash, label: L("Remove the band"), size: 20, quiet: true) { _ = nori_ios_eq_band(UInt32(chosen), -1, 0); chosen = -1; read() }
             }
-            Menu { ForEach(0..<10, id: \.self) { k in Button { change(kind: k) } label: { if k == kind { Label(Say.bandKind(k), systemImage: "checkmark") } else { Text(Say.bandKind(k)) } } } } label: { GroupRow(Say.bandFilter, value: Say.bandKind(kind), arrow: true) }
+            Menu { ForEach(0..<10, id: \.self) { k in Button { change(kind: k) } label: { if k == kind { Label(Say.bandKind(k), systemImage: "checkmark") } else { Text(Say.bandKind(k)) } } } } label: { GroupRow(L("Filter type"), value: Say.bandKind(kind), arrow: true) }
             Hairline().padding(.horizontal, Space.groupInset)
-            Menu { ForEach(0..<3, id: \.self) { c in Button { change(side: c) } label: { if c == side { Label(Say.bandSide(c), systemImage: "checkmark") } else { Text(Say.bandSide(c)) } } } } label: { GroupRow(Say.bandChannel, value: Say.bandSide(side), arrow: true) }
+            Menu { ForEach(0..<3, id: \.self) { c in Button { change(side: c) } label: { if c == side { Label(Say.bandSide(c), systemImage: "checkmark") } else { Text(Say.bandSide(c)) } } } } label: { GroupRow(L("Audio channel"), value: Say.bandSide(side), arrow: true) }
             Hairline().padding(.horizontal, Space.groupInset).padding(.bottom, 6)
-            row(number(L("Frequency"), "\(b["hz"] as? Int ?? 0)", "Hz", "frequency"), L("Frequency")) { NoriSlider(value: x, range: 0...1) { set(chosen, x: $0, db: gain) } }
+            row(number(L("Frequency"), "\(b["hz"] as? Int ?? 0)", "Hz", .frequency), L("Frequency")) { NoriSlider(value: x, range: 0...1) { set(chosen, x: $0, db: gain) } }
             if b["usesGain"] as? Bool ?? true {
-                row(number(L("Gain"), b["value"] as? String ?? "", "dB", "gain"), L("Gain")) { NoriSlider(value: gain, range: gains, step: 0.5, centered: true) { set(chosen, x: x, db: $0) } }
+                row(number(L("Gain"), b["value"] as? String ?? "", "dB", .gain), L("Gain")) { NoriSlider(value: gain, range: gains, step: 0.5, centered: true) { set(chosen, x: x, db: $0) } }
             }
             let width = b["slope"] as? Bool == true ? L("Slope") : "Q"
-            row(number(width, b["width"] as? String ?? "", "", "q"), width) { NoriSlider(value: q, range: span("widths", 0.2...8), step: 0.01) { change(q: $0) } }
+            row(number(width, b["width"] as? String ?? "", "", .q), width) { NoriSlider(value: q, range: span("widths", 0.2...8), step: 0.01) { change(q: $0) } }
         }
         .padding(.bottom, 8)
         .disabled(!on)
@@ -512,7 +512,7 @@ private struct SoundProfiles: View {
 
     private var typed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private func devices(_ p: String, _ rows: [OutputInfo]) -> String { rows.filter { $0.choice == 3 && $0.profile == p }.map(\.called).formatted(.list(type: .and).locale(Locale(identifier: Say.lang))) }
-    private func read() { let now = (try? Ask.soundProfiles.send().get()) as? [String] ?? []; withAnimation(all.isEmpty ? nil : Theme.shared.motion) { all = now } }
+    private func read() { let now = (try? Ask(name: .soundProfiles).send().get()) as? [String] ?? []; withAnimation(all.isEmpty ? nil : Theme.shared.motion) { all = now } }
 
     private func save(_ p: String) {
         // The name stays typed when it can't be kept.
@@ -567,7 +567,7 @@ struct OutputInfo {
         (key, port, name) = (d["output"] as? String ?? "", d["port"] as? Int ?? 4, d["name"] as? String)
         (current, choice, profile) = (d["current"] as? Bool ?? false, d["choice"] as? Int ?? 0, d["profile"] as? String)
     }
-    static func all() -> [OutputInfo] { ((takenJSON(nori_ios_devices()) as? [String: Any])?["rows"] as? [[String: Any]] ?? []).map(OutputInfo.init) }
+    static func all() -> [OutputInfo] { ((takenValue(nori_ios_devices()) as? [String: Any])?["rows"] as? [[String: Any]] ?? []).map(OutputInfo.init) }
     /// The device's own name, or what kind of output it is.
     var called: String { Say.outputName(port: port, name: name) }
     var glyph: [GlyphPart] { port == 0 ? Iconoir.smartphoneDevice : port == 3 ? Iconoir.bluetooth : port == 1 || port == 2 ? Iconoir.headset : Iconoir.airplay }
@@ -591,9 +591,9 @@ private struct OutputSheet: View {
         SheetPage(title: info.map { Say.outputLabel(port: $0.port, name: $0.name) } ?? "", detail: Say.deviceIntro(kind: info.flatMap { Say.outputKind(port: $0.port) })) {
             Group {
                 choice(0, Say.automatic); choice(2, Say.flat); choice(4, Say.noProcessing); choice(1, Say.leaveAsIs)
-                ForEach(sheet["profiles"] as? [String] ?? [], id: \.self) { p in row(p, Say.savedProfile, on: info?.choice == 3 && info?.profile == p) { nori_ios_device_assign(output, 3, p) == 1 } }
+                ForEach(sheet["profiles"] as? [String] ?? [], id: \.self) { p in row(p, L("Saved profile"), on: info?.choice == 3 && info?.profile == p) { nori_ios_device_assign(output, 3, p) == 1 } }
             }
-            Text(Say.autoeqCurves.uppercased()).type(11, .semibold).tracking(0.8).foregroundStyle(look.soft).padding(.horizontal, Space.gutter + 10).padding(.top, 14).padding(.bottom, 4)
+            Text(L("AutoEQ curves").uppercased()).type(11, .semibold).tracking(0.8).foregroundStyle(look.soft).padding(.horizontal, Space.gutter + 10).padding(.top, 14).padding(.bottom, 4)
             if count == 0 {
                 Pill(title: Say.downloadTheList, glyph: Iconoir.download, action: update).frame(maxWidth: .infinity).padding(.vertical, 8)
             } else {
@@ -603,19 +603,19 @@ private struct OutputSheet: View {
             else if searched { Text(Say.nothingMatches).type(15).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.vertical, 8) }
             if busy { LoadingDots().frame(maxWidth: .infinity).padding(12) }
             if !failure.isEmpty { Text(failure).type(13).foregroundStyle(Color.wrong).padding(.horizontal, Space.gutter).padding(.vertical, 8) }
-            if sheet["forget"] as? Bool == true { Group { GroupRow(Say.forgetDevice, glyph: Iconoir.trash) { nori_ios_device_forget(output); dismiss() } } }
+            if sheet["forget"] as? Bool == true { Group { GroupRow(L("Forget this device"), glyph: Iconoir.trash) { nori_ios_device_forget(output); dismiss() } } }
         }
         .disabled(busy)
         .onAppear { read(); browse() }
         .onChange(of: query) { failure = ""; browse() }
     }
 
-    private func browse() { found = takenJSON(nori_ios_autoeq_browse(query)) as? [String: Any] ?? [:] }
+    private func browse() { found = takenValue(nori_ios_autoeq_browse(query)) as? [String: Any] ?? [:] }
 
     private func read() {
         info = OutputInfo.all().first { $0.key == output }
         let key = output
-        off({ takenJSON(nori_ios_device_sheet(key)) as? [String: Any] ?? [:] }) { sheet = $0 }
+        off({ takenValue(nori_ios_device_sheet(key)) as? [String: Any] ?? [:] }) { sheet = $0 }
     }
 
     private func choice(_ code: Int, _ title: String) -> some View {
@@ -640,11 +640,11 @@ private struct OutputSheet: View {
         UIApplication.shared.window?.endEditing(true)
         (busy, failure) = (true, "")
         let key = output
-        off({ c.withC { f in takeAction(nori_ios_device_adopt(key, f[0], f[1], f[2], f[3], f[4])) } }) { (r: Result<Bool, BridgeFailure>) in
+        off({ takeAction(nori_ios_device_adopt(key, c.name, c.source, c.form, c.target, c.path)) }) { (r: Result<Bool, BridgeFailure>) in
             busy = false
             switch r {
             case .success(let took): if took { dismiss() } else { failure = Say.autoeqNoCurve }
-            case .failure(let e): failure = Say.failure(e, during: Say.couldNotApplyCurve)
+            case .failure(let e): failure = Say.failure(e, during: L("Could not apply the sound curve"))
             }
         }
     }
@@ -674,7 +674,7 @@ struct HeadphonePresets: View {
                     Text(Say.headphonePresets).type(19, .semibold, most: 28).tracking(-0.2).foregroundStyle(look.text).padding(.horizontal, Space.gutter).padding(.top, 2).padding(.bottom, 10).accessibilityAddTraits(.isHeader)
                     HStack(spacing: 0) {
                         Field(hint: Say.autoeqSearch(count), text: $query, glyph: Iconoir.search)
-                        if busy { ProgressView().frame(width: 48, height: 48) } else { GlyphButton(glyph: Iconoir.refresh, label: Say.refreshList, size: 22, side: 48, action: update) }
+                        if busy { ProgressView().frame(width: 48, height: 48) } else { GlyphButton(glyph: Iconoir.refresh, label: L("Refresh list"), size: 22, side: 48, action: update) }
                     }
                     .padding(.leading, Space.gutter).padding(.trailing, Space.tight).padding(.bottom, 8)
                     ScrollView {
@@ -705,7 +705,7 @@ struct HeadphonePresets: View {
         .onChange(of: query) { applied = ""; browse() }
     }
 
-    private func browse() { found = takenJSON(nori_ios_autoeq_browse(query)) as? [String: Any] ?? [:] }
+    private func browse() { found = takenValue(nori_ios_autoeq_browse(query)) as? [String: Any] ?? [:] }
 
     private func update() {
         (busy, failure) = (true, "")
@@ -719,7 +719,7 @@ struct HeadphonePresets: View {
     private func apply(_ c: Curve) {
         UIApplication.shared.window?.endEditing(true)
         (busy, failure) = (true, "")
-        off({ c.withC { f in takeAction(nori_ios_autoeq_apply(f[0], f[1], f[2], f[3], f[4])) } }) { (r: Result<Bool, BridgeFailure>) in
+        off({ takeAction(nori_ios_autoeq_apply(c.name, c.source, c.form, c.target, c.path)) }) { (r: Result<Bool, BridgeFailure>) in
             busy = false
             switch r {
             case .success(let took): if took { withAnimation(Theme.shared.fade) { applied = Say.autoeqApplied(c.name) } } else { failure = Say.autoeqNoCurve }

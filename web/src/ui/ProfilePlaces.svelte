@@ -1,6 +1,7 @@
 <script lang="ts">
   // A profile's Move to group: each group it can go into (`profile_places`), with the group's circle, then
   // No group, with its own, where it is in one. A click moves it there and closes the sheet.
+  import { profileName } from "../state/sources.svelte";
   import type { Place, Profile, ProfilePlace } from "../state/types";
   import { W } from "../words";
   import ProfileMark from "./ProfileMark.svelte";
@@ -11,7 +12,6 @@
     dialog?.showModal();
   });
 
-  const labelOf = (p: Profile) => p.label || W.provider(p.kind);
 </script>
 
 <dialog class="menu card" id="profile-places" bind:this={dialog} onclose={close}>
@@ -29,7 +29,7 @@
           }}
         >
           <ProfileMark icon={shown.icon} letter={shown.letter} kind={shown.kind} picture={shown.picture} />
-          <span class="words"><span>{to.profile ? labelOf(to.profile) : W.noGroup}</span></span>
+          <span class="words"><span>{to.profile ? profileName(to.profile) : W.noGroup}</span></span>
         </button>
       {/each}
     </div>

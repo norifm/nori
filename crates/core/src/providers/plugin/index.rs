@@ -194,8 +194,7 @@ impl PluginProvider {
             if artists.iter().any(|a| a.is_provider() || bad(&a.id)) || albums.iter().any(|a| a.is_provider() || bad(&a.id)) || songs.iter().any(|s| s.is_provider() || bad(&s.id)) {
                 return Err(invalid());
             }
-            let body = serde_json::to_vec(&(artists, albums, songs)).map_err(|_| invalid())?;
-            pages.execute("INSERT INTO pages VALUES (?1)", [body])?;
+            pages.execute("INSERT INTO pages VALUES (?1)", [db::pack(&(artists, albums, songs))?])?;
             report(total.songs);
             let Some(next) = page.next else { break };
             if next.is_empty() || !seen.insert(next.clone()) {
@@ -214,8 +213,7 @@ impl PluginProvider {
 
         let mut select = pages.prepare("SELECT body FROM pages ORDER BY rowid")?;
         let rows = select.query_map([], |row| {
-            let (artists, albums, songs) = serde_json::from_slice(row.get_ref(0)?.as_blob()?)
-                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Blob, Box::new(e)))?;
+            let (artists, albums, songs) = db::unpack(row, 0)?;
             Ok(SearchResult { artists, albums, songs, ..Default::default() })
         })?;
         let folders = client.folders_named();

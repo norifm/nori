@@ -1,15 +1,18 @@
 //! Saved servers. Login checks the address, then writes the profile; it does not open playback.
 
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::c_char;
 use std::path::Path;
 
 use nori_core::providers::flow::{WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomeSource};
 use nori_core::providers::{form_fields, form_sections, form_taken, log_in, FieldGroup, FormField, Platform, ProfileDrop};
 use nori_core::proxy::{proxy_address, proxy_from_form, ProxyError};
-use nori_core::settings::{in_use_remade, profile_icons, profile_letter, ProfileIcon, ProfilePlace, SavedServer, ServerKind, ServerList, StoredPrefs};
+use nori_core::settings::{in_use_remade, profile_icons, profile_letter_for, ProfileIcon, ProfilePlace, SavedServer, ServerKind, ServerList, StoredPrefs};
 use nori_core::settings_store::Settings;
 use nori_core::transport::{block_on, FailureKind, HttpStatus, NetError};
 use nori_http::Http;
+
+use crate::value::{owned, read, Input};
+use crate::session::{c, c_text as text};
 
 pub const LOGIN_OK: i32 = 0;
 pub const LOGIN_INCOMPLETE: i32 = 1;
@@ -40,20 +43,6 @@ pub const ERROR_LIBRARY_UNCONFIRMED: i32 = 23;
 
 /// What this device's forms ask: an iPhone tells a metered network from others.
 const PLATFORM: Platform = Platform::Phone;
-
-fn owned(s: &str) -> CString {
-    CString::new(s.replace('\0', " ")).unwrap_or_else(|_| CString::new("").unwrap())
-}
-
-fn text(p: *const c_char) -> String {
-    if p.is_null() {
-        return String::new();
-    }
-    unsafe { CStr::from_ptr(p) }
-        .to_str()
-        .unwrap_or("")
-        .to_string()
-}
 
 /// `https://` when the typed address has no scheme.
 fn address(raw: &str) -> String {
@@ -96,8 +85,8 @@ pub(crate) fn active(dir: &Path) -> Result<Option<(String, ServerKind)>, String>
 
 /// What `member` is called among `members`, its group's (the core's `member_label`); else as [`label`]
 /// calls it.
-pub(crate) fn member_label(members: &[SavedServer], member: &SavedServer) -> String {
-    Some(nori_core::settings::member_label(members.to_vec(), member.clone())).filter(|l| !l.is_empty()).unwrap_or_else(|| label(member))
+pub(crate) fn member_label(members: &[&SavedServer], member: &SavedServer) -> String {
+    Some(nori_core::settings::member_label_in(members.iter().copied(), member)).filter(|l| !l.is_empty()).unwrap_or_else(|| label(member))
 }
 
 /// A row's circle, 36 pt at 2x: the size a server's account picture is asked at.
@@ -128,41 +117,41 @@ pub(crate) fn servers(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
         .filter_map(|r| {
             let s = find(&r.id)?;
             // What a plugin's profile waits for, null once the plugin runs.
-            let wait = crate::kinds().waits(s.clone());
-            let mut no_user = false;
-            let letter = profile_letter(s.clone(), nori_core::settings::label(&s.name, &s.url));
-            let picture = nori_core::covers::profile_picture(dir.to_string_lossy().into(), s.clone(), MARK_PX);
+            let wait = crate::kinds().profile_wait(s);
+            let letter = profile_letter_for(s, &nori_core::settings::label(&s.name, &s.url));
+            let picture = nori_core::covers::profile_picture_in(dir, s, MARK_PX);
             let drops: serde_json::Map<String, serde_json::Value> = rows
                 .iter()
                 .filter_map(|o| {
-                    let drop = nori_core::providers::profile_drop(prefs.servers.clone(), s.id.clone(), o.id.clone())?;
+                    let drop = nori_core::providers::profile_drop_in(&prefs.servers, &s.id, &o.id)?;
                     Some((o.id.clone(), match drop { ProfileDrop::Into => "into", ProfileDrop::NewGroup => "group" }.into()))
                 })
                 .collect();
-            let group = r.group.as_deref().and_then(find);
-            let members = group.map(|g| nori_core::settings::group_members(prefs.servers.clone(), g.clone()));
-            let line = s.is_group().then(|| nori_core::settings::group_line(prefs.servers.clone(), s.clone())).flatten().map(|line| line.iter().map(|m| serde_json::json!([member_label(&line, m), m.kind.id(), nori_core::settings::plugin_called(m.clone())])).collect::<Vec<_>>());
+            let line = s.is_group().then(|| nori_core::settings::group_line_in(&prefs.servers, s)).flatten().map(|line| {
+                line.iter().map(|m| (member_label(&line, m), m.kind.id().to_owned(), nori_core::settings::plugin_called_ref(m))).collect::<Vec<_>>()
+            });
             let playback = s.is_group().then(|| nori_core::settings::group_playback_choices(roles.clone(), s.clone())
                 .into_iter().map(|m| serde_json::json!({ "id": m.id, "label": m.label, "kind": m.kind.id(), "on": m.on, "enabled": m.enabled }))
                 .collect::<Vec<_>>());
-            let (called, url) = match &members {
-                Some(members) => {
-                    let under = match nori_core::settings::member_under(members.clone(), s.clone()) {
-                        nori_core::settings::MemberUnder::Text { text } => text,
-                        nori_core::settings::MemberUnder::NoUser => {
-                            no_user = true;
-                            String::new()
-                        }
-                        _ => String::new(),
-                    };
-                    (member_label(members, s), under)
+            let (called, url, no_user) = match r.group.as_deref().and_then(find) {
+                Some(group) => {
+                    let members = nori_core::settings::group_members_in(&prefs.servers, group);
+                    let called = member_label(&members, s);
+                    match nori_core::settings::member_under_in(members.iter().copied(), s) {
+                        nori_core::settings::MemberUnder::Text { text } => (called, text, false),
+                        nori_core::settings::MemberUnder::NoUser => (called, String::new(), true),
+                        nori_core::settings::MemberUnder::Nothing => (called, String::new(), false),
+                    }
                 }
-                None if s.is_group() => (label(s), nori_core::settings::group_line(prefs.servers.clone(), s.clone()).map(|line| line.iter().map(|m| member_label(&line, m)).collect::<Vec<_>>().join(", ")).unwrap_or_default()),
-                None => (label(s), s.url.clone()),
+                None if s.is_group() => {
+                    let names = line.as_deref().unwrap_or_default().iter().map(|(name, ..)| name.as_str()).collect::<Vec<_>>();
+                    (label(s), names.join(", "), false)
+                }
+                None => (label(s), s.url.clone(), false),
             };
-            Some(serde_json::json!({ "id": s.id, "label": called, "server": nori_core::settings::server_called(s.clone()), "name": s.name, "url": url, "active": s.id == prefs.active_server_id, "kind": s.kind.id(),
-                "moves": !nori_core::providers::profile_places(prefs.servers.clone(), s.id.clone()).is_empty(), "waits": wait.is_some(), "wait": wait.map(|w| format!("{w:?}")), "listed": listed.iter().any(|l| l.id == s.id), "noUser": no_user, "wifiOnly": s.wifi_only, "alt": !s.alt_url.trim().is_empty(), "elsewhere": elsewhere.contains(&s.id), "icon": s.icon.id(), "letter": letter, "picture": picture, "own": s.own_picture.is_some(), "drops": drops,
-                "group": r.group.clone().unwrap_or_default(), "user": s.user, "provider": nori_core::settings::plugin_called(s.clone()), "hidesSources": s.hides_sources, "playback": playback, "pairs": r.group.is_none() && roles.iter().any(|p| p.id == s.id && p.playback_provider), "syncOff": s.sync_off, "members": line, "guest": nori_core::remote::is_guest_key(&s.api_key) }))
+            Some(serde_json::json!({ "id": s.id, "label": called, "server": nori_core::settings::server_called_ref(s), "name": s.name, "url": url, "active": s.id == prefs.active_server_id, "kind": s.kind.id(),
+                "moves": !nori_core::providers::profile_places_in(&prefs.servers, &s.id).is_empty(), "waits": wait.is_some(), "wait": wait.map(|w| format!("{w:?}")), "listed": listed.iter().any(|l| l.id == s.id), "noUser": no_user, "wifiOnly": s.wifi_only, "alt": !s.alt_url.trim().is_empty(), "elsewhere": elsewhere.contains(&s.id), "icon": s.icon.id(), "letter": letter, "picture": picture, "own": s.own_picture.is_some(), "drops": drops,
+                "group": r.group.clone().unwrap_or_default(), "user": s.user, "provider": nori_core::settings::plugin_called_ref(s), "hidesSources": s.hides_sources, "playback": playback, "pairs": r.group.is_none() && roles.iter().any(|p| p.id == s.id && p.playback_provider), "syncOff": s.sync_off, "members": line, "guest": nori_core::remote::is_guest_key(&s.api_key) }))
         })
         .collect())
 }
@@ -236,7 +225,7 @@ fn place_row(servers: &[SavedServer], id: &str, to: &ProfilePlace) -> serde_json
 /// Where saved profile `id`'s Move to group offers to put it (`profile_places`), as [`place_row`]s.
 pub(crate) fn places(dir: &Path, id: &str) -> Result<Vec<serde_json::Value>, String> {
     let prefs = prefs(dir)?;
-    Ok(nori_core::providers::profile_places(prefs.servers.clone(), id.to_string()).iter().map(|to| place_row(&prefs.servers, id, to)).collect())
+    Ok(nori_core::providers::profile_places_in(&prefs.servers, id).iter().map(|to| place_row(&prefs.servers, id, to)).collect())
 }
 
 fn member_place(dir: &Path, group: &str, member: &str, index: u32) -> Result<Option<serde_json::Value>, String> {
@@ -250,7 +239,7 @@ fn member_place(dir: &Path, group: &str, member: &str, index: u32) -> Result<Opt
 /// many of the other rows are over it there; None where it stays.
 pub(crate) fn slot(dir: &Path, id: &str, folded: &[String], above: u32, under: bool) -> Result<Option<serde_json::Value>, String> {
     let prefs = prefs(dir)?;
-    let to = nori_core::providers::profile_slot(prefs.servers.clone(), folded.to_vec(), id.to_string(), above, under);
+    let to = nori_core::providers::profile_slot_in(&prefs.servers, folded, id, above, under);
     Ok(to.map(|s| {
         let mut row = place_row(&prefs.servers, id, &s.to);
         row["at"] = s.at.into();
@@ -380,9 +369,11 @@ pub(crate) fn fail(e: NetError) -> (i32, Option<String>) {
 /// second address, `key` an API key, `headers` one per line; `proxy`, `proxy_user` and `proxy_password`
 /// the proxy's sheet's, as [`proxy_from_form`] reads them; `client_cert` the file
 /// `nori_ios_import_cert` kept.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct Form {
     pub id: String,
+    #[serde(deserialize_with = "form_kind")]
     pub kind: ServerKind,
     pub url: String,
     pub user: String,
@@ -407,41 +398,11 @@ pub(crate) struct Form {
     pub saved: bool,
 }
 
-impl Form {
-    /// The app's JSON `{id, kind, url, user, password, jamUser, jamPassword, name, alt, key, headers, legacyAuth, selfSigned,
-    /// clientCert, clientCertPassword, proxy, proxyUser, proxyPassword, ownAddress, syncOff, saved}`, the switches booleans;
-    /// a missing field is empty or off, and an unknown `kind` a server's.
-    fn parse(json: &str) -> Form {
-        let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
-        let field = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-        Form {
-            id: field("id"),
-            kind: ServerKind::from_id(&field("kind")).unwrap_or_default(),
-            headers: field("headers"),
-            legacy_auth: v["legacyAuth"].as_bool().unwrap_or_default(),
-            self_signed: v["selfSigned"].as_bool().unwrap_or_default(),
-            wifi_only: v["wifiOnly"].as_bool().unwrap_or_default(),
-            client_cert: field("clientCert"),
-            client_cert_password: field("clientCertPassword"),
-            url: field("url"),
-            user: field("user"),
-            password: field("password"),
-            jam_user: field("jamUser"),
-            jam_password: field("jamPassword"),
-            name: field("name"),
-            alt: field("alt"),
-            key: field("key"),
-            proxy: field("proxy"),
-            proxy_user: field("proxyUser"),
-            proxy_password: field("proxyPassword"),
-            own_address: v["ownAddress"].as_bool().unwrap_or_default(),
-            sync_off: v["syncOff"].as_bool().unwrap_or_default(),
-            saved: v["saved"].as_bool().unwrap_or_default(),
-        }
-    }
+fn form_kind<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ServerKind, D::Error> {
+    <String as serde::Deserialize>::deserialize(d).map(|id| ServerKind::from_id(&id).unwrap_or_default())
 }
 
-/// Saved profile `id` as the login JSON has it ([`Form::parse`]), for its Edit; None for one not saved.
+/// Saved profile `id` as the login form has it, for its Edit; None for one not saved.
 fn saved_form(dir: &Path, id: &str) -> Result<Option<serde_json::Value>, String> {
     let prefs = settings(dir)?.current().unwrap_or_default();
     let Some(p) = prefs.servers.iter().find(|s| s.id == id) else { return Ok(None) };
@@ -506,7 +467,6 @@ fn draft(form: &Form) -> Result<SavedServer, i32> {
     crate::kinds().server_ready(profile.clone()).then_some(profile).ok_or(LOGIN_INCOMPLETE)
 }
 
-/// A field as the login JSON names it.
 /// What the app calls a part of the form.
 fn group_key(group: FieldGroup) -> &'static str {
     match group {
@@ -518,6 +478,7 @@ fn group_key(group: FieldGroup) -> &'static str {
     }
 }
 
+/// A field as the login form names it.
 fn field_key(what: FormField) -> &'static str {
     match what {
         FormField::Name => "name",
@@ -538,35 +499,35 @@ fn field_key(what: FormField) -> &'static str {
     }
 }
 
-/// The kinds of profile the login page offers, as JSON to free: `[{kind}]`, `kind` as the settings store
+/// The kinds of profile the login page offers, as an owned result: `[{kind}]`, `kind` as the settings store
 /// it.
 #[no_mangle]
-pub extern "C" fn nori_ios_providers() -> *mut c_char {
+pub extern "C" fn nori_ios_providers() -> *mut serde_json::Value {
     nori_core::door::door(|| {
         let rows: Vec<serde_json::Value> = crate::kinds().providers().into_iter().map(|p| serde_json::json!({ "kind": p.kind.id() })).collect();
-        owned(&serde_json::Value::from(rows).to_string()).into_raw()
+        owned(serde_json::Value::from(rows))
     })
 }
 
-/// The fields the login form shows for `form` as typed (the login JSON), part by part, as JSON to free:
+/// The fields the login form shows for `form` as typed, part by part, as an owned result:
 /// `[{what, advanced, group}]`, `group` the part it is in (profile, server, account, security, network),
-/// `what` the login JSON's key it fills (`proxy`: the proxy's entry, whose sheet
+/// `what` the login form's key it fills (`proxy`: the proxy's entry, whose sheet
 /// fills `proxy`, `proxyUser` and `proxyPassword`; `clientCert`: the certificate's, which
 /// `nori_ios_import_cert` fills). An API key typed takes the user and password away.
 ///
 /// # Safety
-/// `form` is NUL-terminated UTF-8, or NULL.
+/// `form` transfers an owned input root.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_form_fields(form: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_form_fields(form: Input) -> *mut serde_json::Value {
     nori_core::door::door(|| {
-        let form = Form::parse(&text(form));
+        let Ok(form) = read::<Form>(form) else { return std::ptr::null_mut() };
         let typed = typed(&form).unwrap_or_else(|_| SavedServer { kind: form.kind.clone(), api_key: form.key.trim().to_string(), ..SavedServer::default() });
         let fields = info(&form).map(|i| form_fields(&i, PLATFORM, &typed, !form.saved)).unwrap_or_default();
         let rows: Vec<serde_json::Value> = form_sections(&fields)
             .into_iter()
             .flat_map(|s| s.fields.into_iter().map(move |f| serde_json::json!({ "what": field_key(f), "advanced": s.advanced, "group": group_key(s.group) })))
             .collect();
-        owned(&serde_json::Value::from(rows).to_string()).into_raw()
+        owned(serde_json::Value::from(rows))
     })
 }
 
@@ -574,7 +535,7 @@ pub unsafe extern "C" fn nori_ios_form_fields(form: *const c_char) -> *mut c_cha
 #[no_mangle]
 pub extern "C" fn nori_ios_new_id() -> *mut c_char {
     nori_core::door::door(|| {
-        owned(&nori_core::settings::new_server_id()).into_raw()
+        c(&nori_core::settings::new_server_id()).into_raw()
     })
 }
 
@@ -596,7 +557,7 @@ pub unsafe extern "C" fn nori_ios_import_cert(data_dir: *const c_char, id: *cons
     nori_core::door::door(|| {
         let profile = SavedServer { id: text(id), ..SavedServer::default() };
         match nori_core::cert::import_client_cert_file(Path::new(&text(data_dir)), profile, Path::new(&text(path)), text(password)) {
-            Ok(p) => owned(&p.client_cert).into_raw(),
+            Ok(p) => c(&p.client_cert).into_raw(),
             Err(e) => {
                 if !error.is_null() {
                     use nori_core::cert::CertError;
@@ -669,18 +630,18 @@ pub unsafe extern "C" fn nori_ios_welcome_on(flow: *mut WelcomeFlow, event: i32,
     })
 }
 
-/// The welcome as JSON to free: `{picked: [kind], one, added: [kind]}`, the kinds picked as the settings store
+/// The welcome as an owned result: `{picked: [kind], one, added: [kind]}`, the kinds picked as the settings store
 /// them, `one` the kind whose form shows now, or null, and those a profile was added for.
 ///
 /// # Safety
 /// `flow` came from [`nori_ios_welcome_new`].
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_welcome(flow: *const WelcomeFlow) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_welcome(flow: *const WelcomeFlow) -> *mut serde_json::Value {
     nori_core::door::door(|| {
         // SAFETY: the caller's.
         let flow = unsafe { &*flow };
         let picked: Vec<String> = flow.picked.iter().filter_map(|s| if let WelcomeSource::Kind { kind } = s { Some(kind.id().to_string()) } else { None }).collect();
-        owned(&serde_json::json!({ "picked": picked, "one": flow.one().map(|k| k.id().to_string()), "added": flow.added.iter().map(ServerKind::id).collect::<Vec<_>>() }).to_string()).into_raw()
+        owned(serde_json::json!({ "picked": picked, "one": flow.one().map(|k| k.id().to_string()), "added": flow.added.iter().map(ServerKind::id).collect::<Vec<_>>() }))
     })
 }
 
@@ -700,7 +661,7 @@ pub const PROXY_LOGIN: i32 = 4;
 pub unsafe extern "C" fn nori_ios_proxy(address: *const c_char, user: *const c_char, password: *const c_char, error: *mut i32) -> *mut c_char {
     nori_core::door::door(|| {
         match proxy_from_form(text(address), text(user), text(password)) {
-            Ok(proxy) => owned(&proxy_address(proxy)).into_raw(),
+            Ok(proxy) => c(&proxy_address(proxy)).into_raw(),
             Err(e) => {
                 if !error.is_null() {
                     unsafe { *error = proxy_error(e) };
@@ -745,13 +706,13 @@ pub(crate) fn login(dir: &Path, form: &Form) -> (i32, Option<String>) {
     }
 }
 
-/// The active server as JSON to free, `{label, kind}` (`{}` when none are saved); NULL for an
+/// The active server as an owned result, `{label, kind}` (`{}` when none are saved); NULL for an
 /// unreadable path.
 ///
 /// # Safety
 /// `data_dir` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_active(data_dir: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_active(data_dir: *const c_char) -> *mut serde_json::Value {
     nori_core::door::door(|| {
         let dir = text(data_dir);
         if dir.is_empty() {
@@ -760,25 +721,25 @@ pub unsafe extern "C" fn nori_ios_active(data_dir: *const c_char) -> *mut c_char
         match active(Path::new(&dir)) {
             Ok(found) => {
                 let row = found.map_or(serde_json::json!({}), |(label, kind)| serde_json::json!({ "label": label, "kind": kind.id() }));
-                owned(&row.to_string()).into_raw()
+                owned(row)
             }
             Err(_) => std::ptr::null_mut(),
         }
     })
 }
 
-/// What repairing the damaged app database did as it opened, as JSON to free: `{lost, saved}`, `lost`
+/// What repairing the damaged app database did as it opened, as an owned result: `{lost, saved}`, `lost`
 /// the `UserData` names; NULL when nothing was repaired or the path is unreadable.
 ///
 /// # Safety
 /// `data_dir` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_repair(data_dir: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_repair(data_dir: *const c_char) -> *mut serde_json::Value {
     nori_core::door::door(|| {
         let dir = text(data_dir);
         // The app's settings, the session's too: a repair its core asked for may be kept there alone.
         match settings(Path::new(&dir)).ok().filter(|_| !dir.is_empty()).and_then(|settings| settings.repair()) {
-            Some(repair) => owned(&serde_json::to_string(&repair).expect("plain data")).into_raw(),
+            Some(repair) => owned(serde_json::to_value(repair).expect("plain data")),
             None => std::ptr::null_mut(),
         }
     })
@@ -803,11 +764,11 @@ pub unsafe extern "C" fn nori_ios_repair_said(data_dir: *const c_char) {
 /// uses it, and sends the answer as the form's `ownAddress`, true for this iPhone only.
 ///
 /// # Safety
-/// `form` is NUL-terminated UTF-8, or NULL.
+/// `form` transfers an owned input root.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_address_asked(form: *const c_char) -> i32 {
+pub unsafe extern "C" fn nori_ios_address_asked(form: Input) -> i32 {
     nori_core::door::door_or(0, || {
-        let form = Form::parse(&text(form));
+        let Ok(form) = read::<Form>(form) else { return 0 };
         i32::from(draft(&form).is_ok_and(crate::sync::asks_address))
     })
 }
@@ -816,11 +777,11 @@ pub unsafe extern "C" fn nori_ios_address_asked(form: *const c_char) -> i32 {
 /// Returns a [`LOGIN_OK`] code. `detail`, when not NULL, receives a string to free, or NULL.
 ///
 /// # Safety
-/// The strings are NUL-terminated UTF-8, or NULL. `detail` is NULL or a pointer this function writes.
+/// Strings are NUL-terminated UTF-8 or NULL. `form` transfers an owned input root. `detail` is NULL or a pointer this function writes.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_login(
     data_dir: *const c_char,
-    form: *const c_char,
+    form: Input,
     detail: *mut *mut c_char,
 ) -> i32 {
     nori_core::door::door_or(LOGIN_OTHER, || {
@@ -831,30 +792,30 @@ pub unsafe extern "C" fn nori_ios_login(
         if dir.is_empty() {
             return LOGIN_DATABASE;
         }
-        let form = Form::parse(&text(form));
+        let Ok(form) = read::<Form>(form) else { return LOGIN_INCOMPLETE };
         let (code, extra) = login(Path::new(&dir), &form);
         if !detail.is_null() {
             if let Some(extra) = extra.filter(|s| !s.is_empty()) {
-                unsafe { *detail = owned(&extra).into_raw() };
+                unsafe { *detail = c(&extra).into_raw() };
             }
         }
         code
     })
 }
 
-/// The profiles page's rows as JSON to free: `[{id, label, name, url, active, kind, waits, icon, letter,
+/// The profiles page's rows as an owned result: `[{id, label, name, url, active, kind, waits, icon, letter,
 /// picture, own, drops, group}]` ([`servers`]). NULL for an unreadable path.
 ///
 /// # Safety
 /// `data_dir` is NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_servers(data_dir: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_servers(data_dir: *const c_char) -> *mut serde_json::Value {
     nori_core::door::door(|| {
         let dir = text(data_dir);
         let Ok(rows) = servers(Path::new(&dir)) else {
             return std::ptr::null_mut();
         };
-        owned(&serde_json::Value::from(rows).to_string()).into_raw()
+        owned(serde_json::Value::from(rows))
     })
 }
 
@@ -891,7 +852,7 @@ pub unsafe extern "C" fn nori_ios_set_server_icon(data_dir: *const c_char, id: *
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_new_group(data_dir: *const c_char, name: *const c_char) -> *mut c_char {
     nori_core::door::door(|| match group_made(Path::new(&text(data_dir)), &text(name)) {
-        Ok(id) => owned(&id).into_raw(),
+        Ok(id) => c(&id).into_raw(),
         Err(_) => std::ptr::null_mut(),
     })
 }
@@ -921,15 +882,15 @@ pub unsafe extern "C" fn nori_ios_group_profiles(data_dir: *const c_char, onto: 
     nori_core::door::door(|| grouped(Path::new(&text(data_dir)), &text(onto), &text(id), &text(name)).map_or(0, i32::from))
 }
 
-/// Saved profile `id` as the login JSON has it, for its Edit (`LoginPage`), as JSON to free; NULL for one
+/// Saved profile `id` as the login form has it, for its Edit (`LoginPage`), as an owned result; NULL for one
 /// not saved or an unreadable path.
 ///
 /// # Safety
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_profile_form(data_dir: *const c_char, id: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_profile_form(data_dir: *const c_char, id: *const c_char) -> *mut serde_json::Value {
     nori_core::door::door(|| match saved_form(Path::new(&text(data_dir)), &text(id)) {
-        Ok(Some(form)) => owned(&form.to_string()).into_raw(),
+        Ok(Some(form)) => owned(form),
         _ => std::ptr::null_mut(),
     })
 }
@@ -945,32 +906,32 @@ pub unsafe extern "C" fn nori_ios_sources_shown(data_dir: *const c_char, id: *co
     })
 }
 
+/// What a door saving `doing` answers: its code, or -1 when it couldn't be saved.
+fn saved_code(doing: &str, done: Result<impl Into<i32>, String>) -> i32 {
+    done.map_or_else(|e| {
+        nori_core::alog::info(&format!("{doing}: {e}"));
+        -1
+    }, Into::into)
+}
+
 /// Changes a group member's playback role. Returns 1 to reopen, -1 if saving failed.
 ///
 /// # Safety
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_group_playback_only(data_dir: *const c_char, group: *const c_char, member: *const c_char, on: bool) -> i32 {
-    nori_core::door::door(|| {
-        match playback_only(Path::new(&text(data_dir)), &text(group), &text(member), on) {
-            Ok(reopen) => i32::from(reopen),
-            Err(e) => {
-                nori_core::alog::info(&format!("changing a group member's playback role: {e}"));
-                -1
-            }
-        }
-    })
+    nori_core::door::door(|| saved_code("changing a group member's playback role", playback_only(Path::new(&text(data_dir)), &text(group), &text(member), on)))
 }
 
-/// The profiles playback-only profile `id`, in no group, can play for, the one in use first, as JSON to
-/// free: their ids. NULL for an unreadable path.
+/// The profiles playback-only profile `id`, in no group, can play for, the one in use first, as an
+/// owned result: their ids. NULL for an unreadable path.
 ///
 /// # Safety
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_playback_targets(data_dir: *const c_char, id: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_playback_targets(data_dir: *const c_char, id: *const c_char) -> *mut serde_json::Value {
     nori_core::door::door(|| match pair_targets(Path::new(&text(data_dir)), &text(id)) {
-        Ok(ids) => owned(&serde_json::Value::from(ids).to_string()).into_raw(),
+        Ok(ids) => owned(serde_json::Value::from(ids)),
         Err(_) => std::ptr::null_mut(),
     })
 }
@@ -983,25 +944,21 @@ pub unsafe extern "C" fn nori_ios_playback_targets(data_dir: *const c_char, id: 
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_playback_paired(data_dir: *const c_char, id: *const c_char, target: *const c_char, name: *const c_char) -> i32 {
-    nori_core::door::door(|| match paired(Path::new(&text(data_dir)), &text(id), &text(target), &text(name)) {
-        Ok(Some(reopen)) => if reopen { 1 } else { 2 },
-        Ok(None) => 0,
-        Err(e) => {
-            nori_core::alog::info(&format!("pairing a playback-only profile: {e}"));
-            -1
-        }
+    nori_core::door::door(|| {
+        let done = paired(Path::new(&text(data_dir)), &text(id), &text(target), &text(name));
+        saved_code("pairing a playback-only profile", done.map(|reopen| reopen.map_or(0, |reopen| if reopen { 1 } else { 2 })))
     })
 }
 
-/// The saved profiles that can be added to group `group`, as JSON to free: their ids. NULL for an
+/// The saved profiles that can be added to group `group`, as an owned result: their ids. NULL for an
 /// unreadable path.
 ///
 /// # Safety
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_group_candidates(data_dir: *const c_char, group: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_group_candidates(data_dir: *const c_char, group: *const c_char) -> *mut serde_json::Value {
     nori_core::door::door(|| match candidates(Path::new(&text(data_dir)), &text(group)) {
-        Ok(ids) => owned(&serde_json::Value::from(ids).to_string()).into_raw(),
+        Ok(ids) => owned(serde_json::Value::from(ids)),
         Err(_) => std::ptr::null_mut(),
     })
 }
@@ -1017,43 +974,43 @@ pub unsafe extern "C" fn nori_ios_rename_server(data_dir: *const c_char, id: *co
     })
 }
 
-/// Where saved profile `id` can move, as JSON to free: `[{group, before, label, empties, emptied}]`
+/// Where saved profile `id` can move, as an owned result: `[{group, before, label, empties, emptied}]`
 /// ([`places`]). NULL for an unreadable path.
 ///
 /// # Safety
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_profile_places(data_dir: *const c_char, id: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_profile_places(data_dir: *const c_char, id: *const c_char) -> *mut serde_json::Value {
     nori_core::door::door(|| match places(Path::new(&text(data_dir)), &text(id)) {
-        Ok(rows) => owned(&serde_json::Value::from(rows).to_string()).into_raw(),
+        Ok(rows) => owned(serde_json::Value::from(rows)),
         Err(_) => std::ptr::null_mut(),
     })
 }
 
-/// Placement for a zero-based index among members with the same role, as JSON to free.
+/// Placement for a zero-based index among members with the same role, as an owned result.
 ///
 /// # Safety
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_group_member_place(data_dir: *const c_char, group: *const c_char, member: *const c_char, index: u32) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_group_member_place(data_dir: *const c_char, group: *const c_char, member: *const c_char, index: u32) -> *mut serde_json::Value {
     nori_core::door::door(|| match member_place(Path::new(&text(data_dir)), &text(group), &text(member), index) {
-        Ok(Some(row)) => owned(&row.to_string()).into_raw(),
+        Ok(Some(row)) => owned(row),
         _ => std::ptr::null_mut(),
     })
 }
 
 /// Where saved profile `id`, held on the page with the folders `folded` shut (ids, one per line), is let
-/// go with `above` of the other rows over it, `under` (1) once under the whole list, as JSON to free:
+/// go with `above` of the other rows over it, `under` (1) once under the whole list, as an owned result:
 /// `{group, before, label, empties, emptied, at}` ([`slot`]). NULL where it stays, or for an unreadable path.
 ///
 /// # Safety
 /// The strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_profile_slot(data_dir: *const c_char, id: *const c_char, folded: *const c_char, above: u32, under: i32) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_profile_slot(data_dir: *const c_char, id: *const c_char, folded: *const c_char, above: u32, under: i32) -> *mut serde_json::Value {
     nori_core::door::door(|| {
         let folded: Vec<String> = text(folded).lines().filter(|l| !l.is_empty()).map(str::to_string).collect();
         match slot(Path::new(&text(data_dir)), &text(id), &folded, above, under == 1) {
-            Ok(Some(row)) => owned(&row.to_string()).into_raw(),
+            Ok(Some(row)) => owned(row),
             _ => std::ptr::null_mut(),
         }
     })
@@ -1070,22 +1027,16 @@ pub unsafe extern "C" fn nori_ios_profile_slot(data_dir: *const c_char, id: *con
 pub unsafe extern "C" fn nori_ios_place_profile(data_dir: *const c_char, id: *const c_char, group: *const c_char, before: *const c_char, agreed: *const c_char) -> i32 {
     nori_core::door::door(|| {
         let agreed: Vec<String> = text(agreed).lines().filter(|l| !l.is_empty()).map(str::to_string).collect();
-        match place(Path::new(&text(data_dir)), &text(id), &text(group), &text(before), &agreed) {
-            Ok(reopen) => i32::from(reopen),
-            Err(e) => {
-                nori_core::alog::info(&format!("moving a profile: {e}"));
-                -1
-            }
-        }
+        saved_code("moving a profile", place(Path::new(&text(data_dir)), &text(id), &text(group), &text(before), &agreed))
     })
 }
 
-/// The icons a profile's circle can show, in the picker's order, as JSON to free: `["letter", ...]`.
+/// The icons a profile's circle can show, in the picker's order, as an owned result: `["letter", ...]`.
 #[no_mangle]
-pub extern "C" fn nori_ios_profile_icons() -> *mut c_char {
+pub extern "C" fn nori_ios_profile_icons() -> *mut serde_json::Value {
     nori_core::door::door(|| {
         let ids: Vec<&str> = profile_icons().into_iter().map(ProfileIcon::id).collect();
-        owned(&serde_json::Value::from(ids).to_string()).into_raw()
+        owned(serde_json::Value::from(ids))
     })
 }
 
@@ -1116,22 +1067,16 @@ pub unsafe extern "C" fn nori_ios_profile_sync(data_dir: *const c_char, id: *con
 /// Both are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_remove_server(data_dir: *const c_char, id: *const c_char) -> i32 {
-    nori_core::door::door(|| match remove(Path::new(&text(data_dir)), &text(id)) {
-        Ok(reopen) => i32::from(reopen),
-        Err(e) => {
-            nori_core::alog::info(&format!("removing a profile: {e}"));
-            -1
-        }
-    })
+    nori_core::door::door(|| saved_code("removing a profile", remove(Path::new(&text(data_dir)), &text(id))))
 }
 
-/// Saved server `id`'s scrobbling accounts as JSON to free: `[{id, kind, user, host, on}]`, `kind` as the
+/// Saved server `id`'s scrobbling accounts as an owned result: `[{id, kind, user, host, on}]`, `kind` as the
 /// settings store it, `host` the address's, empty for the kind's own service. NULL for an unreadable path.
 ///
 /// # Safety
 /// Both are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_scrobblers(data_dir: *const c_char, id: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_scrobblers(data_dir: *const c_char, id: *const c_char) -> *mut serde_json::Value {
     nori_core::door::door(|| {
         let Ok(settings) = settings(Path::new(&text(data_dir))) else { return std::ptr::null_mut() };
         let id = text(id);
@@ -1140,7 +1085,7 @@ pub unsafe extern "C" fn nori_ios_scrobblers(data_dir: *const c_char, id: *const
             .iter()
             .map(|a| serde_json::json!({ "id": a.id, "kind": a.kind.id(), "user": a.user, "host": nori_core::settings::label("", &a.url), "on": a.on }))
             .collect();
-        owned(&serde_json::Value::from(rows).to_string()).into_raw()
+        owned(serde_json::Value::from(rows))
     })
 }
 
@@ -1205,23 +1150,23 @@ pub unsafe extern "C" fn nori_ios_remove_scrobbler(data_dir: *const c_char, id: 
     })
 }
 
-/// The kinds of scrobbling account a profile can add, with the fields each asks, as JSON to free
-/// (`nori_core::scrobblers::scrobbler_kinds_json`).
+/// The kinds of scrobbling account a profile can add, with the fields each asks, as an owned result
+/// (`nori_core::scrobblers::scrobbler_kinds_value`).
 #[no_mangle]
-pub extern "C" fn nori_ios_scrobbler_kinds() -> *mut c_char {
+pub extern "C" fn nori_ios_scrobbler_kinds() -> *mut serde_json::Value {
     nori_core::door::door(|| {
-        owned(&nori_core::scrobblers::scrobbler_kinds_json()).into_raw()
+        owned(nori_core::scrobblers::scrobbler_kinds_value())
     })
 }
 
-/// A token to allow on the scrobbling service's page for the account `form` describes (JSON as
-/// [`nori_ios_add_scrobbler`] takes it), as JSON to free: `{token, page}`. Blocks on the network. NULL
+/// A token to allow on the scrobbling service's page for the account `form` describes (as
+/// [`nori_ios_add_scrobbler`] takes it), as an owned result: `{token, page}`. Blocks on the network. NULL
 /// when there is none, with a [`LOGIN_OK`] code's failure in `code` and `detail` as [`nori_ios_login`]'s.
 ///
 /// # Safety
-/// `form` is NUL-terminated UTF-8, or NULL. `code` and `detail` are NULL or pointers this function writes.
+/// `form` transfers an owned input root. `code` and `detail` are NULL or pointers this function writes.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_scrobbler_approval(form: *const c_char, code: *mut i32, detail: *mut *mut c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_scrobbler_approval(form: Input, code: *mut i32, detail: *mut *mut c_char) -> *mut serde_json::Value {
     nori_core::door::door(|| {
         if !code.is_null() {
             // A panic answers NULL with this.
@@ -1230,40 +1175,40 @@ pub unsafe extern "C" fn nori_ios_scrobbler_approval(form: *const c_char, code: 
         if !detail.is_null() {
             unsafe { *detail = std::ptr::null_mut() };
         }
-        let v: serde_json::Value = serde_json::from_str(&text(form)).unwrap_or_default();
-        let found = nori_core::scrobblers::ScrobblerForm::from_json(v["kind"].as_str().unwrap_or_default(), &v["fields"], "")
+        let v = form.unwrap_or_default();
+        let found = nori_core::scrobblers::ScrobblerForm::from_fields(v["kind"].as_str().unwrap_or_default(), &v["fields"], "")
             .ok_or((LOGIN_INCOMPLETE, None))
             .and_then(|form| crate::session::server().map(|(client, _)| (client, form)).ok_or((LOGIN_DATABASE, None)))
             .and_then(|(client, form)| block_on(client.scrobbler_approval(form)).map_err(fail));
         let (failed, extra) = match found {
-            Ok(a) => return owned(&serde_json::json!({ "token": a.token, "page": a.page }).to_string()).into_raw(),
+            Ok(a) => return owned(serde_json::json!({ "token": a.token, "page": a.page })),
             Err(f) => f,
         };
         if !code.is_null() {
             unsafe { *code = failed };
         }
         if let (false, Some(extra)) = (detail.is_null(), extra.filter(|s| !s.is_empty())) {
-            unsafe { *detail = owned(&extra).into_raw() };
+            unsafe { *detail = c(&extra).into_raw() };
         }
         std::ptr::null_mut()
     })
 }
 
-/// Signs in to the scrobbling account `form` describes, JSON `{kind, fields: {id: typed}, approved}` by the ids
+/// Signs in to the scrobbling account `form` describes, `{kind, fields: {id: typed}, approved}` by the ids
 /// [`nori_ios_scrobbler_kinds`] gives, `approved` the token allowed on the service's page where it signs
 /// in there ([`nori_ios_scrobbler_approval`]), and keeps it in saved server `id`. Blocks on the network. Returns a
 /// [`LOGIN_OK`] code, `detail` as [`nori_ios_login`]'s; [`LOGIN_DATABASE`] while no profile is open.
 ///
 /// # Safety
-/// The strings are NUL-terminated UTF-8, or NULL. `detail` is NULL or a pointer this function writes.
+/// Strings are NUL-terminated UTF-8 or NULL. `form` transfers an owned input root. `detail` is NULL or a pointer this function writes.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_add_scrobbler(data_dir: *const c_char, id: *const c_char, form: *const c_char, detail: *mut *mut c_char) -> i32 {
+pub unsafe extern "C" fn nori_ios_add_scrobbler(data_dir: *const c_char, id: *const c_char, form: Input, detail: *mut *mut c_char) -> i32 {
     nori_core::door::door_or(LOGIN_OTHER, || {
         if !detail.is_null() {
             unsafe { *detail = std::ptr::null_mut() };
         }
-        let v: serde_json::Value = serde_json::from_str(&text(form)).unwrap_or_default();
-        let Some(form) = nori_core::scrobblers::ScrobblerForm::from_json(v["kind"].as_str().unwrap_or_default(), &v["fields"], v["approved"].as_str().unwrap_or_default()) else {
+        let v = form.unwrap_or_default();
+        let Some(form) = nori_core::scrobblers::ScrobblerForm::from_fields(v["kind"].as_str().unwrap_or_default(), &v["fields"], v["approved"].as_str().unwrap_or_default()) else {
             return LOGIN_INCOMPLETE;
         };
         let (Ok(settings), Some(client)) = (settings(Path::new(&text(data_dir))), crate::session::server().map(|(client, _)| client)) else { return LOGIN_DATABASE };
@@ -1276,7 +1221,7 @@ pub unsafe extern "C" fn nori_ios_add_scrobbler(data_dir: *const c_char, id: *co
             Err(e) => fail(e),
         };
         if let (false, Some(extra)) = (detail.is_null(), extra.filter(|s| !s.is_empty())) {
-            unsafe { *detail = owned(&extra).into_raw() };
+            unsafe { *detail = c(&extra).into_raw() };
         }
         code
     })
@@ -1284,6 +1229,7 @@ pub unsafe extern "C" fn nori_ios_add_scrobbler(data_dir: *const c_char, id: *co
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::CString;
     use super::*;
     use nori_core::providers::profile_activated;
 
@@ -1314,7 +1260,7 @@ mod tests {
     fn a_form_signs_in_as_it_was_opened() {
         use nori_core::settings::SignIn;
         let prefs = StoredPrefs { servers: vec![profile("one", "ada")], ..StoredPrefs::default() };
-        let form = |id: &str| Form::parse(&serde_json::json!({ "id": id }).to_string());
+        let form = |id: &str| serde_json::from_value::<Form>(serde_json::json!({ "id": id })).unwrap();
         assert_eq!(sign_in_of(&form("one"), &prefs), SignIn::Edited);
         assert_eq!(sign_in_of(&form("new"), &prefs), SignIn::Added);
     }
@@ -1328,7 +1274,7 @@ mod tests {
         let headers = std::collections::HashMap::from([("X-A".to_string(), "1".to_string())]);
         let saved = SavedServer { name: "Home".into(), password: "pw".into(), alt_url: "http://10.0.0.2".into(), headers, legacy_auth: true, proxy, ..profile("one", "ada") };
         keep(dir.path(), saved.clone()).unwrap();
-        let form = Form::parse(&saved_form(dir.path(), "one").unwrap().expect("saved").to_string());
+        let form = serde_json::from_value::<Form>(saved_form(dir.path(), "one").unwrap().expect("saved")).unwrap();
         let typed = typed(&form).unwrap();
         assert_eq!(typed, saved);
         assert!(saved_form(dir.path(), "two").unwrap().is_none());
@@ -1340,9 +1286,9 @@ mod tests {
         let dir = nori_testdir::TempDir::new("ios-jellyfin-form");
         let saved = SavedServer { kind: ServerKind::Jellyfin, api_key: "private".into(), ..profile("one", "ada") };
         keep(dir.path(), saved).unwrap();
-        let json = saved_form(dir.path(), "one").unwrap().unwrap().to_string();
-        assert!(!json.contains("private"));
-        let form = Form::parse(&json);
+        let saved = saved_form(dir.path(), "one").unwrap().unwrap();
+        assert!(!saved.to_string().contains("private"));
+        let form = serde_json::from_value::<Form>(saved).unwrap();
         assert!(form.key.is_empty());
         assert_eq!(form.kind, ServerKind::Jellyfin);
         assert_eq!(form.user, "ada");
@@ -1352,9 +1298,7 @@ mod tests {
     fn a_server_picked_on_the_welcome_shows_its_form_then_the_questions() {
         let read = |flow: *const WelcomeFlow| -> serde_json::Value {
             let raw = unsafe { nori_ios_welcome(flow) };
-            let v = serde_json::from_str(unsafe { CStr::from_ptr(raw) }.to_str().unwrap()).unwrap();
-            unsafe { crate::nori_ios_free(raw) };
-            v
+            unsafe { crate::value::take(raw) }
         };
         let server = CString::new("subsonic").unwrap();
         let on = |flow, event| unsafe { nori_ios_welcome_on(flow, event, server.as_ptr()) };
@@ -1571,7 +1515,10 @@ mod tests {
         let rows = |d: &Path| servers(d).unwrap().iter().map(|s| (s["id"].as_str().unwrap().to_string(), s["group"].as_str().unwrap().to_string())).collect::<Vec<_>>();
         let home = vec![("one".to_string(), String::new()), (g.clone(), String::new()), ("two".to_string(), g.clone())];
         assert_eq!(rows(dir.path()), home);
-        assert_eq!(servers(dir.path()).unwrap()[1]["members"], serde_json::json!([["bob", "subsonic", null]]));
+        let profiles = servers(dir.path()).unwrap();
+        assert_eq!(profiles[1]["members"], serde_json::json!([["bob", "subsonic", null]]));
+        assert_eq!(profiles[1]["url"], "bob");
+        assert_eq!(profiles.iter().map(|p| p["listed"].as_bool().unwrap()).collect::<Vec<_>>(), [true, true, false]);
         assert_eq!(places(dir.path(), "one").unwrap(), [serde_json::json!({ "group": g, "before": "", "label": "Home", "empties": null, "emptied": [] })]);
         assert_eq!(places(dir.path(), "two").unwrap(), [serde_json::json!({ "group": "", "before": "", "label": "", "empties": "Home", "emptied": [g] })]);
         let out = slot(dir.path(), "two", &[], 2, true).unwrap();
@@ -1634,7 +1581,7 @@ mod tests {
         assert_eq!(draft(&proxied).unwrap().proxy, Some(nori_core::proxy::SavedProxy { host: "proxy.lan".into(), port: 1081, login: Some(login) }));
         assert_eq!(draft(&Form { proxy: "http://proxy.lan".into(), ..form }).err(), Some(LOGIN_PROXY));
         let shown = |address: &str, user: &str| {
-            let (address, user, password) = (owned(address), owned(user), owned(""));
+            let (address, user, password) = (c(address), c(user), c(""));
             let mut error = 0;
             let got = unsafe { nori_ios_proxy(address.as_ptr(), user.as_ptr(), password.as_ptr(), &mut error) };
             let got = (!got.is_null()).then(|| unsafe { CString::from_raw(got) }.into_string().unwrap());
@@ -1643,11 +1590,11 @@ mod tests {
         assert_eq!(shown(" socks5://proxy.lan ", "me"), (Some("proxy.lan:1080".into()), 0), "as the page shows it");
         assert_eq!(shown("", "me"), (Some(String::new()), 0), "no address, no proxy");
         assert_eq!(shown("proxy.lan:0", ""), (None, PROXY_PORT));
-        let parsed = Form::parse(r#"{"url":"u","user":"ada","alt":"a","proxy":"p","proxyUser":"pu","proxyPassword":"pp","headers":"X-A: b","selfSigned":true}"#);
+        let parsed = serde_json::from_value::<Form>(serde_json::json!({"url":"u","user":"ada","alt":"a","proxy":"p","proxyUser":"pu","proxyPassword":"pp","headers":"X-A: b","selfSigned":true})).unwrap();
         let read = [&parsed.user, &parsed.alt, &parsed.key, &parsed.proxy, &parsed.proxy_user, &parsed.proxy_password, &parsed.headers].map(String::as_str);
         assert_eq!(read, ["ada", "a", "", "p", "pu", "pp", "X-A: b"]);
         assert!(parsed.self_signed && !parsed.legacy_auth);
-        let mut edited = Form::parse(r#"{"saved":true,"url":"music.example","user":"ada","jamUser":" guest ","jamPassword":" pw"}"#);
+        let mut edited = serde_json::from_value::<Form>(serde_json::json!({"saved":true,"url":"music.example","user":"ada","jamUser":" guest ","jamPassword":" pw"})).unwrap();
         let p = draft(&edited).unwrap();
         assert_eq!((p.jam_user.as_str(), p.jam_password.as_str()), ("guest", " pw"));
         edited.saved = false;
@@ -1668,25 +1615,22 @@ mod tests {
     /// typed.
     #[test]
     fn the_form_shows_what_the_iphone_honors() {
-        let fields = |json: &str| -> Vec<serde_json::Value> {
-            let json = owned(json);
-            let raw = unsafe { nori_ios_form_fields(json.as_ptr()) };
-            let v: serde_json::Value = serde_json::from_str(unsafe { CStr::from_ptr(raw) }.to_str().unwrap()).unwrap();
-            unsafe { crate::nori_ios_free(raw) };
-            v.as_array().unwrap().clone()
+        let fields = |form| -> Vec<serde_json::Value> {
+            let raw = unsafe { nori_ios_form_fields(Some(Box::new(form))) };
+            unsafe { crate::value::take(raw) }.as_array().unwrap().clone()
         };
-        let shown = |json: &str| -> Vec<String> { fields(json).iter().map(|f| f["what"].as_str().unwrap().to_string()).collect() };
+        let shown = |form| -> Vec<String> { fields(form).iter().map(|f| f["what"].as_str().unwrap().to_string()).collect() };
         let all = ["url", "user", "password", "name", "alt", "key", "legacyAuth", "selfSigned", "clientCert", "wifiOnly", "headers", "proxy"];
-        assert_eq!(shown(r#"{"kind":"subsonic"}"#), all);
-        assert_eq!(shown(r#"{"kind":"jellyfin"}"#), all.iter().filter(|w| !["key", "legacyAuth"].contains(w)).copied().collect::<Vec<_>>());
-        assert_eq!(shown(r#"{"kind":"subsonic","key":"k"}"#), all.iter().filter(|w| !["user", "password"].contains(w)).copied().collect::<Vec<_>>());
+        assert_eq!(shown(serde_json::json!({"kind":"subsonic"})), all);
+        assert_eq!(shown(serde_json::json!({"kind":"jellyfin"})), all.iter().filter(|w| !["key", "legacyAuth"].contains(w)).copied().collect::<Vec<_>>());
+        assert_eq!(shown(serde_json::json!({"kind":"subsonic","key":"k"})), all.iter().filter(|w| !["user", "password"].contains(w)).copied().collect::<Vec<_>>());
         for kind in ["subsonic", "jellyfin"] {
-            let edit = fields(&format!(r#"{{"kind":"{kind}","saved":true}}"#));
+            let edit = fields(serde_json::json!({"kind":kind,"saved":true}));
             let guest: Vec<_> = edit.iter().filter(|f| f["advanced"] == true && f["group"] == "account")
                 .filter_map(|f| f["what"].as_str()).filter(|k| k.starts_with("jam")).collect();
             assert_eq!(guest, ["jamUser", "jamPassword"]);
         }
-        let folded: Vec<_> = fields(r#"{"kind":"subsonic"}"#).into_iter().filter(|f| f["advanced"] == true && f["what"] != "wifiOnly").map(|f| f["group"].as_str().unwrap().to_string()).collect();
+        let folded: Vec<_> = fields(serde_json::json!({"kind":"subsonic"})).into_iter().filter(|f| f["advanced"] == true && f["what"] != "wifiOnly").map(|f| f["group"].as_str().unwrap().to_string()).collect();
         assert_eq!(folded, ["profile", "server", "account", "account", "security", "security", "network", "network"], "Advanced in its parts");
     }
 
@@ -1694,7 +1638,7 @@ mod tests {
     fn a_certificate_is_kept_by_the_forms_id() {
         let dir = nori_testdir::TempDir::new("ios-cert");
         let import = |path: &str, password: &str| {
-            let (d, id, path, password) = (owned(dir.path().to_str().unwrap()), owned("p1"), owned(path), owned(password));
+            let (d, id, path, password) = (c(dir.path().to_str().unwrap()), c("p1"), c(path), c(password));
             let mut error = 0;
             let got = unsafe { nori_ios_import_cert(d.as_ptr(), id.as_ptr(), path.as_ptr(), password.as_ptr(), &mut error) };
             ((!got.is_null()).then(|| unsafe { CString::from_raw(got) }.into_string().unwrap()), error)

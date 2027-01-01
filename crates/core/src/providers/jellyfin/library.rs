@@ -22,30 +22,34 @@ fn invalid(reason: &str) -> NetError {
     NetError::Parse { reason: reason.into() }
 }
 
-fn json_error(e: serde_json::Error) -> NetError {
-    invalid(&e.to_string())
-}
-
 /// Playlists have no table in the offline index. Keep their lists and
 /// ordered entries in the same disk cache the core reads after a restart.
 /// Favorites and lyrics are also available there without contacting the server.
 fn stored(data: impl serde::Serialize) -> NetResult<Option<Answer>> {
-    Ok(Some(Answer::Raw(serde_json::to_vec(&data).map_err(json_error)?)))
+    Ok(Some(Answer::Raw(crate::db::pack(&data)?)))
+}
+
+/// What [`stored`] kept. Earlier betas kept JSON, which starts unlike any packed list or record.
+fn unstored<T: serde::de::DeserializeOwned>(raw: &[u8]) -> NetResult<T> {
+    if matches!(raw.first(), Some(b'[' | b'{')) {
+        return serde_json::from_slice(raw).map_err(|e| invalid(&e.to_string()));
+    }
+    rmp_serde::from_slice(raw).map_err(|e| invalid(&e.to_string()))
 }
 
 pub(super) fn parse(read: &Read, raw: &[u8]) -> NetResult<Page> {
     Ok(match read {
-        Read::PlaylistList => Page::Playlists { v: serde_json::from_slice(raw).map_err(json_error)? },
+        Read::PlaylistList => Page::Playlists { v: unstored(raw)? },
         Read::PlaylistById { id } => {
-            let (playlist, songs): (Playlist, Vec<Song>) = serde_json::from_slice(raw).map_err(json_error)?;
+            let (playlist, songs): (Playlist, Vec<Song>) = unstored(raw)?;
             if playlist.id != *id {
                 return Err(invalid("unexpected playlist"));
             }
             Page::PlaylistPage { v: PlaylistDetail::new(playlist, songs) }
         }
-        Read::LyricsBySong { .. } => Page::LyricsPage { v: serde_json::from_slice(raw).map_err(json_error)? },
+        Read::LyricsBySong { .. } => Page::LyricsPage { v: unstored(raw)? },
         Read::StarredItems => {
-            let (artists, albums, songs, playlists) = serde_json::from_slice(raw).map_err(json_error)?;
+            let (artists, albums, songs, playlists) = unstored(raw)?;
             Page::StarredPage { v: Starred::new(artists, albums, songs).with_playlists(playlists) }
         }
         _ => return Err(invalid("unexpected Jellyfin page")),

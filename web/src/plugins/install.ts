@@ -1,6 +1,7 @@
 // Installing a plugin: its package opened, checked, read by the core and transpiled to JavaScript, which is
 // the one way a browser runs a component. Loaded only when one is installed: the generator is 4 MB.
 
+import { unpack, pack as packRecord } from "../records";
 import { $init, generate } from "@bytecodealliance/jco-transpile/component";
 import { ask } from "../rpc";
 import { Refused, type Read, type Refusal, type Version, type WebPlugin } from "./types";
@@ -52,7 +53,7 @@ async function transpile(wasm: Uint8Array) {
  * as listed (`plugin_check`). */
 export async function read(pack: Uint8Array, proxied: boolean, listed?: Version): Promise<Read> {
   if (listed) {
-    const why = await ask<string>("plugin_check", pack, JSON.stringify({ sha256: listed.sha256, key: listed.key, signature: listed.signature }));
+    const why = await ask("plugin_check", pack, packRecord({ sha256: listed.sha256, key: listed.key, signature: listed.signature }));
     if (why) throw new Refused(why as Refusal);
   }
   const files = await unzip(pack);
@@ -60,7 +61,7 @@ export async function read(pack: Uint8Array, proxied: boolean, listed?: Version)
   if (!wasm) throw new Error("no plugin.wasm in the package");
   const strings = new TextDecoder().decode(files.get("strings/en.toml") ?? new Uint8Array());
   const { code, imports } = await transpile(wasm);
-  const plugin = JSON.parse(await ask<string>("plugin_read", wasm, strings, proxied, imports)) as WebPlugin;
+  const plugin = unpack<WebPlugin>(await ask("plugin_read", wasm, strings, proxied, imports));
   const png = files.get("icon.png");
   const icon = png && `data:image/png;base64,${btoa(String.fromCharCode(...png))}`;
   const readme = files.get("README.md");

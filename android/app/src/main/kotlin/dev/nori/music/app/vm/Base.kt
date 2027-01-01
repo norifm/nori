@@ -175,14 +175,15 @@ abstract class NoriViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * [read] while the profile in use keeps an offline index (its rules, as they are once it is open and as
-     * they change), anew each time it opens; null while it keeps none.
-     */
+    /** A profile with Favorites can show Filter without reading tags. Start with the first
+     * subscriber and reuse the menu across openings until the profile or its index changes. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    protected fun <T> whileIndexed(read: () -> Flow<T>): Flow<T?> =
+    protected fun filterFacets(albums: Boolean, scope: dev.nori.music.ffi.library.LibraryFilter?) =
         combine(nori.opens, nori.reportedRules) { (_, core), _ -> core to nori.rules.indexed }.distinctUntilChanged()
-            .flatMapLatest { (_, indexed) -> if (indexed) read() else flowOf(null) }
+            .flatMapLatest { (_, indexed) ->
+                if (!indexed) flowOf(null)
+                else nori.library.indexVersion.map { runCatching { nori.library.filterChoices(albums, scope) }.getOrNull() }
+            }.stateIn(viewModelScope, SharingStarted.Lazily, null)
 
     /** The profile's client for a suspend call made from the main thread: opened, if it is not yet, on an IO thread. */
     protected suspend fun client(): dev.nori.music.ffi.Client = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { nori.client }

@@ -802,11 +802,13 @@ Some sections need more than the emulator:
 - `youtube-music` is opt-in because YouTube can refuse on any day.
 
 `NORI_E2E_SERVER=local tools/library-sync-e2e.sh` checks that a favorite changed over the LAN reaches the
-visible Favorite button and the media session's buttons through JNI. It pairs with the terminal as in `remote`. It roots the emulator for a moment to find the
+visible Favorite button and the media session's buttons through JNI. It uses Python's `msgpack` package
+to read the paired terminal's group and send the command. It briefly roots the emulator to find the
 app's listener, then restores adb's previous state.
 
 ### The sync server check
 
+Install Python's `msgpack` package for `tools/sync-check.py` and `tools/pair-peer.py` to read saved queues.
 `tools/sync-check.sh` checks pairing and profile sync against a real sync server. It builds and starts the
 self-hosted program of the neighbouring `nori-sync` checkout (`NORI_SYNC_ROOT` names another) on a free
 local port, with two members to a group room. It then drives headless `nori-cli --sync` instances:
@@ -822,8 +824,8 @@ local port, with two members to a group room. It then drives headless `nori-cli 
   the other sees it, pauses it, mirrors it and moves the music to itself. The server then stops: they
   control each other and sync a profile through their LAN doors. A profile that stops syncing offers no
   device.
-- An unpaired guest joins a jam without a music account. It can fetch audio only from the fixture's
-  public Navidrome share. The check reads the guest's own output as the host changes songs and
+- Hosting alone creates no public share. An unpaired guest joins without a music account and starts
+  listening, which creates a Navidrome share. The check reads the guest's own output as the host changes songs and
   pauses. It checks the guest's displayed position after the host fades out and compares both
   outputs after a seek and after a relay restart. Each comparison starts when both outputs report
   the new audio. All 12 consecutive samples must be within 15 ms, accounting for the time between

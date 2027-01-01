@@ -10,6 +10,7 @@
   // If the read failed, it says why, and `again` reads it anew: on a press, and as the browser is back online. `narrow`: on a wide window, the page stands in one column centered in
   // it, the top bar's and the player's, edge to edge with them. `section`: a section of the Library page
   // (the core's `LibrarySection`), with shortcuts beside the title and section tabs below.
+  import { unpack } from "../records";
   import { tick, untrack, type Snippet } from "svelte";
   import { ask, Elsewhere, playerUp } from "../rpc";
   import { hostConfig } from "../state/hostConfig.svelte";
@@ -77,8 +78,8 @@
     void library.opened;
     if (!section || waiting) return;
     let gone = false;
-    void ask<string>("library_sections").then((s) => {
-      if (!gone) offered = (JSON.parse(s) as string[]).filter((x) => x in sectionPage);
+    void ask("library_sections").then((s) => {
+      if (!gone) offered = (unpack(s) as string[]).filter((x) => x in sectionPage);
     });
     return () => {
       gone = true;

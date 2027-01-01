@@ -1,5 +1,7 @@
 package dev.nori.music.app.ui
 
+import dev.nori.music.net.lift
+import dev.nori.music.net.said
 import androidx.compose.runtime.setValue
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
@@ -59,7 +61,8 @@ import dev.nori.music.ffi.model.isProviderId
 
 @Composable
 fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
-    val ui by vm.ui.collectAsStateWithLifecycle()
+    val state by vm.ui.collectAsStateWithLifecycle()
+    val ui = state.view
     val nav = LocalNav.current
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     // Opening the page shows what an empty search offers; Search tapped again, or the field, brings the keyboard.
@@ -68,12 +71,12 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
     Column {
         LargeTitle(say.search)
         SearchField(
-            ui.query, vm::setQuery, say.searchHint,
+            state.query, vm::setQuery, say.searchHint,
             Modifier.padding(start = Space.gutter, end = Space.gutter, top = 8.dp), testTag = "search", autofocus = taps != opened,
             focusKey = taps, onSearch = { vm.remember() },
         )
         (ui.answer as? SearchShown.Failed)?.let { f ->
-            val said = remember(f, say) { say.searchFallback(f.fallback.reason) }
+            val said = remember(f, say) { say.searchFallback(f.error?.lift()?.said) }
             Text(said, Modifier.padding(horizontal = Space.gutter), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
 
@@ -97,11 +100,11 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
         }
         // Back from a kind picked comes back to All; from a search, to this page's start, not to the tab before it.
         androidx.activity.compose.BackHandler(ui.kind != null) { vm.pick(null) }
-        androidx.activity.compose.BackHandler(ui.query.isNotEmpty() && ui.kind == null) { vm.setQuery(""); focus.clearFocus() }
+        androidx.activity.compose.BackHandler(state.query.isNotEmpty() && ui.kind == null) { vm.setQuery(""); focus.clearFocus() }
         // A first answer on its way: its results' places, the answer fading in over them.
         val reading = ui.answer is SearchShown.Asking && ui.answer.results == null && ui.groups.isEmpty()
-        LoadBox(if (reading) dev.nori.music.app.vm.Load.Loading else dev.nori.music.app.vm.Load.Ready(ui), sketch = { PageSketch(Reading.SEARCH) }) { shown ->
-        if (shown.answer.results == null && shown.groups.isEmpty()) {
+        LoadBox(if (reading) dev.nori.music.app.vm.Load.Loading else dev.nori.music.app.vm.Load.Ready(state), sketch = { PageSketch(Reading.SEARCH) }) { shown ->
+        if (shown.view.answer.results == null && shown.view.groups.isEmpty()) {
             // Before a search: the recent searches, then ways in that need no words, the library's biggest
             // genres and its decades.
             val browse by vm.browse.collectAsStateWithLifecycle()
@@ -131,10 +134,10 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
             }
             return@LoadBox
         }
-        if (shown.answer is SearchShown.NothingFound) return@LoadBox EmptyNote(Note.NOTHING_FOUND)
+        if (shown.view.answer is SearchShown.NothingFound) return@LoadBox EmptyNote(Note.NOTHING_FOUND)
         // A kind fades out with its own layout and answer.
         AnimatedContent(
-            targetState = shown, contentKey = { it.kind }, label = "search kind",
+            targetState = shown, contentKey = { it.view.kind }, label = "search kind",
             transitionSpec = { (AppMotion.appear() togetherWith AppMotion.vanish()).using(null) },
         ) { page -> SearchResults(page, vm, actions) }
         }
@@ -142,7 +145,8 @@ fun SearchScreen(actions: ActionsViewModel, vm: SearchViewModel = viewModel()) {
 }
 
 @Composable
-private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsViewModel) {
+private fun SearchResults(state: SearchUi, vm: SearchViewModel, actions: ActionsViewModel) {
+    val page = state.view
     // A plugin may answer before the server does, or though it can't.
     val r = page.answer.results ?: NO_RESULTS
     val layout = page.layout
@@ -154,7 +158,7 @@ private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsV
     val menu = LocalSongMenu.current
     val play = { song: Song ->
         // Queueing the other results would make the server download every provider song in them.
-        vm.remember(); actions.play(listOf(song), from = dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SEARCH, page.query))
+        vm.remember(); actions.play(listOf(song), from = dev.nori.music.ffi.model.PageOrigin(dev.nori.music.ffi.model.OriginKind.SEARCH, state.query))
     }
     val (onRight, onLeft) = actions.swipes
     fun LazyListScope.searchSongs(songs: List<Song>, key: String = "s-") {
@@ -191,8 +195,8 @@ private fun SearchResults(page: SearchUi, vm: SearchViewModel, actions: ActionsV
         }
     }
     // Only for a new search: a page come back to keeps its place.
-    var shownFor by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(page.query) }
-    LaunchedEffect(page.query) { if (page.query != shownFor) { shownFor = page.query; list.requestScrollToItem(0) } }
+    var shownFor by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(state.query) }
+    LaunchedEffect(state.query) { if (state.query != shownFor) { shownFor = state.query; list.requestScrollToItem(0) } }
     if (picked == SearchKind.SONGS) NearEnd(list, page.groups.sumOf { 1 + it.result.songs.size }, vm::more)
     LazyColumn(Modifier.remoteRestores().pageToEdges().fadesUnderTitle(list), list, contentPadding = pagePadding(LocalChromeInset.current + Space.gutter)) {
         if (picked == SearchKind.SONGS) {

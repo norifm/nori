@@ -21,12 +21,13 @@ use std::sync::{Arc, Weak};
 
 use futures_util::future::select;
 use nori_remote::jam::GuestSource;
-use nori_remote::wire::{self, Body, DeviceState, HostPage, HostRead, HostSource, JamMusic, JamSaid, Member, Op, Outgoing, Refusal, Room, Shared, SharedSong};
+use nori_remote::wire::{self, DeviceState, HostPage, HostRead, HostSource, JamMusic, JamSaid, Member, Op, Refusal, Room, Shared, SharedSong};
 use nori_remote::Invite;
 use nori_sync::{GuestLock, JamEpoch, JamGuest, JamHeard, JamRoom, JamSeal, JamSession, Signed};
 use nori_time::Duration;
+use serde::Deserialize;
 
-use super::{kept_jam, note, songs_of_guest_state, GuestJam, Hosted, HostJam, JamError, Remote, Via};
+use super::{kept_jam, note, songs_of_guest_state, GuestJam, Hosted, JamError, Remote, Via};
 use crate::client::NetResult;
 use crate::jam_share::{GuestFetch, JamShareEvent, JamShareHeard, ShareError};
 use crate::settings::ServerKind;
@@ -97,6 +98,52 @@ pub enum JamGuests {
 const PAGE_PART: usize = nori_sync::JAM_MOST - 1024;
 const PAGE_LIMIT: usize = 2 * 1024 * 1024;
 const PENDING_LIMIT: usize = 8;
+
+/// A borrowing decoder doesn't expose its position. Only EOF before the next marker means
+/// the value consumed the whole input, even if a trailing value is itself malformed.
+fn at_end<'de>(reader: impl serde::Deserializer<'de, Error = rmp_serde::decode::Error>) -> bool {
+    u8::deserialize(reader).is_err_and(|e| ended(&e))
+}
+
+fn ended(e: &rmp_serde::decode::Error) -> bool {
+    matches!(e, rmp_serde::decode::Error::InvalidMarkerRead(e) if e.kind() == std::io::ErrorKind::UnexpectedEof)
+}
+
+/// Named fields let a message omit defaults. Only state, page fragments, peer offers and grants have a binary tail.
+fn write_message(said: &JamSaid, tail: &[u8]) -> Option<Vec<u8>> {
+    let mut plain = Vec::with_capacity(128 + tail.len());
+    rmp_serde::encode::write_named(&mut plain, said).ok()?;
+    if !tail.is_empty() {
+        serde::Serializer::serialize_bytes(&mut rmp_serde::Serializer::new(&mut plain), tail).ok()?;
+    }
+    Some(plain)
+}
+
+fn jam_message(plain: &[u8]) -> Option<(JamSaid, &[u8])> {
+    let mut reader = rmp_serde::Deserializer::from_read_ref(plain);
+    reader.set_max_depth(64);
+    let said = JamSaid::deserialize(&mut reader).ok()?;
+    let tail: &[u8] = match said {
+        JamSaid::Members { .. } | JamSaid::PagePart { .. } | JamSaid::PeerOffer { .. } => <&[u8]>::deserialize(&mut reader).ok().filter(|b| !b.is_empty())?,
+        // Without bytes, the host refused.
+        JamSaid::Audio { .. } | JamSaid::Account { .. } => match <&[u8]>::deserialize(&mut reader) {
+            Ok(tail) => tail,
+            Err(e) => return ended(&e).then_some((said, &[])),
+        },
+        _ => &[],
+    };
+    at_end(&mut reader).then_some((said, tail))
+}
+
+fn read_page(bytes: &[u8]) -> NetResult<HostPage> {
+    let mut reader = rmp_serde::Deserializer::from_read_ref(bytes);
+    reader.set_max_depth(64);
+    let page = HostPage::deserialize(&mut reader).map_err(|e| NetError::Parse { reason: e.to_string() })?;
+    if !at_end(&mut reader) {
+        return Err(NetError::Parse { reason: "trailing bytes in jam page".into() });
+    }
+    Ok(page)
+}
 
 struct PendingPage {
     reply: futures_channel::oneshot::Sender<PageReply>,
@@ -213,10 +260,8 @@ struct Unopened {
     sealed: Vec<u8>,
 }
 
-impl Unopened {
-    fn open(&self, key: &JamEpoch) -> Option<DeviceState> {
-        nori_sync::unpack_state(&key.open(&self.sealed)?)
-    }
+fn open_state(key: &JamEpoch, sealed: &[u8]) -> Option<DeviceState> {
+    nori_sync::unpack_state(&key.open(sealed)?)
 }
 
 /// A way a guest streams one of the host's songs, in the order they are tried.
@@ -262,7 +307,7 @@ impl RoomJam {
     /// the one numbered `to` now (an answer that took long), and for a guest before it heard the host.
     fn sealed(&self, to: Option<u32>, said: &JamSaid, tail: &[u8], guest: Option<&JamGuest>) -> Option<Vec<u8>> {
         let me = self.me.filter(|_| self.inside)?;
-        let plain = [serde_json::to_vec(said).expect("what a jam says serializes"), tail.to_vec()].concat();
+        let plain = write_message(said, tail)?;
         if !self.hosts() {
             return Some(self.seal.seal_guest(&plain, me, guest?, self.session?));
         }
@@ -430,11 +475,18 @@ impl Way {
     }
 }
 
+impl Hosted {
+    /// Whether guest `member` was let in and may listen along.
+    fn listener(&self, member: &str) -> bool {
+        self.along && self.jam.role(nori_remote::jam::By::Member(member)).is_some()
+    }
+}
+
 impl super::Inner {
     fn waiting_for_host_audio(&self, id: &str) -> bool {
         let Some(r) = self.room_jam.as_ref() else { return false };
         matches!(r.given.get(id), Some(Way::Relay | Way::Peer))
-            && (!r.inside || r.host.is_none() || self.joined().and_then(|(_, h)| super::song_at(h?.state.as_ref()?)) != Some(id))
+            && (!r.inside || r.host.is_none() || self.joined().and_then(|h| super::song_at(h.state)) != Some(id))
     }
 
     /// A network change or a deliberate new listen can make a previously failed route work.
@@ -456,9 +508,9 @@ impl super::Inner {
 
     /// The public address of the jam's song `id` as the host said it last, given to this guest's player.
     fn shared_now(&mut self, id: &str) -> Option<HostSource> {
-        let st = self.joined()?.1?.state.as_ref()?;
-        let music = st.jam.as_ref()?.music.as_ref()?;
-        let state = share_for(st, id)?;
+        let host = self.joined()?;
+        let music = host.jam.music.as_ref()?;
+        let state = share_for(host.state, id)?;
         let Shared::Ready { parts, .. } = state else { return None };
         let room = self.room_jam.as_ref()?;
         let Way::Address(url) = Way::addresses(music, Some(state)).find(|w| room.allows(id, w))? else { return None };
@@ -523,7 +575,7 @@ impl Remote {
         let heard: Arc<dyn JamRoom> = Arc::new(Heard(Arc::downgrade(&self)));
         {
             let mut i = self.inner.lock();
-            if !matches!(i.host, HostJam::None) || self.me.kind == crate::remote::DeviceKind::Guest {
+            if i.host.is_some() || self.me.kind == crate::remote::DeviceKind::Guest {
                 return Ok(None);
             }
             let invite = seal.key_text();
@@ -532,7 +584,7 @@ impl Remote {
             let mut hosted = self.hosting(&mut i, Hosted::new(jam, link.clone()));
             hosted.along = along;
             hosted.jam.ask_first(ask_first);
-            i.host = HostJam::Hosting(Box::new(hosted));
+            i.host = Some(Box::new(hosted));
             i.returning = None;
             i.room_jam = Some(RoomJam { audio, ..RoomJam::new(seal, heard.clone()) });
             i.unsaid = true;
@@ -603,7 +655,7 @@ impl Remote {
                 // Left meanwhile.
                 if !i.room_jam.as_ref().is_some_and(|r| Arc::ptr_eq(&r.room, &heard)) { return }
                 if let Some(r) = &mut i.room_jam { r.audio = audio; }
-                if let Some(h) = i.hosted_mut().filter(|_| took) {
+                if let Some(h) = i.host.as_deref_mut().filter(|_| took) {
                     h.taken = receipt;
                 }
             }
@@ -621,7 +673,7 @@ impl Remote {
             if back.runs(present, self.tasks.unix_ms()) {
                 let mut hosted = self.hosting(&mut i, *back.hosted);
                 hosted.jam.hosted_by(self.id.clone(), self.me.name.clone());
-                i.host = HostJam::Hosting(Box::new(hosted));
+                i.host = Some(Box::new(hosted));
                 drop(i);
                 crate::alog::info("remote: back in the jam hosted here");
                 self.cancel.notify();
@@ -648,8 +700,8 @@ impl Remote {
         }
         let naming = self.naming();
         let key = self.group.as_ref().and_then(|g| g.handoff_key(&self.profile)).ok_or(Refusal::NotAllowed)?;
-        let text = key.open(&self.id, id, sealed).ok_or(Refusal::NotAllowed)?;
-        let mut offered = kept_jam::Offered::from_text(&text, |song| if let Some(n) = &naming { n.in_song(song) }).ok_or(Refusal::NotAllowed)?;
+        let bytes = key.open(&self.id, id, sealed).ok_or(Refusal::NotAllowed)?;
+        let mut offered = kept_jam::Offered::decode(&bytes, |song| if let Some(n) = &naming { n.in_song(song) }).ok_or(Refusal::NotAllowed)?;
         offered.taken.hosted.taken = Some(key.receipt(&self.id, id, &offered.named()));
         self.can_take(&self.inner.lock(), &offered)?;
         Ok(offered)
@@ -662,7 +714,7 @@ impl Remote {
         // A jam this device is coming back to counts too; of the same one, the newest host's word holds.
         let seal = &offered.taken.seal;
         match i.room_jam.as_ref() {
-            _ if i.hosted().is_some() => Err(Refusal::HostsAJam),
+            _ if i.host.is_some() => Err(Refusal::HostsAJam),
             Some(r) if r.seal.room() != seal.room() => Err(Refusal::HostsAJam),
             Some(r) if r.seal.said() > seal.said() => Err(Refusal::Stale),
             _ => Ok(()),
@@ -691,7 +743,7 @@ impl Remote {
             // The handed queue arrives after the jam. Never bind its credits to this device’s old list.
             hosted.credits.revision = Some(self.client.core.session.playlist(|p| p.list_rev()));
             hosted.jam.hosted_by(self.id.clone(), self.me.name.clone());
-            i.host = HostJam::Hosting(Box::new(hosted));
+            i.host = Some(Box::new(hosted));
             i.returning = None;
             i.room_jam = Some(RoomJam::resumed(seal, heard.clone()));
             i.unsaid = true;
@@ -716,20 +768,20 @@ impl Remote {
         let mut guard = self.inner.lock();
         let i = &mut *guard;
         let key = self.group.as_ref()?.handoff_key(&self.profile)?;
-        let (HostJam::Hosting(h), Some(r)) = (&mut i.host, &i.room_jam) else { return None };
+        let (Some(h), Some(r)) = (&mut i.host, &i.room_jam) else { return None };
         let until = match self.server_now() {
             Some(now) => kept_jam::Until::Server(now + super::FORESEEN_US),
             None => kept_jam::Until::Wall(self.tasks.unix_ms() + super::FORESEEN_US / 1_000),
         };
         self.client.core.session.playlist(|p| h.place_requests(p));
-        let (text, jam) = kept_jam::handoff(&r.seal, h, until, kept, |song| {
+        let (bytes, jam) = kept_jam::handoff(&r.seal, h, until, kept, |song| {
             self.prepare_song(song);
             if let Some(n) = &naming { n.out_song(song); }
         })?;
         h.offered = Some(super::Offer { actions: Vec::new(), to: to.to_string(), command: id, until: self.now() + super::FORESEEN_US, followed: false, refused: false, resume: i.playing.playing, receipt: key.receipt(to, id, &jam) });
         // Before it goes: an app that ends now comes back below the device it went to.
         self.keep_jam(i);
-        Some(key.seal(to, id, &text))
+        Some(key.seal(to, id, &bytes))
     }
 
     /// The device the jam was offered to did not take it: it and the queue stay here. Whether that was so.
@@ -740,7 +792,7 @@ impl Remote {
             if !i.offer_lapsed(self.now()) {
                 return false;
             }
-            i.hosted_mut().expect("it was offered").withdrawing = true;
+            i.host.as_deref_mut().expect("it was offered").withdrawing = true;
             self.keep_jam(&mut i);
         }
         // Before the new generation is said: an app that ends now must not come back below it.
@@ -752,12 +804,12 @@ impl Remote {
             let now = self.now();
             // The other device may have taken it just now.
             if !i.offer_lapsed(now) {
-                if let Some(h) = i.hosted_mut() { h.withdrawing = false; }
+                if let Some(h) = i.host.as_deref_mut() { h.withdrawing = false; }
                 self.keep_jam(i);
                 return false;
             }
-            let Some(offer) = i.hosted_mut().and_then(|h| h.offered.take()) else { return false };
-            session = i.hosted().expect("it was offered").jam.session.clone();
+            let Some(offer) = i.host.as_deref_mut().and_then(|h| h.offered.take()) else { return false };
+            session = i.host.as_deref().expect("it was offered").jam.session.clone();
             actions = offer.actions;
             if offer.refused {
                 self.client.core.session.reclaim_listen(offer.command);
@@ -773,7 +825,7 @@ impl Remote {
                 i.mirror_went();
             }
             i.unsaid = true;
-            if let (HostJam::Hosting(h), Some(r)) = (&mut i.host, &i.room_jam) {
+            if let (Some(h), Some(r)) = (&mut i.host, &i.room_jam) {
                 // Should it take the jam yet, it hears that this one hosts it.
                 kept_jam::withdraw(&r.seal, h);
                 self.say_in(r, None, &JamSaid::Here, &[]);
@@ -837,7 +889,7 @@ impl Remote {
 
     /// Keeps the hosted jam for this device's app starting again.
     pub(super) fn keep_jam(&self, i: &mut super::Inner) {
-        let super::Inner { host: HostJam::Hosting(h), room_jam: Some(r), .. } = i else { return };
+        let super::Inner { host: Some(h), room_jam: Some(r), .. } = i else { return };
         if r.hosts() {
             kept_jam::keep(&self.client.core.session.settings, &self.profile, &r.seal, h, self.tasks.unix_ms());
         }
@@ -856,7 +908,7 @@ impl Remote {
         let request = {
             let mut i = self.inner.lock();
             let request = i.next_id();
-            let Some(h) = i.hosted_mut().filter(|h| h.along && h.jam.room == room.as_str() && h.share_request.is_none()) else { return };
+            let Some(h) = i.host.as_deref_mut().filter(|h| h.along && h.jam.room == room.as_str() && h.share_request.is_none()) else { return };
             h.share_request = Some(request);
             request
         };
@@ -866,7 +918,7 @@ impl Remote {
             let mut waits = [1, 4, 15].into_iter();
             let (me, started) = loop {
                 let Some(me) = weak.upgrade() else { return };
-                if !me.inner.lock().hosted().is_some_and(|h| h.share_request == Some(heard.request) && h.jam.room == heard.room.as_str()) {
+                if !me.inner.lock().host.as_deref().is_some_and(|h| h.share_request == Some(heard.request) && h.jam.room == heard.room.as_str()) {
                     return;
                 }
                 // Out of reach, the server has not said whether it shares: it is asked again. A share it may
@@ -880,7 +932,7 @@ impl Remote {
                 if wait > 1 {
                     {
                         let mut i = me.inner.lock();
-                        let Some(h) = i.hosted_mut().filter(|h| h.share_request == Some(heard.request)) else { return };
+                        let Some(h) = i.host.as_deref_mut().filter(|h| h.share_request == Some(heard.request)) else { return };
                         h.unshared = Some(wire::Unreachable::NoAnswer);
                     }
                     me.publish();
@@ -890,7 +942,7 @@ impl Remote {
             };
             let ended = {
                 let mut i = me.inner.lock();
-                match (i.hosted_mut().filter(|h| h.share_request == Some(heard.request) && h.jam.room == heard.room.as_str()), started) {
+                match (i.host.as_deref_mut().filter(|h| h.share_request == Some(heard.request) && h.jam.room == heard.room.as_str()), started) {
                     (Some(h), Ok(share)) => {
                         h.unshared = None;
                         h.share = Some(Arc::new(share));
@@ -967,7 +1019,7 @@ impl Remote {
     /// Says `said` and `tail` in room `r`, held under the remote's lock: each word's sequence is taken
     /// and its message queued under the one lock, so the words go out in the order of their sequence.
     fn say_in(&self, r: &RoomJam, to: Option<u32>, said: &JamSaid, tail: &[u8]) {
-        if let Some(payload) = r.sealed(to, said, tail, self.guest.as_ref()) {
+        if let Some(payload) = r.sealed(to, said, tail, self.guest.as_ref()).filter(|p| p.len() <= nori_sync::JAM_MOST) {
             self.out(super::Out::Jam { to, payload });
         }
     }
@@ -976,9 +1028,9 @@ impl Remote {
     /// in that was not told it, after a new key when one told it was sent out; and to each one waiting,
     /// alone, only that it waits.
     pub(super) fn room_state(&self, i: &mut super::Inner, mut state: DeviceState) {
-        let (HostJam::Hosting(h), Some(r)) = (&i.host, i.room_jam.as_mut()) else { return };
+        let (Some(h), Some(r)) = (&i.host, i.room_jam.as_mut()) else { return };
         r.peer_prompt &= r.guests.values().any(|g| g.needs_peer && h.jam.role(nori_remote::jam::By::Member(&g.member.id)).is_some());
-        r.peers.retain(|n, p| h.along && h.peer && r.guests.get(n).is_some_and(|g| g.member.id == p.member && h.jam.role(nori_remote::jam::By::Member(&p.member)).is_some()));
+        r.peers.retain(|n, p| h.peer && r.guests.get(n).is_some_and(|g| g.member.id == p.member) && h.listener(&p.member));
         if r.keyed.iter().any(|(_, id)| h.jam.is_out(id)) {
             r.new_epoch();
         }
@@ -1058,8 +1110,7 @@ impl Remote {
         match to {
             // A LAN jam's host, through its door.
             None => {
-                let command = Body::Command { id, jam: None, op: Box::new(op) };
-                self.out(super::Out::send(super::Link::Host, Outgoing { to: Some(host), body: Some(command), ..Default::default() }));
+                self.out(super::Out::send(super::Link::Host, super::command_to(host, id, None, Box::new(op))));
             }
             Some(Some(n)) => {
                 self.jam_tell(Some(n), &JamSaid::Command { id, op: Box::new(op), at: Some(self.tasks.unix_ms()) });
@@ -1127,7 +1178,7 @@ impl Remote {
     pub(super) fn share_window(self: &Arc<Self>) {
         let mut i = self.inner.lock();
         // Older listeners cannot ask for a share explicitly.
-        if let (Some(h), Some(r)) = (i.hosted(), i.room_jam.as_ref()) {
+        if let (Some(h), Some(r)) = (i.host.as_deref(), i.room_jam.as_ref()) {
             if h.along && h.unshared.is_none() && h.share_request.is_none() && self.client.core.kind() == ServerKind::Subsonic
                 && r.guests.values().any(|g| !g.requests_share && h.jam.role(nori_remote::jam::By::Member(&g.member.id)).is_some()) {
                 let room = r.seal.room();
@@ -1137,13 +1188,14 @@ impl Remote {
             }
         }
         let playing = i.playing;
-        let Some(h) = i.hosted_mut().filter(|h| h.along) else { return };
+        let Some(h) = i.host.as_deref_mut().filter(|h| h.along) else { return };
         if h.share.is_none() && !h.addresses() {
             return;
         }
         let session = &self.client.core.session;
-        let window: Vec<(u64, Song)> = session.playlist(|p| {
-            let Some(at) = p.current().and_then(|c| p.play_order().position(|o| o == c)) else { return Vec::new() };
+        let mut now = HashSet::new();
+        let added: Vec<(u64, Song)> = session.playlist(|p| {
+            let Some(at) = super::turn_of(p, p.current()) else { return Vec::new() };
             let mut ahead: Vec<usize> = p.play_order().skip(at).take(SHARED_AHEAD + 1).collect();
             let heard = [playing.mix_from.filter(|_| playing.mixing).map(|i| i as usize), playing.heard_in(p)];
             if ahead.len() == 1 {
@@ -1152,16 +1204,18 @@ impl Remote {
             let mut songs: Vec<usize> = heard.into_iter().flatten().filter(|i| *i < p.len() && !ahead.contains(i)).collect();
             songs.dedup();
             songs.extend(ahead);
+            // Only a song that comes in is copied.
             session.store(|s| {
                 songs.into_iter()
-                    .map(|i| {
+                    .filter_map(|i| {
+                        let seq = p.seqs()[i];
+                        if !now.insert(seq) || h.sharing.contains(&seq) { return None }
                         let id = &p.ids()[i];
-                        (p.seqs()[i], s.songs.get(id).map_or_else(|| Song::only_key(id.clone()), |(song, _)| Song::clone(song)))
+                        Some((seq, s.songs.get(id).map_or_else(|| Song::only_key(id.clone()), |(song, _)| Song::clone(song))))
                     })
                     .collect()
             })
         });
-        let mut now: HashSet<u64> = window.iter().map(|(seq, _)| *seq).collect();
         h.behind.retain(|seq| !now.contains(seq));
         let mut over: Vec<u64> = h.sharing.iter().filter(|seq| !now.contains(seq) && !h.behind.contains(seq)).copied().collect();
         over.sort_unstable();
@@ -1177,7 +1231,7 @@ impl Remote {
         h.shared.retain(|seq, _| now.contains(seq));
         h.addressed.retain(|seq, _| now.contains(seq));
         let sharing = std::mem::replace(&mut h.sharing, now);
-        for (seq, song) in window.into_iter().filter(|(seq, _)| !sharing.contains(seq)) {
+        for (seq, song) in added {
             match &h.share {
                 Some(share) => share.add(seq, song),
                 None => self.address_for_guests(h, seq, song),
@@ -1208,7 +1262,7 @@ impl Remote {
                     Shared::Skipped
                 }
             };
-            let kept = me.inner.lock().hosted_mut().filter(|h| h.jam.room == room && h.sharing.contains(&seq)).map(|h| h.addressed.insert(seq, state)).is_some();
+            let kept = me.inner.lock().host.as_deref_mut().filter(|h| h.jam.room == room && h.sharing.contains(&seq)).map(|h| h.addressed.insert(seq, state)).is_some();
             if kept {
                 me.inner.lock().unsaid = true;
                 me.publish();
@@ -1224,7 +1278,7 @@ impl Remote {
     fn share_heard(self: Arc<Self>, request: u64, event: JamShareEvent) {
         {
             let mut i = self.inner.lock();
-            let Some(h) = i.hosted_mut().filter(|h| h.share_request == Some(request)) else { return };
+            let Some(h) = i.host.as_deref_mut().filter(|h| h.share_request == Some(request)) else { return };
             match event {
                 JamShareEvent::Fetch { how } => h.whole_from_start = how == GuestFetch::WholeFromStart,
                 JamShareEvent::Song { entry, state } if h.sharing.contains(&entry) => {
@@ -1243,7 +1297,7 @@ impl Remote {
         if matches!(heard, JamHeard::Woke) {
             let share = {
                 let Some(i) = self.inner.try_lock() else { return };
-                i.hosted().filter(|_| i.playing.playing).and_then(|h| h.share.clone())
+                i.host.as_deref().filter(|_| i.playing.playing).and_then(|h| h.share.clone())
             };
             if let Some(share) = share {
                 share.woke();
@@ -1528,7 +1582,7 @@ impl Remote {
             if i.room_jam.as_ref().is_some_and(|r| r.greeted.is_some() && r.strangers().next().is_none()) {
                 self.cancel.notify();
             }
-            let Some(h) = i.hosted_mut() else { return };
+            let Some(h) = i.host.as_deref_mut() else { return };
             h.jam.present(&listed);
             i.unsaid = true;
         }
@@ -1537,11 +1591,12 @@ impl Remote {
 
     /// Member `from` said `payload`: a guest's word to the host, the host's to a guest.
     fn said(self: Arc<Self>, from: u32, payload: &[u8], hosting: bool) {
+        if payload.len() > nori_sync::JAM_MOST {
+            return;
+        }
         let opened = self.inner.lock().room_jam.as_ref().and_then(|r| r.seal.open(payload));
         let Some((plain, signed)) = opened else { return };
-        let mut words = serde_json::Deserializer::from_slice(&plain).into_iter::<JamSaid>();
-        let Some(Ok(said)) = words.next() else { return };
-        let tail = &plain[words.byte_offset()..];
+        let Some((said, tail)) = jam_message(&plain) else { return };
         let by_host = matches!(signed, Signed::Host(_));
         if let (true, true, Signed::Host(s)) = (hosting, said.hosts(), &signed) {
             if s.by == from {
@@ -1617,7 +1672,7 @@ impl Remote {
             JamSaid::NeedShare => {
                 let room = {
                     let i = self.inner.lock();
-                    if !i.hosted().is_some_and(|h| h.along && h.jam.role(nori_remote::jam::By::Member(&member)).is_some()) { return }
+                    if !i.host.as_deref().is_some_and(|h| h.listener(&member)) { return }
                     i.room_jam.as_ref().map(|r| r.seal.room())
                 };
                 if let Some(room) = room { self.start_share(room) }
@@ -1635,7 +1690,7 @@ impl Remote {
                 let key = (member.clone(), id);
                 let room = {
                     let mut i = self.inner.lock();
-                    if i.hosted().and_then(|h| h.jam.role(nori_remote::jam::By::Member(&member))).is_none() {
+                    if i.host.as_deref().and_then(|h| h.jam.role(nori_remote::jam::By::Member(&member))).is_none() {
                         return;
                     }
                     let Some(r) = i.room_jam.as_mut() else { return };
@@ -1672,7 +1727,7 @@ impl Remote {
                 let key = {
                     let mut guard = self.inner.lock();
                     let i = &mut *guard;
-                    let (HostJam::Hosting(h), Some(r)) = (&i.host, i.room_jam.as_mut()) else { return };
+                    let (Some(h), Some(r)) = (&i.host, i.room_jam.as_mut()) else { return };
                     let Some((epoch, key)) = r.epoch.as_ref().filter(|_| h.jam.role(nori_remote::jam::By::Member(&member)).is_some()) else { return };
                     let said = JamSaid::Key { to: member.clone(), epoch: *epoch, key: key.text() };
                     r.keyed.insert((from, member));
@@ -1697,9 +1752,13 @@ impl Remote {
     #[cfg(target_arch = "wasm32")]
     fn tell_door_key(&self, _: u32, _: String) {}
 
-    /// Small replies keep the original wire format. Large ones travel in individually sealed frames.
+    /// Small replies fit in one message. Large ones travel in individually sealed frames.
     fn send_page(&self, room: &Arc<dyn JamRoom>, from: u32, to: String, id: u64, page: Option<HostPage>) {
-        let bytes = page.as_ref().and_then(|p| serde_json::to_vec(p).ok());
+        let bytes = page.as_ref().and_then(|p| {
+            let mut bytes = Vec::with_capacity(128);
+            rmp_serde::encode::write_named(&mut bytes, p).ok()?;
+            Some(bytes)
+        });
         let Some(bytes) = bytes.filter(|b| b.len() <= PAGE_LIMIT) else {
             self.jam_tell(Some(from), &JamSaid::Page { to, id, page: None });
             return;
@@ -1707,7 +1766,7 @@ impl Remote {
         // Recheck admission after the provider responded. sealed() also verifies the connection's owner.
         for (index, part) in bytes.chunks(PAGE_PART).enumerate() {
             let i = self.inner.lock();
-            if i.hosted().and_then(|h| h.jam.role(nori_remote::jam::By::Member(&to))).is_none() {
+            if i.host.as_deref().and_then(|h| h.jam.role(nori_remote::jam::By::Member(&to))).is_none() {
                 return;
             }
             let Some(r) = i.room_jam.as_ref().filter(|r| Arc::ptr_eq(&r.room, room)) else { return };
@@ -1731,9 +1790,8 @@ impl Remote {
     fn host_said(self: Arc<Self>, from: u32, said: JamSaid, tail: &[u8]) {
         let me = self.id.clone();
         match said {
-            JamSaid::State { mut state } => self.took_state(&mut state),
+            JamSaid::State { state } => self.took_state(*state),
             JamSaid::Members { epoch } => {
-                let state = Unopened { epoch, sealed: tail.to_vec() };
                 let now = self.now();
                 let (opened, ask) = {
                     let mut i = self.inner.lock();
@@ -1741,7 +1799,7 @@ impl Remote {
                     match r.epoch.as_ref().filter(|(n, _)| *n == epoch) {
                         Some((_, key)) => {
                             r.unopened = None;
-                            (state.open(key), false)
+                            (open_state(key, tail), false)
                         }
                         // Its key was lost on the way, or this guest is not let in: it asks, now and then.
                         None => {
@@ -1749,7 +1807,7 @@ impl Remote {
                             if ask {
                                 r.key_asked = Some((epoch, now));
                             }
-                            r.unopened = Some(state);
+                            r.unopened = Some(Unopened { epoch, sealed: tail.to_vec() });
                             (None, ask)
                         }
                     }
@@ -1757,25 +1815,25 @@ impl Remote {
                 if ask {
                     self.jam_tell(Some(from), &JamSaid::NoKey);
                 }
-                if let Some(mut state) = opened {
-                    self.took_state(&mut state);
+                if let Some(state) = opened {
+                    self.took_state(state);
                 }
             }
             JamSaid::Key { to, epoch, key } if to == me => {
                 let opened = {
                     let mut i = self.inner.lock();
                     let (Some(r), Some(key)) = (i.room_jam.as_mut(), JamEpoch::from_text(&key)) else { return };
-                    let opened = r.unopened.take_if(|u| u.epoch == epoch).and_then(|u| u.open(&key));
+                    let opened = r.unopened.take_if(|u| u.epoch == epoch).and_then(|u| open_state(&key, &u.sealed));
                     r.epoch = Some((epoch, key));
                     opened
                 };
-                if let Some(mut state) = opened {
-                    self.took_state(&mut state);
+                if let Some(state) = opened {
+                    self.took_state(state);
                 }
             }
             JamSaid::Ack { to, id, refusal } if to == me => {
                 let now = self.now();
-                let host = self.inner.lock().jam_host_id();
+                let host = self.inner.lock().joined().map(|h| h.member.id.clone());
                 if let Some(host) = host {
                     note(&mut self.inner.lock(), &host, id, refusal, now);
                 }
@@ -1825,18 +1883,18 @@ impl Remote {
     }
 
     /// The host's state: the jam this guest shows, as one room with the host in it.
-    fn took_state(self: &Arc<Self>, state: &mut DeviceState) {
+    fn took_state(self: &Arc<Self>, mut state: DeviceState) {
         if matches!(self.inner.lock().guest, GuestJam::Over) {
             return;
         }
-        songs_of_guest_state(state);
+        songs_of_guest_state(&mut state);
         let Some(host) = state.jam.as_ref().and_then(|j| j.members.iter().find(|m| m.role == wire::Role::Host)).cloned() else { return };
-        let member = Member { id: host.id, name: host.name, kind: crate::remote::DeviceKind::default(), state: Some(state.clone()) };
         let received = self.now();
         // What it plays, how long is left of it.
+        let pace = nori_remote::pace(&state);
         let left_ms = state.entries.iter().find(|e| Some(e.index) == state.index && e.duration > 0)
-            .filter(|_| nori_remote::pace(state) > 0.0)
-            .map(|e| (e.duration as i64 * 1000 - state.position_ms).max(0) as f64 / nori_remote::pace(state));
+            .filter(|_| pace > 0.0)
+            .map(|e| (e.duration as i64 * 1000 - state.position_ms).max(0) as f64 / pace);
         let before = {
             let mut i = self.inner.lock();
             if let Some(r) = i.room_jam.as_mut() {
@@ -1847,7 +1905,7 @@ impl Remote {
                     r.retried.clear();
                     r.given.clear();
                 }
-                if r.peer_wait.as_deref().is_some_and(|id| super::song_at(state) != Some(id)) {
+                if r.peer_wait.as_deref().is_some_and(|id| super::song_at(&state) != Some(id)) {
                     self.cancel_peer_request(r);
                 }
                 if !music.is_some_and(|m| m.account) { r.access = Default::default(); }
@@ -1861,7 +1919,8 @@ impl Remote {
             i.let_in()
         };
         self.watch_host();
-        self.took_rooms(vec![Room { room: "jam".into(), jam: true, members: vec![member] }], Vec::<(String, Body)>::new(), received);
+        let member = Member { id: host.id, name: host.name, kind: crate::remote::DeviceKind::default(), state: Some(state) };
+        self.took_rooms(vec![Room { room: "jam".into(), jam: true, members: vec![member] }], Vec::new(), received);
         if !before && self.inner.lock().let_in() {
             // The reads that waited for it go out.
             self.cancel.notify();
@@ -1903,7 +1962,7 @@ impl Remote {
         self.expect_answer();
         Some(match select(answered, self.tasks.sleep(READ_WAIT)).await {
             futures_util::future::Either::Left((Ok(PageReply::Single(page)), _)) => Ok(*page),
-            futures_util::future::Either::Left((Ok(PageReply::Parts(bytes)), _)) => serde_json::from_slice(&bytes).map_err(|e| NetError::Parse { reason: e.to_string() }),
+            futures_util::future::Either::Left((Ok(PageReply::Parts(bytes)), _)) => read_page(&bytes),
             futures_util::future::Either::Left((Err(_), _)) => return None,
             futures_util::future::Either::Right(_) => {
                 if let Some(r) = self.inner.lock().room_jam.as_mut() {
@@ -1917,7 +1976,7 @@ impl Remote {
     /// The host has probed its share. A part labeled as a whole song would make
     /// the guest skip the requested offset twice.
     pub(crate) fn jam_whole_from_start(&self) -> bool {
-        self.inner.lock().joined_jam().and_then(|j| j.music.as_ref()).is_some_and(|m| m.whole_from_start)
+        self.inner.lock().joined().and_then(|h| h.jam.music.as_ref()).is_some_and(|m| m.whole_from_start)
     }
 
     /// Where this guest streams song `id` of the host's queue from at most `kbps`, the first way that
@@ -2006,9 +2065,9 @@ impl Remote {
     /// The guests' way to the host's music, and what the host said of song `id`'s address.
     fn jam_song(&self, id: &str) -> Option<(JamMusic, Option<Shared>)> {
         let i = self.inner.lock();
-        let st = i.joined().and_then(|(_, h)| h?.state.as_ref())?;
-        let music = st.jam.as_ref()?.music.clone()?;
-        let state = share_for(st, id).cloned();
+        let host = i.joined()?;
+        let music = host.jam.music.clone()?;
+        let state = share_for(host.state, id).cloned();
         Some((music, state))
     }
 
@@ -2117,7 +2176,7 @@ impl Remote {
         let ask = nori_remote::lan::target("noriRemote.source", &[("id".into(), id.into()), ("kbps".into(), kbps.to_string())]);
         let answer = block_on(self.client.transport.get(format!("{base}{}", nori_remote::lan::signed(&key, "GET", &ask, b"", wall)), SOURCE_WAIT_MS));
         let source = match answer {
-            Ok(r) if (200..300).contains(&r.status) => serde_json::from_slice::<HostSource>(&r.body).ok()?,
+            Ok(r) if (200..300).contains(&r.status) => nori_remote::lan::read_body::<HostSource>(&r.body).ok()?,
             Ok(_) => return None,
             // Gone from its network: the other ways from now on.
             Err(_) => {
@@ -2160,8 +2219,7 @@ impl Remote {
             let target = lan::signed(with, "GET", &join, b"", self.tasks.unix_ms());
             let base = format!("http://{address}");
             if let Ok(r) = crate::transport::block_on(self.client.transport.get(format!("{base}{target}"), JOIN_WAIT_MS)) {
-                // Older hosts answered {} on the LAN. Never extend that to a routed peer.
-                if (200..300).contains(&r.status) && (lan::joined(&key, &target, &r.body) || (local && r.body == b"{}")) {
+                if (200..300).contains(&r.status) && lan::joined(&key, &target, &r.body) {
                     return DoorWay::In { base, key };
                 }
             }
@@ -2203,9 +2261,9 @@ impl Remote {
         let key = crate::ItemKey::from_text(id);
         let (music, public, queued) = {
             let i = self.inner.lock();
-            let Some(st) = i.joined().and_then(|(_, h)| h?.state.as_ref()) else { return Vec::new() };
-            let Some(music) = st.jam.as_ref().and_then(|j| j.music.clone()) else { return Vec::new() };
-            let queued: Vec<u32> = st.entries.iter().filter(|e| e.cover_art.as_deref().is_some_and(|c| crate::ItemKey::from_text(c) == key)).map(|e| e.index).collect();
+            let Some(host) = i.joined() else { return Vec::new() };
+            let Some(music) = host.jam.music.clone() else { return Vec::new() };
+            let queued: Vec<u32> = host.state.entries.iter().filter(|e| e.cover_art.as_deref().is_some_and(|c| crate::ItemKey::from_text(c) == key)).map(|e| e.index).collect();
             let public = music.shared.iter().find_map(|s| match &s.state {
                 Shared::Ready { cover: Some(url), .. } if queued.contains(&s.index) => Some(url.clone()),
                 _ => None,
@@ -2306,7 +2364,7 @@ mod tests {
         (hosted.offered_as, hosted.offered) = (2, Some(super::super::Offer { actions: Vec::new(), to: "desk".into(), command: 7, until: i64::MAX, followed: false, refused, resume: false, receipt: "taken".into() }));
         let mut i = remote.inner.lock();
         i.room_jam = Some(RoomJam::new(seal, Arc::new(Deaf)));
-        i.host = HostJam::Hosting(Box::new(hosted));
+        i.host = Some(Box::new(hosted));
     }
 
     #[test]
@@ -2317,7 +2375,7 @@ mod tests {
         {
             let mut i = controller.inner.lock();
             let state = remote.state_now(&remote.inner.lock());
-            i.group = vec![Member { id: "desk".into(), state: Some(state), ..Default::default() }];
+            i.devices.group = vec![Member { id: "desk".into(), state: Some(state), ..Default::default() }];
             i.routes.insert("desk".into(), "paired".into());
             i.active.set_mirror(Some(super::super::Mirrored::new("desk".into(), 0)));
         }
@@ -2325,12 +2383,11 @@ mod tests {
         controller.clone().jam_act(Op::Decide { request: 1, accept: true });
         controller.clone().jam_close();
         offers(&remote, false);
-        remote.inner.lock().hosted_mut().unwrap().offered = None;
+        remote.inner.lock().host.as_deref_mut().unwrap().offered = None;
         let delayed = std::mem::take(&mut controller.inner.lock().unanswered);
         assert_eq!(delayed.len(), 3);
         for action in delayed {
-            let Some(Body::Command { id, op, jam }) = action.outgoing.body else { panic!("expected a command") };
-            assert_eq!(remote.carry_out(&Via::Group, "phone", id, *op, jam.as_deref()), Err(Refusal::Stale));
+            assert_eq!(remote.carry_out(&Via::Group, "phone", action.id, *action.op, action.jam.as_deref()), Err(Refusal::Stale));
         }
         assert!(!remote.jam_view().unwrap().auto_accept);
         controller.stop();
@@ -2352,7 +2409,7 @@ mod tests {
                 drop(held);
                 lapses.join().unwrap()
             });
-            assert_eq!(remote.inner.lock().hosted().is_some(), claimed);
+            assert_eq!(remote.inner.lock().host.is_some(), claimed);
         }
         remote.stop();
     }
@@ -2366,9 +2423,9 @@ mod tests {
         let shows = |taken: Option<&str>| {
             let desk = wire::JamDesk { taken: taken.map(str::to_string), ..Default::default() };
             let state = DeviceState { jam: Some(wire::JamState { desk: Some(desk), ..Default::default() }), ..Default::default() };
-            remote.inner.lock().group = vec![Member { id: "desk".into(), state: Some(state), ..Default::default() }];
+            remote.inner.lock().devices.group = vec![Member { id: "desk".into(), state: Some(state), ..Default::default() }];
             remote.jam_taken_unheard();
-            remote.inner.lock().hosted().is_none()
+            remote.inner.lock().host.is_none()
         };
         assert!(!shows(None), "a jam of its own");
         assert!(!shows(Some("another")), "a jam from another offer");
@@ -2386,13 +2443,57 @@ mod tests {
         let page = |to: &str| JamSaid::Page { to: to.into(), id: 3, page: None };
         assert!(r.sealed(Some(1), &page("gus"), &[], None).is_none(), "Gus's page, on the number Dee has now");
         let sealed = r.sealed(Some(1), &page("dee"), &[], None).expect("Dee's page");
-        assert!(dee.open(&sealed).is_some(), "opens for Dee");
+        assert_eq!(jam_message(&dee.open(&sealed).unwrap().0), Some((page("dee"), &[][..])));
         let part = |to: &str| JamSaid::PagePart { to: to.into(), id: 3, offset: 0, last: false };
         assert!(r.sealed(Some(1), &part("gus"), b"private", None).is_none());
-        let sealed = r.sealed(Some(1), &part("dee"), b"private", None).unwrap();
+        let tail = vec![0xff; PAGE_PART];
+        let sealed = r.sealed(Some(1), &part("dee"), &tail, None).unwrap();
+        assert!(sealed.len() <= nori_sync::JAM_MOST);
         let other = JamSeal::joining(&r.seal.key_text(), &r.seal.host_text()).unwrap();
         assert!(other.open(&sealed).is_none());
-        assert!(dee.open(&sealed).unwrap().0.ends_with(b"private"));
+        assert_eq!(jam_message(&dee.open(&sealed).unwrap().0), Some((part("dee"), tail.as_slice())));
+    }
+
+    #[test]
+    fn jam_messages_only_accept_the_expected_tail() {
+        let said = JamSaid::Command { id: u64::MAX, op: Box::new(Op::Pause), at: None };
+        let mut plain = write_message(&said, &[]).unwrap();
+        for end in 0..plain.len() {
+            assert!(jam_message(&plain[..end]).is_none());
+        }
+        assert_eq!(jam_message(&plain), Some((said, &[][..])));
+        for marker in 0..=u8::MAX {
+            plain.push(marker);
+            assert!(jam_message(&plain).is_none(), "trailing marker {marker}");
+            plain.pop();
+        }
+        for (said, needed) in [
+            (JamSaid::Members { epoch: 2 }, true),
+            (JamSaid::PagePart { to: "dee".into(), id: 1, offset: 0, last: true }, true),
+            (JamSaid::PeerOffer { id: 1 }, true),
+            (JamSaid::Audio { to: "dee".into(), id: 1 }, false),
+            (JamSaid::Account { to: "dee".into() }, false),
+        ] {
+            let bare = write_message(&said, &[]).unwrap();
+            assert_eq!(jam_message(&bare), (!needed).then(|| (said.clone(), &[][..])));
+            let tail = [0, 0xff, 0xc1];
+            let mut plain = write_message(&said, &tail).unwrap();
+            assert_eq!(jam_message(&plain), Some((said, tail.as_slice())));
+            assert!(jam_message(&plain[..plain.len() - 1]).is_none());
+            plain.push(0);
+            assert!(jam_message(&plain).is_none());
+        }
+    }
+
+    #[test]
+    fn a_reassembled_page_must_be_one_complete_message() {
+        let page = HostPage::Songs { songs: vec![Song { id: "s1".into(), title: "音".repeat(PAGE_PART / 3), ..Default::default() }] };
+        let mut bytes = rmp_serde::to_vec_named(&page).unwrap();
+        assert!(bytes.len() > PAGE_PART);
+        assert_eq!(read_page(&bytes).unwrap(), page);
+        assert!(read_page(&bytes[..bytes.len() - 1]).is_err());
+        bytes.push(0);
+        assert!(read_page(&bytes).is_err());
     }
 
     #[test]
@@ -2401,10 +2502,10 @@ mod tests {
         let state = DeviceState { seq: 4, playing: true, index: Some(1), len: 2, entries: vec![wire::Entry { index: 1, turn: 1, id: "s2".into(), title: "Two".into(), ..Default::default() }], ..Default::default() };
         let packed = nori_sync::pack_state(&state).unwrap();
         let json = serde_json::to_vec(&state).unwrap();
-        let unopened = |plain: &[u8]| Unopened { epoch: 1, sealed: key.seal(plain) };
-        assert_eq!(unopened(&packed).open(&key), Some(state));
-        assert_eq!(unopened(&json).open(&key), None, "JSON");
-        assert_eq!(unopened(&packed).open(&JamEpoch::default()), None, "another epoch's key");
+        let sealed = key.seal(&packed);
+        assert_eq!(open_state(&key, &sealed), Some(state));
+        assert_eq!(open_state(&key, &key.seal(&json)), None, "JSON");
+        assert_eq!(open_state(&JamEpoch::default(), &sealed), None, "another epoch's key");
     }
 
     #[test]

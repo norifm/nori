@@ -16,7 +16,7 @@ use futures_util::future::{select, BoxFuture, Either};
 use futures_util::FutureExt;
 pub use nori_model::companions::{Companions, Kind, Named, SearchEntry, ShelfEntry};
 use nori_time::Duration;
-use rusqlite::{params, Connection};
+use rusqlite::{params_from_iter, Connection};
 use serde::{Deserialize, Serialize};
 
 use crate::cache_policy::{Page, Read, BROWSE};
@@ -37,7 +37,7 @@ const LOOKED_UP: usize = 200;
 const SHELVES_WAIT: Duration = Duration::from_secs(15);
 /// How long a search waits for the plugins' groups.
 const GROUPS_WAIT: Duration = Duration::from_secs(10);
-/// The shelves as last answered, a JSON list of [`KeptShelf`].
+/// The shelves as last answered, a list of [`KeptShelf`].
 pub(crate) const KEPT: &str = "plugin_shelves";
 
 /// The shelves answered this session, by plugin and shelf: when, and at which [`Companions::home_rev`].
@@ -82,14 +82,21 @@ fn named(answer: Vec<(Kind, String)>) -> Vec<Item> {
 
 /// The index's rows of `kind` among `ids`, in no order.
 fn rows<T>(c: &Connection, kind: ItemKind, columns: &str, ids: &[&str], read: fn(&rusqlite::Row, usize) -> rusqlite::Result<T>) -> rusqlite::Result<Vec<T>> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
+    let mut found = Vec::new();
+    let mut decoded = db::Undecodable::new("a plugin's items");
+    for batch in ids.chunks(LOOKED_UP) {
+        let more = ",(?)".repeat(batch.len() - 1);
+        let sql = format!(
+            "WITH wanted(id) AS (VALUES (?){more})
+             SELECT {columns} FROM wanted p CROSS JOIN items i ON i.server=sid() AND i.kind={} AND i.id=p.id WHERE coalesce(i.is_external, 0)=0",
+            kind as i64
+        );
+        let mut st = c.prepare_cached(&sql)?;
+        for row in st.query_map(params_from_iter(batch), |r| read(r, 0))? {
+            found.extend(decoded.kept(row)?);
+        }
     }
-    let ids = serde_json::Value::from(ids).to_string();
-    let sql = format!("SELECT {columns} FROM json_each(?1) p CROSS JOIN items i ON i.server=sid() AND i.kind=?2 AND i.id=p.value WHERE coalesce(i.is_external, 0)=0");
-    let mut st = c.prepare_cached(&sql)?;
-    let found = st.query_map(params![ids, kind], |r| read(r, 0))?;
-    db::decoded(found, "a plugin's items")
+    Ok(found)
 }
 
 /// `call`'s answer, unless `over` comes first: the call is given up then.
@@ -101,9 +108,7 @@ async fn before<T>(over: impl Future<Output = ()> + Unpin, call: impl Future<Out
 }
 
 fn kept_shelves(c: &Connection) -> Vec<KeptShelf> {
-    let kept = db::kv_get(c, KEPT).ok().flatten();
-    // Unreadable, they are asked for again.
-    kept.and_then(|v| serde_json::from_str(&v).inspect_err(|e| crate::alog::info(&format!("the plugins' shelves kept could not be read: {e}"))).ok()).unwrap_or_default()
+    db::kv_cached(c, KEPT).ok().flatten().unwrap_or_default()
 }
 
 impl Core {
@@ -142,8 +147,7 @@ impl Core {
             Some(at) => kept[at].items = items,
         }
         kept.retain(|k| installed.contains(&k.plugin));
-        let stored = serde_json::to_string(&kept).map_err(|e| e.to_string()).and_then(|v| db::kv_put(&c, KEPT, &v).map_err(|e| e.to_string()));
-        if let Err(e) = stored {
+        if let Err(e) = db::kv_store(&c, KEPT, &kept) {
             crate::alog::info(&format!("a plugin's shelf could not be kept: {e}"));
         }
     }
@@ -678,7 +682,7 @@ mod tests {
         let (tx, seen) = channel();
         let (s, c, query) = (s.clone(), c.clone(), query.to_string());
         std::thread::spawn(move || {
-            let end = block_on(s.answer(c, query, |_| "down".into(), |v| tx.send(Some(v)).unwrap()));
+            let end = block_on(s.answer(c, query, |v| tx.send(Some(v)).unwrap()));
             let _ = tx.send(end);
         });
         seen
@@ -767,11 +771,11 @@ mod tests {
         s.typed("web".into());
         let seen = asks(&s, &c, "web");
         let v = next(&seen);
-        assert!(matches!(&v.answer, SearchShown::Failed { fallback, .. } if fallback.reason.as_deref() == Some("down")), "{:?}", v.answer);
+        assert!(matches!(&v.answer, SearchShown::Failed { error: Some(_), .. }), "{:?}", v.answer);
         assert!(v.groups.is_empty());
         wire.release();
         let v = next(&seen);
-        assert!(matches!(&v.answer, SearchShown::Failed { fallback, .. } if fallback.reason.as_deref() == Some("down")));
+        assert!(matches!(&v.answer, SearchShown::Failed { error: Some(_), .. }));
         assert_eq!(group_songs(&v), [["test-web b", "test-web a"]]);
         // Asked again and failing again, they stay until their plugin answers.
         *wire.held_route.lock() = Some(SEARCHES.into());

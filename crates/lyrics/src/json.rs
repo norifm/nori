@@ -8,7 +8,7 @@ use crate::lyrics::time_ms;
 use crate::formats::{append, decode_html, finish, from_netease, from_qrc, from_ttml, keep_backing, plain, timing, voices, Timed, Timing};
 
 /// A number written as a number or as a string of one.
-fn number(v: &Value) -> Option<f64> {
+pub(crate) fn number(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.trim().parse::<f64>().ok(),
@@ -42,7 +42,7 @@ fn text_of(v: &Value) -> Option<String> {
 }
 
 /// Every object held under the key `name`, anywhere below `v`, in order.
-fn objects<'a>(v: &'a Value, name: &str, out: &mut Vec<&'a Map<String, Value>>, depth: usize) {
+fn objects<'a>(v: &'a Value, name: &str, out: &mut Vec<&'a Value>, depth: usize) {
     // As deep as serde_json parses.
     if depth > 128 {
         return;
@@ -50,10 +50,8 @@ fn objects<'a>(v: &'a Value, name: &str, out: &mut Vec<&'a Map<String, Value>>, 
     match v {
         Value::Object(o) => {
             for (k, x) in o {
-                if k == name {
-                    if let Value::Object(inner) = x {
-                        out.push(inner);
-                    }
+                if k == name && x.is_object() {
+                    out.push(x);
                 }
                 objects(x, name, out, depth + 1);
             }
@@ -63,7 +61,7 @@ fn objects<'a>(v: &'a Value, name: &str, out: &mut Vec<&'a Map<String, Value>>, 
     }
 }
 
-fn all<'a>(v: &'a Value, name: &str) -> Vec<&'a Map<String, Value>> {
+fn all<'a>(v: &'a Value, name: &str) -> Vec<&'a Value> {
     let mut out = Vec::new();
     objects(v, name, &mut out, 0);
     out
@@ -150,11 +148,10 @@ fn lyricsplus(v: &Value) -> Option<Lyrics> {
         lines.push(line);
     }
     // `metadata.agents: {v1: {type: "person"}}`, for the duet sides.
-    let kinds: std::collections::HashMap<String, String> = v
-        .get("metadata")
-        .and_then(|m| m.get("agents"))
+    let kinds = v
+        .pointer("/metadata/agents")
         .and_then(Value::as_object)
-        .map(|a| a.iter().map(|(id, o)| (id.clone(), o.get("type").and_then(Value::as_str).unwrap_or("person").to_string())).collect())
+        .map(|a| a.iter().map(|(id, o)| (id.as_str(), o.get("type").and_then(Value::as_str).unwrap_or("person"))).collect())
         .unwrap_or_default();
     voices(&mut lines, &kinds);
     Some(finish(lines))
@@ -170,29 +167,22 @@ fn apple_json(v: &Value) -> Option<Lyrics> {
         return None;
     }
     let by_line = v.get("type").and_then(Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case("line"));
-    fn syls(list: Option<&Value>, backing: bool) -> Vec<Syl<'_>> {
-        list.and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|s| {
-                        Some(Syl {
-                            text: s.get("text")?.as_str()?,
-                            start: s.get("timestamp").and_then(ms),
-                            end: s.get("endtime").and_then(ms),
-                            part: s.get("part").and_then(Value::as_bool),
-                            backing,
-                        })
-                    })
-                    .collect()
+    fn syls(list: Option<&Value>, backing: bool) -> impl Iterator<Item = Syl<'_>> {
+        list.and_then(Value::as_array).into_iter().flatten().filter_map(move |s| {
+            Some(Syl {
+                text: s.get("text")?.as_str()?,
+                start: s.get("timestamp").and_then(ms),
+                end: s.get("endtime").and_then(ms),
+                part: s.get("part").and_then(Value::as_bool),
+                backing,
             })
-            .unwrap_or_default()
+        })
     }
     let untimed = rows.iter().all(|r| r.get("timestamp").and_then(ms).unwrap_or(0) == 0 && r.get("endtime").and_then(ms).unwrap_or(0) == 0);
     let mut lines = Vec::new();
     let mut text_only = Vec::new();
     for r in rows {
-        let mut all = syls(r.get("text"), false);
-        all.extend(syls(r.get("backgroundText"), true));
+        let all: Vec<_> = syls(r.get("text"), false).chain(syls(r.get("backgroundText"), true)).collect();
         let (mut line, mut backing) = (Timed::default(), Timed::default());
         let start = r.get("timestamp").and_then(ms).unwrap_or(0);
         let end = r.get("endtime").and_then(ms);
@@ -341,14 +331,13 @@ fn from_text(raw: &str, title: &str) -> Lyrics {
         return if t.contains("LyricContent=") { from_qrc(t, title) } else { from_ttml(t) };
     }
     // `[start,length]` lines: YRC leads each word with `(start,length,0)`, QRC follows it with `(start,length)`.
-    let karaoke = t.lines().map(str::trim).find(|l| {
-        l.strip_prefix('[').and_then(|r| r.split_once(']')).is_some_and(|(head, _)| {
-            let nums: Vec<&str> = head.split(',').collect();
-            nums.len() == 2 && nums.iter().all(|n| !n.trim().is_empty() && n.trim().bytes().all(|b| b.is_ascii_digit()))
-        })
+    let karaoke = t.lines().find_map(|line| {
+        let (head, body) = line.trim().strip_prefix('[')?.split_once(']')?;
+        let (start, length) = head.split_once(',')?;
+        let digits = |n: &str| !n.trim().is_empty() && n.trim().bytes().all(|b| b.is_ascii_digit());
+        (digits(start) && digits(length)).then(|| body.trim_start())
     });
-    if let Some(line) = karaoke {
-        let body = line.split_once(']').map_or("", |(_, b)| b).trim_start();
+    if let Some(body) = karaoke {
         let yrc = body.starts_with('(') && body[1..].split(')').next().is_some_and(|tag| tag.split(',').count() == 3);
         return if yrc { from_netease(t, "", title) } else { from_qrc(t, title) };
     }
@@ -380,43 +369,31 @@ fn from_value(v: &Value, title: &str, depth: usize) -> Option<Lyrics> {
         return None;
     }
     let mut best: Option<Lyrics> = None;
-    let mut offer = |l: Lyrics| {
-        if timing(&l) > best.as_ref().map_or(Timing::Empty, timing) {
+    let mut offer = |candidate: Option<Lyrics>| {
+        if let Some(l) = candidate.filter(|l| timing(l) > best.as_ref().map_or(Timing::Empty, timing)) {
             best = Some(l);
         }
     };
     // Shapes known by their structure first.
-    for found in [lyricsplus(v), apple_json(v), spotify(v), time_tags(v), richsync(v), subtitle(v)].into_iter().flatten() {
+    for found in [lyricsplus(v), apple_json(v), spotify(v), time_tags(v), richsync(v), subtitle(v)] {
         offer(found);
     }
     match v {
         Value::Object(o) => {
-            for key in FIELDS {
-                match o.get(*key) {
-                    Some(Value::String(s)) if !s.trim().is_empty() => match serde_json::from_str::<Value>(s.trim()) {
-                        Ok(inner @ (Value::Object(_) | Value::Array(_))) => {
-                            if let Some(l) = from_value(&inner, title, depth + 1) {
-                                offer(l);
-                            }
-                        }
-                        _ => offer(from_text(s, title)),
+            for field in FIELDS.iter().filter_map(|key| o.get(*key)) {
+                offer(match field {
+                    Value::String(s) if !s.trim().is_empty() => match serde_json::from_str::<Value>(s.trim()) {
+                        Ok(inner @ (Value::Object(_) | Value::Array(_))) => from_value(&inner, title, depth + 1),
+                        _ => Some(from_text(s, title)),
                     },
-                    Some(x @ (Value::Object(_) | Value::Array(_))) => {
-                        if let Some(l) = from_value(x, title, depth + 1) {
-                            offer(l);
-                        }
-                    }
-                    _ => {}
-                }
+                    Value::Object(_) | Value::Array(_) => from_value(field, title, depth + 1),
+                    _ => None,
+                });
             }
         }
         // A list of answers (several matches): the first is the one the service ranked best.
-        Value::Array(a) => {
-            if let Some(l) = a.first().and_then(|x| from_value(x, title, depth + 1)) {
-                offer(l);
-            }
-        }
-        Value::String(s) => offer(from_text(s, title)),
+        Value::Array(a) => offer(a.first().and_then(|x| from_value(x, title, depth + 1))),
+        Value::String(s) => offer(Some(from_text(s, title))),
         _ => {}
     }
     best
@@ -526,15 +503,14 @@ pub(crate) fn youtube_songs(json: &str) -> Option<Vec<FoundTrack>> {
     let v = parse(json)?;
     let mut out: Vec<FoundTrack> = Vec::new();
     for r in all(&v, "musicResponsiveListItemRenderer") {
-        let r = Value::Object(r.clone());
         let id = r
             .pointer("/playlistItemData/videoId")
             .or_else(|| r.pointer("/overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId"))
             .and_then(Value::as_str);
         let Some(id) = id.filter(|i| !i.is_empty()) else { continue };
-        let column = |i: usize| r.pointer(&format!("/flexColumns/{i}/musicResponsiveListItemFlexColumnRenderer/text"));
-        let Some(title) = column(0).and_then(text_of).filter(|t| !t.trim().is_empty()) else { continue };
-        let second = column(1);
+        let title = r.pointer("/flexColumns/0/musicResponsiveListItemFlexColumnRenderer/text").and_then(text_of);
+        let Some(title) = title.filter(|t| !t.trim().is_empty()) else { continue };
+        let second = r.pointer("/flexColumns/1/musicResponsiveListItemFlexColumnRenderer/text");
         let credited: Vec<&str> = second
             .and_then(|c| c.get("runs"))
             .and_then(Value::as_array)
@@ -579,7 +555,7 @@ pub struct YoutubePage {
 /// The lyrics tab of a `next` answer: the tab titled "Lyrics", else a `MPLYt…` page; none without lyrics.
 pub(crate) fn youtube_lyrics_page(json: &str) -> Option<YoutubePage> {
     let v = parse(json)?;
-    let page = |e: &Map<String, Value>| {
+    let page = |e: &Value| {
         Some(YoutubePage { browse_id: e.get("browseId")?.as_str()?.to_string(), params: e.get("params").and_then(Value::as_str).map(str::to_string) })
     };
     let titled = all(&v, "tabRenderer").into_iter().find_map(|tab| {
@@ -587,7 +563,7 @@ pub(crate) fn youtube_lyrics_page(json: &str) -> Option<YoutubePage> {
         if !title.trim().eq_ignore_ascii_case("lyrics") {
             return None;
         }
-        tab.get("endpoint")?.get("browseEndpoint")?.as_object().and_then(page)
+        tab.pointer("/endpoint/browseEndpoint").and_then(page)
     });
     titled.or_else(|| all(&v, "browseEndpoint").into_iter().filter_map(page).find(|p| p.browse_id.starts_with("MPLYt")))
 }

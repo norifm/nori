@@ -1,12 +1,12 @@
 //! nori-engine's stream cache order for media3's stream cache, held by Kotlin's evictor as a handle.
 
-use jni::objects::{JClass, JObject, JObjectArray, JString};
+use jni::objects::{JClass, JObjectArray, JString};
 use jni::sys::{jlong, jobjectArray, jstring};
 use jni::JNIEnv;
 use nori_engine::CacheOrder;
 use parking_lot::Mutex;
 
-use crate::{java_string, native, with_key, with_str, Class};
+use crate::{item_key, java_string, native, with_str, Class};
 
 pub(crate) static CLASS: Class = Class {
     name: c"dev/nori/music/playback/StreamCacheJni",
@@ -45,16 +45,7 @@ extern "system" fn touch(env: JNIEnv, _: JClass, h: jlong, key: JString) {
 extern "system" fn seed(mut env: JNIEnv, _: JClass, h: jlong, keys: JObjectArray) {
     nori_core::door::door(|| {
         let Some(order) = order(h) else { return };
-        let n = env.get_array_length(&keys).unwrap_or(0);
-        let mut held = Vec::with_capacity(n.max(0) as usize);
-        for i in 0..n {
-            let Ok(o) = env.get_object_array_element(&keys, i) else { return };
-            let s = JString::from(o);
-            let Some(v) = crate::string(&env, &s) else { return };
-            held.push(v);
-            // Thousands of keys would overflow the local reference table.
-            let _ = env.delete_local_ref(s);
-        }
+        let Ok(held) = crate::strings::<String>(&mut env, &keys) else { return };
         order.lock().seed(held.iter().map(String::as_str));
     })
 }
@@ -70,16 +61,8 @@ extern "system" fn next(env: JNIEnv, _: JClass, h: jlong) -> jstring {
 /// Cache keys of song `id`'s streamed copies; null when they could not be handed over.
 extern "system" fn copies(mut env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString) -> jobjectArray {
     nori_core::door::door_or(std::ptr::null_mut(), || {
-        let keys = order(h).and_then(|o| with_key(&env, &source, &id, |id| o.lock().copies(id))).unwrap_or_default();
-        let Ok(out) = env.new_object_array(keys.len() as i32, "java/lang/String", JObject::null()) else { return std::ptr::null_mut() };
-        for (i, k) in keys.iter().enumerate() {
-            let Ok(s) = env.new_string(k) else { return std::ptr::null_mut() };
-            if env.set_object_array_element(&out, i as i32, &s).is_err() {
-                return std::ptr::null_mut();
-            }
-            let _ = env.delete_local_ref(s);
-        }
-        out.into_raw()
+        let keys = order(h).and_then(|o| item_key(&env, &source, &id).map(|key| o.lock().copies(&key))).unwrap_or_default();
+        crate::java_strings(&mut env, &keys).unwrap_or(std::ptr::null_mut())
     })
 }
 

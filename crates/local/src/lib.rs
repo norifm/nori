@@ -60,28 +60,25 @@ pub enum FileKind {
     Picture,
 }
 
-const MUSIC: [&str; 13] = ["mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav", "mka", "mkv", "webm", "m4b"];
-const PLAYLISTS: [&str; 2] = ["m3u", "m3u8"];
-const PICTURES: [&str; 5] = ["jpg", "jpeg", "png", "webp", "gif"];
+const FILE_KINDS: &[(FileKind, &[&str])] = &[
+    (FileKind::Music, &["mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav", "mka", "mkv", "webm", "m4b"]),
+    (FileKind::Playlist, &["m3u", "m3u8"]),
+    (FileKind::Picture, &["jpg", "jpeg", "png", "webp", "gif"]),
+];
+
+fn suffix(path: &str) -> &str {
+    Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or_default()
+}
 
 /// The lower-case extension of `path`; empty without one.
 pub fn extension(path: &str) -> String {
-    Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase()
+    suffix(path).to_ascii_lowercase()
 }
 
 /// What `path` is by its extension; None for a file a scan leaves out.
 pub fn kind_of(path: &str) -> Option<FileKind> {
-    let ext = extension(path);
-    let is = |list: &[&str]| list.contains(&ext.as_str());
-    if is(&MUSIC) {
-        Some(FileKind::Music)
-    } else if is(&PLAYLISTS) {
-        Some(FileKind::Playlist)
-    } else if is(&PICTURES) {
-        Some(FileKind::Picture)
-    } else {
-        None
-    }
+    let ext = suffix(path);
+    FILE_KINDS.iter().find_map(|&(kind, names)| names.iter().any(|name| ext.eq_ignore_ascii_case(name)).then_some(kind))
 }
 
 /// A device's music files, as a local profile reads them: the platform's half of a local profile.
@@ -337,11 +334,10 @@ impl Fnv {
         }
     }
 
-    /// The hash of `text`, as 16 hex digits.
-    pub(crate) fn hex(text: &str) -> String {
+    pub(crate) fn of(text: &str) -> u64 {
         let mut h = Fnv::default();
         h.add(text.as_bytes());
-        format!("{:016x}", h.0)
+        h.0
     }
 }
 

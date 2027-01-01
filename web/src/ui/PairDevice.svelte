@@ -6,12 +6,13 @@
   // device is asked to join that device's group, with the same words. A browser has
   // no local network, so no device waiting nearby is listed. Closing stops a pairing that did not finish.
   import { untrack } from "svelte";
-  import { ask } from "../rpc";
+  import { latest } from "../rpc";
   import { sync } from "../state/sync.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import { copyLink } from "./copyLink";
   import { choices } from "./choices";
+  import { qrCode, type Qr } from "./qr";
   import { underline } from "./underline";
   import PairScanner from "./PairScanner.svelte";
   import Icon from "./Icon.svelte";
@@ -36,7 +37,7 @@
   let shown = $state<string | null>(null);
   /** The short code to type, shown with it; a new one comes after every attempt. */
   let shownShort = $state<string | null>(null);
-  let qr = $state<{ size: number; dark: string } | null>(null);
+  let qr = $state.raw<Qr | null>(null);
 
   // What this browser keeps is the answer each confirmation starts from.
   const asks = $derived(v?.pairing === "Confirm");
@@ -70,6 +71,8 @@
     await sync.act("sync_take", code.trim());
   }
 
+  const deciding = $derived(v?.pairing === "Join" || v?.pairing === "Waiting" || v?.pairing === "Confirm" || v?.pairing === "Merging");
+
   function close() {
     sync.pairing = false;
     void sync.act("sync_cancel");
@@ -78,16 +81,13 @@
   $effect(() => {
     if (v?.pairing === "Code" && v.code) {
       shown = v.code;
-      shownShort = v.short ?? null;
+      shownShort = v.short;
     }
   });
   $effect(() => {
-    const code = shown;
     copy = "ready";
     qr = null;
-    if (code) void ask<string>("qr", code).then((q) => {
-      if (shown === code) qr = JSON.parse(q);
-    });
+    if (shown) return latest(qrCode(shown), (q) => (qr = q));
   });
   async function copyCode() {
     const code = shown;
@@ -105,13 +105,11 @@
 
   /** A refusal the new device goes on waiting after. */
   const waitsOn = $derived(side === "Show" && v?.pairing === "Refused" && (v.reason === "Tampered" || v.reason === "Spent") && !!shown);
-  const refused = $derived(v?.pairing === "Refused" ? W.pairingRefused(v.reason ?? "", side === "Show", v.missingDevice ?? (v.reason === "NoDevice" ? v.syncServer : v.serverRefused)) : "");
-  /** One square per dark module, as one path. */
-  const path = (q: { size: number; dark: string }) => {
-    let d = "";
-    for (let i = 0; i < q.dark.length; i++) if (q.dark[i] === "1") d += `M${i % q.size} ${Math.floor(i / q.size)}h1v1h-1z`;
-    return d;
-  };
+  const refused = $derived.by(() => {
+    if (v?.pairing !== "Refused") return "";
+    const about = v.reason === "MissingKey" ? v.missingDevice : v.reason === "NoDevice" ? v.syncServer : v.reason === "Server" ? v.serverRefused : undefined;
+    return W.pairingRefused(v.reason, side === "Show", about);
+  });
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
@@ -119,10 +117,10 @@
   <div class="sheet tinted" id="pair-sheet">
     <div class="body">
       <h2>{W.syncPair}</h2>
-      {#if side === "Show" && !["Join", "Confirm", "Waiting", "Merging"].includes(v?.pairing ?? "")}
+      {#if side === "Show" && !deciding}
         <button class="glyph quiet dismiss" aria-label={W.close} data-hint onclick={close}><Icon name="xmark" /></button>
       {/if}
-      {#if v?.pairing === "Confirm" && v.confirm}
+      {#if v?.pairing === "Confirm"}
         {@const c = v.confirm}
         <!-- A browser with no profile yet gives none: the question names only the device. -->
         <h3 id="pair-confirm-title">{c.profiles === 0 ? `${W.syncPair} · ${c.name}` : W.syncConfirmTitle(c.name, c.profiles)}</h3>
@@ -139,7 +137,7 @@
           <button type="button" class="pill small quiet" onclick={close}>{W.cancel}</button>
           <button type="button" class="pill small" id="pair-confirm" onclick={() => void sync.act("sync_confirm", keep)}>{W.syncPairAction}</button>
         </div>
-      {:else if v?.pairing === "Join" && v.join}
+      {:else if v?.pairing === "Join"}
         {@const j = v.join}
         <h3 id="pair-join-title">{j.merge ? W.syncMergeGroupsTitle(j.name) : W.syncJoinTitle(j.name)}</h3>
         {#if j.merge}<p>{W.syncMergeGroupsDetail}</p>{/if}
@@ -165,7 +163,7 @@
         {#if side === "Show"}
           {#if (v?.pairing === "Code" || waitsOn) && shown}
             {#if qr}
-              <svg class="qr" id="pair-code" viewBox="-2 -2 {qr.size + 4} {qr.size + 4}" role="img" aria-label={W.syncLink}><rect x="-2" y="-2" width={qr.size + 4} height={qr.size + 4} fill="white" /><path d={path(qr)} fill="black" /></svg>
+              <svg class="qr" id="pair-code" viewBox="-2 -2 {qr.size + 4} {qr.size + 4}" role="img" aria-label={W.syncLink}><rect x="-2" y="-2" width={qr.size + 4} height={qr.size + 4} fill="white" /><path d={qr.path} fill="black" /></svg>
             {/if}
             {#if shownShort}<p class="short" id="pair-short" aria-label={shownShort.split("").join(" ")}>{shownShort}</p>{/if}
             {#if waitsOn}<p class="error edge">{refused}</p>{/if}

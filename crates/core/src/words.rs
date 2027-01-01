@@ -12,8 +12,8 @@ use parking_lot::Mutex;
 use crate::race::CACHE_PREFIX;
 use crate::{Core, ItemKey};
 
-/// Of the network and of how words are placed: what an older one said is not asked for any more.
-const VERSION: u32 = 1;
+/// Version 2 changes only the encoding. Placements from the same model in version 1 still apply.
+const VERSION: u32 = 2;
 
 /// Hears songs for their lyrics.
 pub trait Ear: Send + Sync {
@@ -40,9 +40,9 @@ impl PartialEq for Wanted {
 }
 
 impl Wanted {
-    /// The lyrics as text ([`from_cache`]), for a network that runs elsewhere to place.
-    pub fn text(&self) -> String {
-        to_cache(&self.lyrics)
+    /// Encoded lyrics for the web worker that places the words.
+    pub fn encoded(&self) -> Option<Vec<u8>> {
+        to_cache(&self.lyrics).ok()
     }
 }
 
@@ -83,11 +83,15 @@ impl Drop for Waiting<'_> {
     }
 }
 
-/// What is kept replaces the lyrics, so it is of all that is in them.
-fn key(song: &ItemKey, lyrics: &Lyrics) -> String {
+/// What is kept replaces the lyrics, so the key covers every stored field.
+fn key(song: &ItemKey, lyrics: &Lyrics) -> Option<String> {
+    let print = fingerprint(&to_cache(lyrics).ok()?);
+    Some(format!("{CACHE_PREFIX}WORDS{VERSION}|{}|{print:016x}", song.text()))
+}
+
+fn fingerprint(bytes: &[u8]) -> u64 {
     // FNV-1a.
-    let print = to_cache(lyrics).bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
-    format!("{CACHE_PREFIX}WORDS{VERSION}|{}|{print:016x}", song.text())
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 impl Core {
@@ -100,6 +104,36 @@ impl Core {
     fn align_lyrics(&self, lyrics: &Lyrics) -> bool {
         self.sync_lyrics() && !matches!(lyrics.timing, LyricsTiming::Yours { .. })
             && (!lyrics.word_timed || (lyrics.timing.offset_ms() == 0 && lyrics.timing != LyricsTiming::DoesNotFit))
+    }
+
+    /// Old keys hashed the JSON input, which cannot be reconstructed from the placed words.
+    /// Only compute that hash if this song has an old entry, and move hits without changing their age.
+    fn legacy_words(&self, song: &ItemKey, lyrics: &Lyrics, new_key: &str) -> Option<Vec<u8>> {
+        let prefix = format!("{CACHE_PREFIX}WORDS1|{}|", song.text());
+        let found = self.db.lock()
+            .prepare_cached("SELECT 1 FROM cache WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff' LIMIT 1").ok()?
+            .exists([&prefix]).ok()?;
+        if !found {
+            return None;
+        }
+        let mut input = b"nori-lyrics-1\n".to_vec();
+        serde_json::to_writer(&mut input, lyrics).ok()?;
+        let old_key = format!("{prefix}{:016x}", fingerprint(&input));
+        let old = self.cache_get(old_key.clone()).ok()??;
+        let new = if old.is_empty() {
+            Vec::new()
+        } else {
+            let placed: Lyrics = serde_json::from_slice(old.strip_prefix(b"nori-lyrics-1\n")?).ok()?;
+            if placed.lines.is_empty() {
+                return None;
+            }
+            to_cache(&placed).ok()?
+        };
+        let _ = self.db.lock().execute(
+            "UPDATE OR IGNORE cache SET key=?3, body=?4 WHERE server=sid() AND key=?1 AND body=?2",
+            rusqlite::params![old_key, old, new_key, new],
+        );
+        Some(new)
     }
 
     /// Songs are heard by `ear` from now on.
@@ -153,13 +187,16 @@ impl Core {
 
     /// The song of `wanted` was heard.
     pub fn words_heard(&self, wanted: &Wanted, sung: &Sung) {
-        self.words_found(wanted, &nori_lyrics::place::placed(&wanted.lyrics, sung).as_ref().map(to_cache).unwrap_or_default());
+        match nori_lyrics::place::placed(&wanted.lyrics, sung).as_ref().map(to_cache).transpose() {
+            Ok(placed) => self.words_found(wanted, placed.unwrap_or_default()),
+            Err(_) => self.words_failed(wanted),
+        }
     }
 
-    /// `placed` is [`Wanted::text`] with its words where they are sung, empty when nothing should change.
-    pub fn words_found(&self, wanted: &Wanted, placed: &str) {
+    /// `placed` is [`Wanted::encoded`] with its words where they are sung, empty when nothing should change.
+    pub fn words_found(&self, wanted: &Wanted, placed: Vec<u8>) {
         crate::alog::info(&format!("lyrics: the words of {} {}", wanted.song, if placed.is_empty() { "keep their original timing" } else { "are where they are sung" }));
-        let _ = self.cache_put(wanted.key.clone(), placed.as_bytes().to_vec());
+        let _ = self.cache_put(wanted.key.clone(), placed);
         self.words_answered(wanted);
     }
 
@@ -180,12 +217,16 @@ impl Core {
         if !self.align_lyrics(lyrics) {
             return None;
         }
-        let kept = String::from_utf8(self.cache_get(key(song, lyrics)).ok()??).ok()?;
+        self.placed_words(song, lyrics, &key(song, lyrics)?)
+    }
+
+    fn placed_words(&self, song: &ItemKey, lyrics: &Lyrics, key: &str) -> Option<Option<Lyrics>> {
+        let kept = self.cache_get(key.to_owned()).ok()?.or_else(|| self.legacy_words(song, lyrics, key))?;
         if kept.is_empty() {
             return Some(None);
         }
         let timing = if lyrics.word_timed { lyrics.timing } else { LyricsTiming::Automatic { ms: 0 } };
-        let placed = Lyrics { timing, ..from_cache(&kept) };
+        let placed = Lyrics { timing, ..from_cache(&kept).ok()? };
         // A row that was damaged reads as none.
         (placed.synced && placed.word_timed && !placed.lines.is_empty()).then_some(Some(placed))
     }
@@ -193,12 +234,15 @@ impl Core {
     /// Ready once `song` was heard for `lyrics`, at once when it was before or nobody can. Until then it must be on this
     /// device whole, which may take as long as the song.
     pub(crate) async fn words_asked(&self, song: &ItemKey, lyrics: &Lyrics) {
-        if !self.align_lyrics(lyrics) || !crate::queue::analysable(&song.id)
-            || !nori_lyrics::place::can_place(lyrics) || self.words_kept(song, lyrics).is_some() {
+        let Some(ear) = self.words_ear() else { return };
+        if !self.align_lyrics(lyrics) || !crate::queue::analysable(&song.id) || !nori_lyrics::place::can_place(lyrics) {
             return;
         }
-        let Some(ear) = self.words_ear() else { return };
-        let wanted = Wanted { song: song.clone(), lyrics: nori_lyrics::place::on_time(lyrics), key: key(song, lyrics) };
+        let Some(key) = key(song, lyrics) else { return };
+        if self.placed_words(song, lyrics, &key).is_some() {
+            return;
+        }
+        let wanted = Wanted { song: song.clone(), lyrics: nori_lyrics::place::on_time(lyrics), key };
         let waiting = {
             let mut asked = self.words.asked.lock();
             if asked.failed.contains(&wanted.key) {
@@ -357,7 +401,7 @@ mod tests {
             let mut pending = pin!(c.core.words_asked(&id, &source));
             assert!(poll(pending.as_mut()).is_pending());
             let wanted = c.core.words_wanted().pop().unwrap();
-            assert_eq!(from_cache(&wanted.text()).lines, source.lines, "native and web check the same source marks");
+            assert_eq!(from_cache(&wanted.encoded().unwrap()).unwrap().lines, source.lines, "native and web check the same source marks");
             c.core.words_heard(&wanted, &voice);
             assert!(poll(pending.as_mut()).is_ready());
             let kept = c.core.words_kept(&id, &source).expect("remember the decision");
@@ -366,6 +410,32 @@ mod tests {
             block(c.core.words_asked(&id, &source));
         }
         assert_eq!(*ear.0.lock(), 2);
+    }
+
+    #[test]
+    fn old_word_placements_and_misses_move_to_the_new_key_once() {
+        let (c, _, _) = setup();
+        let song = ItemKey::own("old");
+        let lyrics = nori_lyrics::formats::from_lines(true, LINES.iter().map(|(at, text)| ((*at * 1000.) as i64, text.to_string())).collect());
+        let placed = nori_lyrics::place::placed(&lyrics, &heard(&LINES)).unwrap();
+        let legacy = |l: &Lyrics| format!("nori-lyrics-1\n{}", serde_json::to_string(l).unwrap()).into_bytes();
+        let old = format!("lyrics|WORDS1|{}|{:016x}", song.text(), fingerprint(&legacy(&lyrics)));
+        let new = key(&song, &lyrics).unwrap();
+
+        c.core.cache_put(old.clone(), b"nori-lyrics-1\n{".to_vec()).unwrap();
+        assert!(c.core.words_kept(&song, &lyrics).is_none());
+        assert!(c.core.cache_get(old.clone()).unwrap().is_some(), "unreadable rows stay intact");
+
+        for body in [legacy(&placed), Vec::new()] {
+            c.core.cache_put(old.clone(), body.clone()).unwrap();
+            for _ in 0..2 {
+                let found = c.core.words_kept(&song, &lyrics).expect("no need to analyze the song again");
+                assert_eq!(found.as_ref().map(|l| &l.lines), (!body.is_empty()).then_some(&placed.lines));
+                assert!(c.core.cache_get(old.clone()).unwrap().is_none());
+                assert_eq!(c.core.cache_get(new.clone()).unwrap().unwrap().is_empty(), body.is_empty());
+            }
+            c.core.lyrics_cache_clear();
+        }
     }
 
     /// Words that are not what is sung leave the lyrics as they were, and the song is not heard for them again.

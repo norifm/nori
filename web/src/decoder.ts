@@ -2,6 +2,8 @@
 // order, each one's samples are kept until the module takes them back, interleaved. The worker probes
 // which codecs decode here before the module starts (`probe`); the module asks for a decoder by codec.
 
+import type { Codecs } from "./pkg/codecs";
+
 let supported = new Set<string>();
 let woken: () => void = () => {};
 
@@ -205,16 +207,7 @@ export class Decoding {
   }
 }
 
-/** `codecs.wasm`'s decoders, as the module exports them. */
-type Codecs = {
-  decode(unit: Uint8Array): Float32Array | undefined;
-  bad(): boolean;
-  channels(): number;
-  rate(): number;
-  reset(atStart: boolean): void;
-  free(): void;
-};
-type CodecsModule = { default: (init?: { module_or_path: WebAssembly.Module }) => Promise<unknown>; Codecs: { make(codec: string, rate: number, channels: number, config?: Uint8Array): Codecs | undefined } };
+type CodecsModule = typeof import("./pkg/codecs");
 
 /** `codecs.wasm`, loaded beside the player module, then kept. */
 let codecs: Promise<CodecsModule> | undefined;
@@ -227,7 +220,7 @@ export function codecsModule(module?: WebAssembly.Module): Promise<CodecsModule>
     const t0 = performance.now();
     // dist/pkg beside this file (dist/decoder.js).
     const here = import.meta.url;
-    const m = (await import(/* @vite-ignore */ new URL("pkg/codecs.js", here).href)) as unknown as CodecsModule;
+    const m: CodecsModule = await import(/* @vite-ignore */ new URL("pkg/codecs.js", here).href);
     await m.default(module && { module_or_path: module });
     loaded = m;
     console.info(`the Rust decoders loaded in ${Math.round(performance.now() - t0)} ms`);

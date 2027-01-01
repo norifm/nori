@@ -5,7 +5,7 @@ use jni::objects::{JClass, JIntArray, JLongArray, JObject};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::JNIEnv;
 use nori_look::cover::derive;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 use nori_look::cover::WASH_OUT;
 use nori_look::dress;
 use nori_look::theme::{Dye, Palette};
@@ -127,17 +127,9 @@ pub(crate) mod bitmap {
             self.width * if self.rgb565 { 2 } else { 4 }
         }
 
-        pub fn row_mut(&mut self, y: usize) -> &mut [u8] {
-            assert!(y < self.height);
-            // SAFETY: the locked pixels are `height` rows `stride` bytes apart, each at least `row_bytes`
-            // long (checked in `lock`), `y` is one of them, and `&mut self` keeps the row to one writer.
-            unsafe { std::slice::from_raw_parts_mut(self.px.add(y * self.stride), self.row_bytes()) }
-        }
-
-        /// All rows, `stride` bytes apart; the last one without padding.
+        /// Locked pixels through the last row, excluding its trailing padding.
         pub fn pixels_mut(&mut self) -> &mut [u8] {
-            // SAFETY: as in `row_mut`: the last row starts `(height - 1) * stride` bytes in and holds
-            // `row_bytes`, and `&mut self` keeps the pixels to one writer.
+            // SAFETY: lock checked each row fits in stride. The exclusive borrow keeps one writer.
             unsafe { std::slice::from_raw_parts_mut(self.px, (self.height - 1) * self.stride + self.row_bytes()) }
         }
     }
@@ -161,73 +153,112 @@ fn premultiplied(argb: u32, out: &mut [u8]) {
     out[3] = a as u8;
 }
 
-/// The page for a cover's ARGB `pixels`: its look into `out` (`dress::LEN` ints), its wash into `wash` (a
-/// mutable `WASH_OUT`² ARGB_8888 Bitmap). Returns 0 no page, 1 page, 2 page and wash.
+pub(crate) fn argb(&[r, g, b, a]: &[u8; 4]) -> u32 {
+    u32::from_be_bytes([a, r, g, b])
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+enum Wash<'a> {
+    Cover(Vec<u32>),
+    Dyed(&'a Dye),
+}
+
+#[cfg(target_os = "android")]
+fn write_wash(env: &JNIEnv, wash: &JObject, source: Wash) -> bool {
+    let Some(mut bitmap) = bitmap::Locked::new(env, wash) else { return false };
+    if (bitmap.width, bitmap.height) != (WASH_OUT, WASH_OUT) {
+        return false;
+    }
+    let stride = bitmap.stride;
+    paint_wash(bitmap.pixels_mut(), stride, source);
+    true
+}
+
+#[cfg(any(target_os = "android", test))]
+fn paint_wash(rows: &mut [u8], stride: usize, source: Wash) {
+    let pixels = match source {
+        Wash::Cover(pixels) => pixels,
+        Wash::Dyed(dye) => {
+            // The wash is opaque, so its premultiplied channels are its color.
+            let mut pixels = Vec::with_capacity(WASH_OUT * WASH_OUT);
+            for row in rows.chunks(stride) {
+                pixels.extend(row[..WASH_OUT * 4].as_chunks::<4>().0.iter().map(argb));
+            }
+            dye.dye_wash(&mut pixels);
+            pixels
+        }
+    };
+    for (row, colors) in rows.chunks_mut(stride).zip(pixels.as_chunks::<WASH_OUT>().0) {
+        for (px, &color) in row.as_chunks_mut::<4>().0.iter_mut().zip(colors) {
+            premultiplied(color, px);
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn write_wash(_: &JNIEnv, _: &JObject, _: Wash) -> bool {
+    false
+}
+
+fn colors<const N: usize>(env: &JNIEnv, array: &JIntArray) -> Option<[u32; N]> {
+    let mut values = [0; N];
+    env.get_int_array_region(array, 0, &mut values).ok()?;
+    Some(values.map(|v| v as u32))
+}
+
+fn write_look(env: &JNIEnv, out: &JIntArray, look: [u32; dress::LEN]) -> bool {
+    env.set_int_array_region(out, 0, &look.map(|v| v as jint)).is_ok()
+}
+
+/// CoverPixels.colours bits for each output that was written.
 pub(crate) fn page(env: &JNIEnv, pixels: &[u32], w: usize, h: usize, amoled: bool, out: &JIntArray, wash: &JObject) -> jint {
-    let c = derive(pixels, w, h, amoled);
-    let look = dress::page(c.edge, c.background, c.on, c.accent, c.wash_edge).map(|v| v as i32);
-    if env.set_int_array_region(out, 0, &look).is_err() {
+    const PLAIN: jint = 1;
+    const WASH: jint = 2;
+    const BLACK: jint = 4;
+    if out.is_null() {
         return 0;
     }
-    let Some(pixels) = c.wash else { return 1 };
-    #[cfg(target_os = "android")]
-    {
-        let Some(mut w) = bitmap::Locked::new(env, wash) else { return 1 };
-        if w.width != WASH_OUT || w.height != WASH_OUT {
-            return 1;
-        }
-        for y in 0..WASH_OUT {
-            let row = w.row_mut(y);
-            for (x, px) in row.chunks_exact_mut(4).enumerate() {
-                premultiplied(pixels[y * WASH_OUT + x], px);
-            }
-        }
-        2
+    let c = derive(pixels, w, h, amoled);
+    if !write_look(env, out, dress::page(c.edge, c.background, c.on, c.accent, c.wash_edge)) {
+        return 0;
     }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = (wash, pixels);
-        1
+    if amoled {
+        BLACK
+    } else if c.wash.is_some_and(|pixels| write_wash(env, wash, Wash::Cover(pixels))) {
+        PLAIN | WASH
+    } else {
+        PLAIN
     }
 }
 
 /// `dress::mix` of two looks at `t`, per cross-fade frame; no allocation.
 extern "system" fn mix(env: JNIEnv, _: JClass, from: JIntArray, to: JIntArray, t: jfloat, out: JIntArray) {
     nori_core::door::door(|| {
-        let (mut a, mut b) = ([0i32; dress::LEN], [0i32; dress::LEN]);
-        if env.get_int_array_region(&from, 0, &mut a).is_err() || env.get_int_array_region(&to, 0, &mut b).is_err() {
-            return;
-        }
+        let Some(a) = colors(&env, &from) else { return };
+        let Some(b) = colors(&env, &to) else { return };
         let mut mixed = [0u32; dress::LEN];
-        dress::mix(&a.map(|v| v as u32), &b.map(|v| v as u32), t, &mut mixed);
-        let _ = env.set_int_array_region(&out, 0, &mixed.map(|v| v as i32));
+        dress::mix(&a, &b, t, &mut mixed);
+        write_look(&env, &out, mixed);
     })
 }
 
 /// `dress::plain`: `roles` is the 10 `dress::Scheme` colours in field order.
 extern "system" fn plain(env: JNIEnv, _: JClass, roles: JIntArray, out: JIntArray) {
     nori_core::door::door(|| {
-        let mut r = [0i32; 10];
-        if env.get_int_array_region(&roles, 0, &mut r).is_err() {
-            return;
-        }
-        let r = r.map(|v| v as u32);
+        let Some(r) = colors::<10>(&env, &roles) else { return };
         let s = dress::Scheme {
             background: r[0], on: r[1], on_variant: r[2], primary: r[3], on_primary: r[4], surface_variant: r[5],
             surface_container: r[6], surface_container_high: r[7], secondary_container: r[8], outline_variant: r[9],
         };
-        let _ = env.set_int_array_region(&out, 0, &dress::plain(&s).map(|v| v as i32));
+        write_look(&env, &out, dress::plain(&s));
     })
 }
 
 /// `dress::accented`: `table`'s look with the theme's accent, `light` or `dark`, into `out`.
 extern "system" fn accented(env: JNIEnv, _: JClass, table: JIntArray, light: jint, dark: jint, out: JIntArray) {
     nori_core::door::door(|| {
-        let mut t = [0i32; dress::LEN];
-        if env.get_int_array_region(&table, 0, &mut t).is_err() {
-            return;
-        }
-        let _ = env.set_int_array_region(&out, 0, &dress::accented(&t.map(|v| v as u32), light as u32, dark as u32).map(|v| v as i32));
+        let Some(t) = colors(&env, &table) else { return };
+        write_look(&env, &out, dress::accented(&t, light as u32, dark as u32));
     })
 }
 
@@ -237,40 +268,14 @@ extern "system" fn accented(env: JNIEnv, _: JClass, table: JIntArray, light: jin
 /// nothing written, 1 the look, 2 the look and the wash.
 extern "system" fn dyed(env: JNIEnv, _: JClass, table: JIntArray, palettes: JIntArray, dark: jboolean, out: JIntArray, wash: JObject) -> jint {
     nori_core::door::door_or(0, || {
-        let (mut t, mut p) = ([0i32; dress::LEN], [0i32; 10]);
-        if env.get_int_array_region(&table, 0, &mut t).is_err() || env.get_int_array_region(&palettes, 0, &mut p).is_err() {
-            return 0;
-        }
-        let (t, p) = (t.map(|v| v as u32), p.map(|v| v as u32));
+        let Some(t) = colors(&env, &table) else { return 0 };
+        let Some(p) = colors::<10>(&env, &palettes) else { return 0 };
         let palette = |c: &[u32]| Palette { page: c[0], surface: c[1], ink: c[2], accent: c[3], on: c[4] };
         let dye = Dye::new(t[dress::EDGE], palette(&p[..5]), palette(&p[5..]), dark != 0);
-        if env.set_int_array_region(&out, 0, &dress::dyed(&t, &dye).map(|v| v as i32)).is_err() {
+        if !write_look(&env, &out, dress::dyed(&t, &dye)) {
             return 0;
         }
-        #[cfg(target_os = "android")]
-        {
-            let Some(mut w) = bitmap::Locked::new(&env, &wash) else { return 1 };
-            if (w.width, w.height) != (nori_look::cover::WASH_OUT, nori_look::cover::WASH_OUT) {
-                return 1;
-            }
-            // The wash is opaque, so its premultiplied channels are its colour.
-            let mut argb = Vec::with_capacity(w.width * w.height);
-            for y in 0..w.height {
-                argb.extend(w.row_mut(y).chunks_exact(4).map(|px| u32::from(px[3]) << 24 | u32::from(px[0]) << 16 | u32::from(px[1]) << 8 | u32::from(px[2])));
-            }
-            dye.dye_wash(&mut argb);
-            for (y, row) in argb.chunks_exact(w.width).enumerate() {
-                for (px, &c) in w.row_mut(y).chunks_exact_mut(4).zip(row) {
-                    premultiplied(c, px);
-                }
-            }
-            2
-        }
-        #[cfg(not(target_os = "android"))]
-        {
-            let _ = wash;
-            1
-        }
+        1 + jint::from(write_wash(&env, &wash, Wash::Dyed(&dye)))
     })
 }
 
@@ -292,14 +297,7 @@ extern "system" fn eink_seek(position_ms: jlong, duration_ms: jlong) -> jlong {
 
 /// `stage::transport_glyph` as its `TransportGlyph` ordinal.
 extern "system" fn transport_glyph(playing: jboolean, buffering: jboolean, waited: jboolean) -> jint {
-    nori_core::door::door_or(0, || {
-        use nori_core::stage::TransportGlyph;
-        match nori_core::stage::transport_glyph(playing != 0, buffering != 0, waited != 0) {
-            TransportGlyph::Play => 0,
-            TransportGlyph::Pause => 1,
-            TransportGlyph::Spinner => 2,
-        }
-    })
+    nori_core::door::door_or(0, || nori_core::stage::transport_glyph(playing != 0, buffering != 0, waited != 0) as jint)
 }
 
 /// `pages::hero_buttons`, packed by `HeroButtons::pack`.
@@ -344,9 +342,12 @@ impl Pace {
     }
 }
 
-fn pace<'a>(h: jlong) -> Option<&'a mut Pace> {
-    // SAFETY: 0 or a live `seek_pace_new` handle, used only from the main thread (SeekPace.kt).
-    (h != 0).then(|| unsafe { &mut *(h as *mut Pace) })
+fn update_pace<R>(h: jlong, missing: R, update: impl FnOnce(&mut SeekPace) -> R) -> R {
+    // SAFETY: 0 or a live seek_pace_new handle, used only from the main thread (SeekPace.kt).
+    let Some(p) = (unsafe { (h as *mut Pace).as_mut() }) else { return missing };
+    let answer = update(&mut p.pace);
+    p.show();
+    answer
 }
 
 fn pack_times((at, left): (i64, i64)) -> jlong {
@@ -373,31 +374,15 @@ extern "system" fn seek_pace_free(h: jlong) {
 }
 
 extern "system" fn seek_pace_sync(h: jlong, position_ms: jlong, duration_ms: jlong) {
-    nori_core::door::door(|| {
-        if let Some(p) = pace(h) {
-            p.pace.sync(position_ms, duration_ms);
-            p.show();
-        }
-    })
+    nori_core::door::door(|| update_pace(h, (), |p| p.sync(position_ms, duration_ms)))
 }
 
 extern "system" fn seek_pace_hold(h: jlong, bar: jfloat, position_ms: jlong, duration_ms: jlong) {
-    nori_core::door::door(|| {
-        if let Some(p) = pace(h) {
-            p.pace.hold(bar, position_ms, duration_ms);
-            p.show();
-        }
-    })
+    nori_core::door::door(|| update_pace(h, (), |p| p.hold(bar, position_ms, duration_ms)))
 }
 
 extern "system" fn seek_pace_step(h: jlong, position_ms: jlong, duration_ms: jlong, dt_s: jfloat, width_px: jfloat, rate: jfloat) -> jint {
-    nori_core::door::door_or(-1, || {
-        pace(h).map_or(-1, |p| {
-            let wait = p.pace.step(position_ms, duration_ms, dt_s, width_px, rate);
-            p.show();
-            wait
-        })
-    })
+    nori_core::door::door_or(-1, || update_pace(h, -1, |p| p.step(position_ms, duration_ms, dt_s, width_px, rate)))
 }
 
 // ---- lyrics ----
@@ -533,6 +518,23 @@ mod tests {
         let entries = [Play, Pause, Spinner];
         for (playing, buffering, waited, glyph) in [(0, 0, 0, Play), (1, 0, 0, Pause), (0, 1, 0, Pause), (1, 1, 0, Pause), (1, 1, 1, Spinner), (0, 1, 1, Spinner)] {
             assert_eq!(entries[transport_glyph(playing, buffering, waited) as usize], glyph, "{playing} {buffering} {waited}");
+        }
+    }
+
+    #[test]
+    fn both_washes_skip_row_padding() {
+        let stride = WASH_OUT * 4 + 8;
+        let mut bitmap = vec![0xAA; stride * WASH_OUT - 8];
+        let mut pixels: Vec<_> = (0..WASH_OUT * WASH_OUT).map(|i| 0xFF12_0000 | i as u32).collect();
+        let season = nori_look::theme::Season::Spring;
+        let dye = Dye::new(pixels[0], season.palette(false), season.palette(true), false);
+        paint_wash(&mut bitmap, stride, Wash::Cover(pixels.clone()));
+        dye.dye_wash(&mut pixels);
+        paint_wash(&mut bitmap, stride, Wash::Dyed(&dye));
+        for (row, expected) in bitmap.chunks(stride).zip(pixels.as_chunks::<WASH_OUT>().0) {
+            let (rgba, padding) = row.split_at(WASH_OUT * 4);
+            assert!(rgba.as_chunks::<4>().0.iter().map(argb).eq(expected.iter().copied()));
+            assert!(padding.iter().all(|&b| b == 0xAA));
         }
     }
 

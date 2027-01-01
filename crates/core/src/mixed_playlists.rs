@@ -39,43 +39,36 @@ impl Core {
         let c = self.db.lock();
         let mut st = c.prepare_cached("SELECT name, changed_ms FROM mixed_playlists WHERE server=sid() AND id=?1")?;
         let Some((name, changed_ms)) = st.query_row([&id], |r| Ok((r.get(0)?, r.get(1)?))).optional()? else { return Ok(None) };
-        let songs = songs_of(&c, &id)?;
-        let playlist = Playlist {
-            id,
-            name,
-            changed_ms: Some(changed_ms),
-            song_count: Some(songs.len() as u32),
-            duration: songs.iter().fold(0, |n, s| s.duration.saturating_add(n)),
-            cover_art: songs.iter().find_map(|s| s.cover_art.clone()),
-            mixed: true,
-            ..Default::default()
-        };
+        let songs = db::items::mixed_songs(&c, &id)?;
+        let playlist = summary(id, name, changed_ms, &songs);
         Ok(Some(PlaylistDetail::new(playlist, songs)))
     }
 
     /// A new playlist of nori's own named `name`, holding `songs`.
     pub fn mixed_playlist_create(&self, name: String, songs: Vec<Song>) -> Result<Playlist> {
+        let mut c = self.db.lock();
+        let tx = c.transaction()?;
+        let changed_ms = db::now_ms();
         // The number keeps the list's tie order within a millisecond. The suffix keeps a reused
         // number from picking up a deleted playlist's saved order, or another profile's.
-        let id: String = self.db.lock().query_one(
+        let id: String = tx.query_one(
             "INSERT INTO mixed_playlists(server, id, name, changed_ms)
              SELECT sid(), (coalesce(max(CAST(id AS INTEGER)), 0) + 1) || '-' || hex(randomblob(16)), ?1, ?2
              FROM mixed_playlists WHERE server=sid() RETURNING id",
-            params![name, db::now_ms()],
+            params![name, changed_ms],
             |r| r.get(0),
         )?;
-        self.mixed_playlist_add(id.clone(), songs)?;
-        Ok(self.mixed_playlist(id)?.map(|d| d.playlist).unwrap_or_default())
+        db::items::append_mixed(&tx, &id, &songs)?;
+        tx.commit()?;
+        let playlist = summary(id.clone(), name, changed_ms, &songs);
+        self.mixed.lock().insert(id, playlist.clone());
+        Ok(playlist)
     }
 
     /// `songs` added at the end of nori's own playlist `id`.
     pub fn mixed_playlist_add(&self, id: String, songs: Vec<Song>) -> Result<()> {
         self.mixed_playlist_change(&id, |c| {
-            let end: i64 = c.query_row("SELECT coalesce(max(at) + 1, 0) FROM mixed_playlist_songs WHERE server=sid() AND playlist=?1", [&id], |r| r.get(0))?;
-            let mut add = c.prepare_cached("INSERT INTO mixed_playlist_songs(server, playlist, at, song) VALUES(sid(), ?1, ?2, ?3)")?;
-            for (at, song) in (end..).zip(&songs) {
-                add.execute(params![id, at, serde_json::to_string(song).unwrap_or_default()])?;
-            }
+            db::items::append_mixed(c, &id, &songs)?;
             Ok(true)
         }).map(drop)
     }
@@ -118,7 +111,13 @@ impl Core {
 impl Core {
     /// The songs of nori's own playlist `id`, by key.
     pub(crate) fn mixed_playlist_keys(&self, id: &str) -> Vec<crate::ItemKey> {
-        songs_of(&self.db.lock(), id).unwrap_or_default().iter().map(crate::Keyed::key).collect()
+        let c = self.db.lock();
+        let keys = || {
+            let mut st = c.prepare_cached("SELECT source, song_id FROM mixed_playlist_songs WHERE server=sid() AND playlist=?1 AND song_id IS NOT NULL ORDER BY at")?;
+            let rows = st.query_map([id], |r| db::key_of(r, 0))?;
+            db::decoded(rows, "mixed playlist keys")
+        };
+        keys().unwrap_or_default()
     }
 
     /// Check the positions shown by the client and edit them in the same transaction. A missing
@@ -126,19 +125,25 @@ impl Core {
     pub(crate) fn mixed_playlist_row(&self, id: &str, from: u32, to: Option<u32>, shown: Option<&[String]>) -> Result<bool> {
         self.mixed_playlist_change(id, |c| {
             let Some(to) = to else {
-                let Some((at, _)) = rows_of(c, id, from, from, shown)?.pop() else { return Ok(false) };
+                let Some(at) = places_of(c, id, from, from, shown)?.pop() else { return Ok(false) };
                 c.execute("DELETE FROM mixed_playlist_songs WHERE server=sid() AND playlist=?1 AND at=?2", params![id, at])?;
                 return Ok(true);
             };
-            let (first, last) = (from.min(to), from.max(to));
-            let (ats, mut songs): (Vec<i64>, Vec<String>) = rows_of(c, id, first, last, shown)?.into_iter().unzip();
-            if !crate::menus::move_row(&mut songs, (from - first) as usize, (to - first) as usize) {
-                return Ok(false);
+            let mut ats = places_of(c, id, from.min(to), from.max(to), shown)?;
+            if from > to {
+                ats.reverse();
             }
-            let mut put = c.prepare_cached("UPDATE mixed_playlist_songs SET song=?3 WHERE server=sid() AND playlist=?1 AND at=?2")?;
-            for (at, song) in ats.iter().zip(&songs) {
-                put.execute(params![id, at, song])?;
+            let Some((&start, neighbors)) = ats.split_first() else { return Ok(false) };
+            // Park the moving row outside the nonnegative positions. Slide
+            // each neighbor into the vacancy, leaving unreadable rows alone.
+            let mut put = c.prepare_cached("UPDATE mixed_playlist_songs SET at=?3 WHERE server=sid() AND playlist=?1 AND at=?2")?;
+            let mut hole = start;
+            put.execute(params![id, hole, -1])?;
+            for &at in neighbors {
+                put.execute(params![id, at, hole])?;
+                hole = at;
             }
+            put.execute(params![id, -1, hole])?;
             Ok(true)
         })
     }
@@ -158,44 +163,44 @@ impl Core {
     }
 }
 
-/// Songs `first` to `last` of nori's own playlist `id` as kept, or none if the positions are missing
-/// or stale. Removing a song leaves a hole in `at`. A row [`songs_of`] can't read is not counted.
-fn rows_of(c: &rusqlite::Connection, id: &str, first: u32, last: u32, shown: Option<&[String]>) -> rusqlite::Result<Vec<(i64, String)>> {
-    let (first, last) = (first as usize, last as usize);
-    // A later copy can slide into a removed song's place. Check through the last copy of
-    // either endpoint, without reading the rest of the playlist for an edit near the top.
-    let through = if let Some(ids) = shown {
-        let Some(end) = ids.get(last) else { return Ok(Vec::new()) };
-        ids.iter().rposition(|id| id == end || id == &ids[first]).unwrap_or(last)
-    } else {
-        last
+/// The positions of songs `first` to `last` of nori's own playlist `id`, or none if some are missing
+/// or stale. Removing a song leaves a hole in `at`. A row this version can't read is not counted.
+fn places_of(c: &rusqlite::Connection, id: &str, first: u32, last: u32, shown: Option<&[String]>) -> rusqlite::Result<Vec<i64>> {
+    // A later copy can slide into a removed song's place. Check from the top through the last copy
+    // of either endpoint, without reading the rest of the playlist for an edit near the top.
+    let (start, through) = match shown {
+        Some(ids) => {
+            let Some(end) = ids.get(last as usize) else { return Ok(Vec::new()) };
+            (0, ids.iter().rposition(|id| id == end || id == &ids[first as usize]).map_or(last, |n| n as u32))
+        }
+        None => (first, last),
     };
-    let mut st = c.prepare_cached("SELECT at, song FROM mixed_playlist_songs WHERE server=sid() AND playlist=?1 ORDER BY at")?;
-    let mut rows = st.query([id])?;
-    let (mut found, mut n) = (Vec::new(), 0);
-    while n <= through {
-        let Some(r) = rows.next()? else { return Ok(Vec::new()) };
-        let Ok(song) = r.get_ref(1)?.as_str() else { continue };
-        let Ok(parsed) = serde_json::from_str::<Song>(song) else { continue };
-        if let Some(ids) = shown {
-            let key = crate::ItemKey { source: parsed.source, id: parsed.id };
-            if key.text().as_ref() != ids[n].as_str() {
+    let mut ats = db::items::mixed_positions(c, id, start, through)?;
+    if ats.len() <= (through - start) as usize {
+        return Ok(Vec::new());
+    }
+    if let Some(ids) = shown {
+        let mut key = c.prepare_cached("SELECT source, song_id FROM mixed_playlist_songs WHERE server=sid() AND playlist=?1 AND at=?2")?;
+        for (at, shown) in ats.iter().zip(ids) {
+            if key.query_row(params![id, at], |r| db::key_of(r, 0))?.text() != shown.as_str() {
                 return Ok(Vec::new());
             }
         }
-        if n >= first && n <= last {
-            found.push((r.get(0)?, song.to_string()));
-        }
-        n += 1;
     }
-    Ok(found)
+    Ok(ats.drain((first - start) as usize..=(last - start) as usize).collect())
 }
 
-/// nori's own playlist `id`'s songs, in order.
-fn songs_of(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<Vec<Song>> {
-    let mut st = c.prepare_cached("SELECT song FROM mixed_playlist_songs WHERE server=sid() AND playlist=?1 ORDER BY at")?;
-    let songs = st.query_map([id], |r| r.get::<_, String>(0))?.filter_map(|j| serde_json::from_str::<Song>(&j.ok()?).ok()).map(Song::dressed).collect();
-    Ok(songs)
+fn summary(id: String, name: String, changed_ms: i64, songs: &[Song]) -> Playlist {
+    Playlist {
+        id,
+        name,
+        changed_ms: Some(changed_ms),
+        song_count: Some(songs.len() as u32),
+        duration: songs.iter().fold(0, |n, s| s.duration.saturating_add(n)),
+        cover_art: songs.iter().find_map(|s| s.cover_art.clone()),
+        mixed: true,
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
@@ -329,11 +334,11 @@ mod tests {
             let other = core.mixed_playlist_create("Other".into(), (0..5).map(|i| song(&format!("o{i}"), None)).collect()).unwrap().id;
             let mut list: Vec<String> = (0..12).map(|i| format!("s{i}")).collect();
             let id = core.mixed_playlist_create("Both".into(), list.iter().map(|s| song(s, Some("yt"))).collect()).unwrap().id;
-            let unreadable = [(0, ""), (5, "{"), (11, r#"{"duration":"long"}"#)];
-            for (at, json) in unreadable {
+            let unreadable = ["", "{", r#"{"duration":"long"}"#];
+            for (at, bytes) in [0, 5, 11].into_iter().zip(unreadable) {
                 core.db.lock().execute("UPDATE mixed_playlist_songs SET at=at+100 WHERE playlist=?1 AND at>=?2", params![id, at]).unwrap();
                 core.db.lock().execute("UPDATE mixed_playlist_songs SET at=at-99 WHERE playlist=?1 AND at>=100", [&id]).unwrap();
-                core.db.lock().execute("INSERT INTO mixed_playlist_songs(server, playlist, at, song) VALUES(sid(), ?1, ?2, ?3)", params![id, at, json]).unwrap();
+                core.db.lock().execute("INSERT INTO mixed_playlist_songs(server, playlist, at, unreadable) VALUES(sid(), ?1, ?2, ?3)", params![id, at, bytes.as_bytes()]).unwrap();
             }
             for step in 0..200 {
                 // Up to two places past the end.
@@ -377,9 +382,9 @@ mod tests {
             let c = core.db.lock();
             let kept: i64 = c.query_row("SELECT count(*) FROM mixed_playlist_songs WHERE playlist=?1", [&id], |r| r.get(0)).unwrap();
             assert_eq!(kept as usize, list.len() + unreadable.len());
-            for (at, json) in unreadable {
-                let raw: String = c.query_row("SELECT song FROM mixed_playlist_songs WHERE playlist=?1 AND at=?2", params![id, at], |r| r.get(0)).unwrap();
-                assert_eq!(raw, json, "seed {seed}, row {at}");
+            for (at, bytes) in [0, 5, 11].into_iter().zip(unreadable) {
+                let raw: Vec<u8> = c.query_row("SELECT unreadable FROM mixed_playlist_songs WHERE playlist=?1 AND at=?2", params![id, at], |r| r.get(0)).unwrap();
+                assert_eq!(raw, bytes.as_bytes(), "seed {seed}, row {at}");
             }
         }
     }

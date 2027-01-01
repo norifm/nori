@@ -325,7 +325,7 @@ struct Hero: View {
         if !item.external, kindName == "album" || kindName == "artist" || seals, Nori.shared.rules.stars || seals {
             Seal(item: item, side: 48)
         } else if Nori.shared.rules.account, ["mix", "genre", "decade"].contains(kindName), (page.head["count"] as? Int ?? 0) > 0 {
-            GlyphButton(glyph: Iconoir.plusCircle, label: Say.saveAsPlaylist, side: 48) {
+            GlyphButton(glyph: Iconoir.plusCircle, label: L("Save as playlist"), side: 48) {
                 let (list, name) = (page.list, page.name)
                 off({ takeAction(nori_ios_save_list(list, name)) }) { (r: Result<String, BridgeFailure>) in
                     switch r {
@@ -342,7 +342,7 @@ struct Hero: View {
     /// What the whole list offers (`nori_ios_page_actions`).
     private var actions: some View {
         let flag: Int32 = page.head[page.kind == NORI_PAGE_PLAYLIST ? "imported" : "refreshable"] as? Bool == true ? 1 : 0
-        let lines = page.sections.isEmpty ? [] : takenJSON(nori_ios_page_actions(page.list, page.kind, flag, page.arg)) as? [[String: Int]] ?? []
+        let lines = page.sections.isEmpty ? [] : takenValue(nori_ios_page_actions(page.list, page.kind, flag, page.arg)) as? [[String: Int]] ?? []
         return HStack(spacing: 0) {
             if page.head["m3u"] as? Bool == true, !page.sections.isEmpty { button(Iconoir.download, L("Save M3U"), saveM3u) }
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in action(line) }
@@ -356,14 +356,14 @@ struct Hero: View {
             let act = line["act"] ?? 0, n = line["n"] ?? 0
             let run = { Downloading.run(Int32(act), n: n) { .success(Int(nori_ios_download_act(list, $0))) } }
             if act == 3 { StopRing(fill: arriving, side: 48, stop: run) } else { button(act == 2 ? Iconoir.checkCircle : Iconoir.download, Say.downloadEntry(act, n), run) }
-        case 1: button(Iconoir.download, Say.downloadEverything) { Downloading.run(0, n: 0) { takeAction(nori_ios_collection_download_act(NORI_PAGE_ARTIST, arg, $0)) } }
+        case 1: button(Iconoir.download, L("Download everything")) { Downloading.run(0, n: 0) { takeAction(nori_ios_collection_download_act(NORI_PAGE_ARTIST, arg, $0)) } }
         case 2: button(Iconoir.playlist, Say.addToQueue) { if kindName == "artist" { nori_ios_enqueue_collection(kind, arg, 0) } else { nori_ios_enqueue_list(list, -1, 0) } }
-        case 3: button(Iconoir.refresh, Say.newMix) { off({ nori_ios_mix_refresh(arg) }) { page.reload() } }
+        case 3: button(Iconoir.refresh, L("New mix")) { off({ nori_ios_mix_refresh(arg) }) { page.reload() } }
         case 4 where kind == NORI_PAGE_SMART: button(Iconoir.editPencil, Say.editPlaylist) { open(.smartEditor(arg)) }
         case 4: button(Iconoir.editPencil, Say.editPlaylist) { sheet(.editPlaylist(page.head)) }
         case 5: button(Iconoir.sparks, Say.instantMix) { nori_ios_play_artist_mix(arg) }
         case 6: button(Iconoir.refreshDouble, Say.sync, sync)
-        case 7: button(Iconoir.shareIos, Say.share) { sheet(.share(Sharing(title: page.name, line: page.head["s"] as? String ?? "", cover: page.cover) { [name = page.name] in taken(nori_ios_page_share(kind, arg, name, $0, $1, $2)) })) }
+        case 7: button(Iconoir.shareIos, Say.share) { sheet(.share(Sharing(title: page.name, line: page.head["s"] as? String ?? "", cover: page.cover) { [name = page.name] in takeAction(nori_ios_page_share(kind, arg, name, $0, $1, $2)) })) }
         default: EmptyView()
         }
     }
@@ -401,7 +401,7 @@ struct Hero: View {
                 Nori.shared.say(Say.synced(added: d["added"] as? Int ?? 0, removed: d["removed"] as? Int ?? 0))
                 page.reload()
                 if (d["ask"] as? Int ?? 0) > 0 { open(.importReview("")) }
-            case .success(let d): if d["kind"] as? String == "unreadable" { Nori.shared.say(Say.syncUnreadable) }
+            case .success(let d): if d["kind"] as? String == "unreadable" { Nori.shared.say(L("Its link no longer shows this playlist")) }
             case .failure(let e): Nori.shared.say(Say.failure(e, during: Say.couldNotSync))
             }
         }

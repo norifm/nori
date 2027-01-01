@@ -157,7 +157,7 @@ fn measured(rgba: &[u8], w: usize, h: usize) -> CoverColours {
 /// The cover is measured at this size: enough for its colors, cheap to decode.
 const MEASURED_PX: u32 = 128;
 
-/// Measures cover `id`'s page colors; the answer comes to the page callback with `token` as JSON:
+/// Measures cover `id`'s page colors. The page callback borrows the result for `token` with fields
 /// `page`, `surface`, `ink`, `quiet`, `accent`, `hairline` (ARGB), and the dissolve from the picture
 /// into the page, `edge` and `mid` at `stops`; the iPhone's also has the page's whole `table`
 /// (`dress`) and its `wash` (`phone::player::wash`). An empty object for a cover that does not load.
@@ -171,7 +171,7 @@ pub unsafe extern "C" fn nori_ios_cover_look(token: u64, id: *const c_char, ligh
         let (light, dark) = unsafe { (Palette::from(&*light), Palette::from(&*dark)) };
         crate::pages::request(token, c_text(id), MEASURED_PX, |_| {}, move |image| {
             // None says so too: the asker waits for an answer.
-            let Some(image) = image else { return crate::pages::send(token, &json!({})) };
+            let Some(image) = image else { return crate::pages::send(token, json!({})) };
             let c = measured(&image.pixels, image.width as usize, image.height as usize);
             let t = cover_page(&c, light, dark, dark_theme != 0);
             let mut v = json!({
@@ -181,7 +181,7 @@ pub unsafe extern "C" fn nori_ios_cover_look(token: u64, id: *const c_char, ligh
             });
             v["table"] = json!(t.as_slice());
             v["wash"] = crate::phone::player::wash(c, light, dark, dark_theme != 0);
-            crate::pages::send(token, &v);
+            crate::pages::send(token, v);
         });
     })
 }

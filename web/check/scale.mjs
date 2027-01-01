@@ -90,7 +90,7 @@ try {
   await page.goto(`http://localhost:${port}/`);
   await signIn(page, 60000);
   // The profile opened, the page starts over once; then the library is read.
-  const songs = `(async () => (JSON.parse(await window.ask("read", JSON.stringify({ kind: "songs", sort: JSON.parse(await window.ask("song_sort")).name, reversed: false, favorites: false, filter: {} }))).songs ?? []).length)()`;
+  const songs = `(async () => ((await window.read({ kind: "songs", sort: window.unpack(await window.ask("collection_order", "songs")).name, reversed: false, favorites: false, filter: {} })).songs ?? []).length)()`;
   let read = 0;
   for (let i = 0; i < 120 && read < Math.min(N, 200); i++) {
     await new Promise((r) => setTimeout(r, 1000));
@@ -169,7 +169,7 @@ try {
   }
   // The playlist played, its queue opened beside.
   await page.evaluate(() => [...document.querySelectorAll("main button")].find((b) => b.getAttribute("aria-label") === "Play" || b.textContent.trim() === "Play").click());
-  await page.waitForFunction(async () => JSON.parse(await window.ask("now"))?.playing, { timeout: 60000, polling: 100 }).catch(() => console.log("nothing plays"));
+  await page.waitForFunction(async () => (await window.now())?.playing, { timeout: 60000, polling: 100 }).catch(() => console.log("nothing plays"));
   await measure("queue", `document.querySelector("#bar [data-pane=queue]").click()`, `document.querySelectorAll("#queue .row").length > 0`, "#queue");
   // The next song, and one taken out: every row's place changes.
   await measure("next song", `window.ask("next")`, `document.querySelector("#queue .current")?.dataset.at === "1"`, "#queue");

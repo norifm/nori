@@ -3,7 +3,7 @@ use super::*;
 
 /// The two songs on one beat, the incoming one counted in half or double time where that brings it nearer. A tempo gap too
 /// wide for one of them is shared out.
-pub(super) fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short_cause: &str, must_lock: bool, collect: bool) -> Result<Matched, String> {
+pub(super) fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, short: Option<Short>, must_lock: bool, collect: bool) -> Result<Matched, Miss> {
     let (bpm_a, bpm_b) = (bpm_with_tag(a.bpm, s.out_tag_bpm), bpm_with_tag(b.bpm, s.in_tag_bpm));
     let b_bpm = fold(bpm_a, bpm_b);
     let mut ratio = if bpm_a > 0.0 && b_bpm > 0.0 && bpm_a.is_finite() && b_bpm.is_finite() { bpm_a / b_bpm } else { 1.0 };
@@ -26,14 +26,14 @@ pub(super) fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: 
         None
     };
     if pct > alone + 1e-9 && split.is_none() {
-        return Err(format!("tempo gap {pct:.1} % over the {max_pct:.1} % limit"));
+        return Err(Miss::Rejected(format!("tempo gap {pct:.1} % over the {max_pct:.1} % limit")));
     }
     if (ratio - 1.0).abs() < 0.0005 {
         ratio = 1.0;
     }
     let bpb = bar_beats(a);
     if bar_beats(b) != bpb {
-        return Err(format!("metres differ ({}/4 against {}/4)", bpb, bar_beats(b)));
+        return Err(Miss::Rejected(format!("metres differ ({}/4 against {}/4)", bpb, bar_beats(b))));
     }
     let beat_a = 60_000.0 / bpm_a;
     let bar = bpb as f64 * beat_a;
@@ -49,7 +49,7 @@ pub(super) fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: 
         FAR_BARS
     } else if mild_clash {
         prof.most_bars[2]
-    } else if !short_cause.is_empty() || dist == Some(2) {
+    } else if short.is_some() || dist == Some(2) {
         prof.most_bars[1]
     } else {
         prof.most_bars[0]
@@ -62,7 +62,7 @@ pub(super) fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: 
     }
     let windows = drop_aligned(a, b, room, bpm_b, &k);
     if windows.is_empty() {
-        return Err("no bar-aligned window fits".into());
+        return Err(Miss::Rejected("no bar-aligned window fits".into()));
     }
     // The windows best first, each finished and locked to the beats; one that has to follow them beat by beat costs
     // for how far its tempo strays. A window scores no more finished than laid out, so the search stops at the first
@@ -71,7 +71,7 @@ pub(super) fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: 
     let mut best: Option<(bool, f64, Matched)> = None;
     let mut waits = last_line::Runner::new(a, s);
     let mut second = second::Runner::new(b);
-    let mut why = String::new();
+    let mut why = None;
     // Where the beats parted: a window over the same stretch at the same places parts there too.
     let mut parted: Vec<&Window> = Vec::new();
     // What a window may be worth at most, however well it turns out to sound.
@@ -101,7 +101,7 @@ pub(super) fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: 
     };
     for w in windows.iter().take(WINDOWS_TRIED) {
         if most_of(w) <= over {
-            why = BEHIND.into();
+            why = Some(Miss::Behind);
             continue;
         }
         if best.as_ref().is_some_and(|b| b.0 && b.1 >= most_of(w)) {
@@ -118,7 +118,7 @@ pub(super) fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: 
         if parted.iter().any(same) {
             continue;
         }
-        match finish_window(a, b, room, s, &k, w, short_cause) {
+        match finish_window(a, b, room, s, &k, w, short) {
             Ok(p) => {
                 let (shared, cut_s) = limits(w);
                 let (cut, overlap) = ((sung_cut_s(&p, a, s.style) - cut_s).max(0.0), (both_sing_s(&p, a, b, s) - shared).max(0.0));
@@ -138,7 +138,7 @@ pub(super) fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: 
                     continue;
                 }
                 if most <= over {
-                    why = BEHIND.into();
+                    why = Some(Miss::Behind);
                     continue;
                 }
                 let sound = side(w, &p, cut);
@@ -156,21 +156,25 @@ pub(super) fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: 
                 if e.starts_with(warp::DRIFT) {
                     parted.push(w);
                 }
-                if why.is_empty() {
-                    why = e;
-                }
+                why.get_or_insert(Miss::Rejected(e));
             }
         }
     }
-    let mut m = best.map(|b| b.2).ok_or(why)?;
+    let mut m = best.map(|b| b.2).ok_or_else(|| why.unwrap_or_else(|| Miss::Rejected("no bar-aligned window fits".into())))?;
     m.waits = waits.beside(&m.plan, |w, p, cut| side(w, p, cut).cost);
     m.second = second.others(a).into_iter().map(|t| Matched { shortlisted: false, ..made(t.w, t.worth, Some(t.is.heard.cost()), t.plan) }).collect();
     if let Some(top) = m.second.iter_mut().max_by(|x, y| x.worth.total_cmp(&y.worth)) { top.shortlisted = true; }
     Ok(m)
 }
 
-/// Why there is no mix where another one is better than any here could be ([`Room::over`]).
-pub(super) const BEHIND: &str = "another mix is better";
+/// Why there is no mix.
+#[derive(Debug)]
+pub(super) enum Miss {
+    /// Another one is better than any here could be ([`Room::over`]).
+    Behind,
+    /// What is wrong with it, for the log.
+    Rejected(String),
+}
 
 /// What a DJ's mix `p` costs for how the next song's tempo moves.
 pub(super) fn tempo_cost(p: &TransitionPlan) -> f64 {
@@ -367,7 +371,7 @@ pub(super) const WINDOWS_TRIED: usize = 60;
 pub(super) const WARP_COST_PER_PCT: f64 = 0.03;
 
 /// Window `w` under `k`, finished: locked, met halfway when `k` says so.
-pub(super) fn finish_window(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, k: &Lock, w: &Window, short_cause: &str) -> Result<TransitionPlan, String> {
+pub(super) fn finish_window(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings, k: &Lock, w: &Window, short: Option<Short>) -> Result<TransitionPlan, String> {
     let (pct, out_dur) = (k.pct, room.out_dur);
     let ending = Ending::of(a, out_dur);
     let left = ending.exit < ending.music_end && (w.out_at(w.swap) - ending.exit).abs() <= 0.5 * k.beat;
@@ -390,7 +394,7 @@ pub(super) fn finish_window(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s:
         &looped,
         if neutral { "run-up without chords" } else { "" },
     ];
-    let mut p = finish_beat_matched(a, b, s, k, w, short_cause, &bits)?;
+    let mut p = finish_beat_matched(a, b, s, k, w, short, &bits)?;
     let cued = p.in_start_ms - b.silence_start_ms > MAX_SKIP_MS && cues_past(b, p.in_start_ms as f64);
     if !cued && sings_before(b, p.in_start_ms as f64) && p.in_start_ms > b.silence_start_ms {
         return Err("the beat lock cuts the first line".into());
@@ -473,7 +477,7 @@ pub(super) fn stretched_singing(p: &TransitionPlan, a: &TrackAnalysis, room: Roo
     stretched.into_iter().flatten().filter(|x| *x > if room.loose { LOOSE_STRETCH_PCT } else { SUNG_STRETCH_PCT }).reduce(f64::max)
 }
 
-pub(super) fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings, k: &Lock, w: &Window, short_cause: &str, notes: &[&str]) -> Result<TransitionPlan, String> {
+pub(super) fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings, k: &Lock, w: &Window, short: Option<Short>, notes: &[&str]) -> Result<TransitionPlan, String> {
     let room = k.room;
     let dur_ms = w.dur.round() as i64;
     let met = (w.swap.round() as i64).clamp(0, dur_ms);
@@ -625,8 +629,8 @@ pub(super) fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &Auto
         bits.push("keys clash: short".to_string());
     } else if k.dist == Some(2) {
         bits.push("keys stretch: filter-open".to_string());
-    } else if !short_cause.is_empty() {
-        bits.push(format!("short ({short_cause})"));
+    } else if let Some(short) = short {
+        bits.push(format!("short ({})", short.cause()));
     } else if k.dist == Some(0) {
         bits.push("same key".to_string());
     } else if k.dist == Some(1) {

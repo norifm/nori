@@ -6,8 +6,16 @@ use crate::browse::{AlbumSort, Decade, GenreTile, LibrarySection, LibrarySort, T
 use crate::cache_policy::{Page, Read};
 use crate::client::Client;
 use crate::{db, Core, Result};
+use rusqlite::{params_from_iter, OptionalExtension};
 
 pub use nori_library::overview::*;
+
+/// Exclude at most one shelf of ids. SQLite accepts an empty NOT IN list.
+fn shelf_slots(count: usize) -> String {
+    let mut slots = "?,".repeat(count);
+    slots.pop();
+    slots
+}
 
 /// Songs of a genre or decade, grouped: its name as tagged, songs, a cover (the genre page's own,
 /// `browse::GENRE_COVER`), last listen, plays, and its albums for the mosaic ([`mosaic`]).
@@ -49,7 +57,7 @@ struct Alike {
     album: Option<String>,
     year: i64,
     genre: Option<String>,
-    genres: Option<String>,
+    genres: Option<Vec<u8>>,
     songs: u32,
     cover: Option<String>,
 }
@@ -71,7 +79,7 @@ fn albums_listed(sort: LibrarySort) -> AlbumSort {
     }
 }
 
-/// The songs list order that heads the songs shelf in `sort` (a `browse::SONG_SORTS` key), and whether it
+/// The songs list order that heads the songs shelf in `sort`, and whether it
 /// runs from the most; None for a shuffle.
 fn songs_listed(sort: LibrarySort) -> Option<(&'static str, bool)> {
     match sort {
@@ -298,24 +306,34 @@ impl Core {
         let mut found: Vec<(i64, crate::Album)> = Vec::new();
         {
             let mut st = c.prepare_cached(&format!("SELECT {} FROM items i WHERE {rows} AND kind={} AND id=?1", db::items::ALBUM, db::ItemKind::Album as i64))?;
-            for &(at, id) in &played {
+            let mut decoded = db::Undecodable::new("albums");
+            for (at, id) in played {
                 // Albums played at the same moment go by name, so all of those are looked at.
                 if found.len() >= OVERVIEW_SHELF && found.last().is_some_and(|f| f.0 != at) {
                     break;
                 }
-                found.extend(db::decoded(st.query_map([id], |r| db::items::album(r, 0))?, "albums")?.into_iter().map(|a| (at, a)));
+                if let Some(album) = decoded.kept(st.query_row([id], |r| db::items::album(r, 0)).optional())?.flatten() {
+                    found.push((at, album));
+                }
             }
         }
         found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| db::natural_cmp(&a.1.name, &b.1.name)));
         let mut albums: Vec<_> = found.into_iter().map(|(_, a)| a).take(OVERVIEW_SHELF).collect();
         if albums.len() < OVERVIEW_SHELF {
-            let ids = serde_json::to_string(&played.iter().map(|p| p.1).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into());
+            // Only indexed albums can turn up again, even if the history has thousands of missing ids.
             let mut st = c.prepare_cached(&format!(
-                "SELECT {} FROM items i WHERE {rows} AND kind={} AND id NOT IN (SELECT value FROM json_each(?1)) ORDER BY name_key LIMIT ?2",
+                "SELECT {} FROM items i WHERE {rows} AND kind={} AND id NOT IN ({}) ORDER BY name_key",
                 db::items::ALBUM,
-                db::ItemKind::Album as i64
+                db::ItemKind::Album as i64,
+                shelf_slots(albums.len())
             ))?;
-            albums.extend(db::decoded(st.query_map(rusqlite::params![ids, (OVERVIEW_SHELF - albums.len()) as u32], |r| db::items::album(r, 0))?, "albums")?);
+            let ids = params_from_iter(albums.iter().map(|a| &a.id));
+            let mut rest = st.query(ids)?;
+            let mut decoded = db::Undecodable::new("albums");
+            while albums.len() < OVERVIEW_SHELF {
+                let Some(row) = rest.next()? else { break };
+                albums.extend(decoded.kept(db::items::album(row, 0))?);
+            }
         }
         Ok(albums)
     }
@@ -325,25 +343,31 @@ impl Core {
     fn songs_played_last(&self) -> Result<Vec<crate::Song>> {
         const { assert!(OVERVIEW_SHELF <= crate::browse::LATEST_SONGS) };
         let history = self.recent(true)?;
-        let rows: Vec<i64> = history.latest.iter().map(|s| s.1).take(OVERVIEW_SHELF).collect();
+        let rows = &history.latest[..history.latest.len().min(OVERVIEW_SHELF)];
         let selection = self.indexed_song_rows();
         let c = self.db.lock();
         let mut songs = Vec::with_capacity(OVERVIEW_SHELF);
         {
             let mut st = c.prepare_cached(&format!("SELECT {} FROM items i WHERE {selection} AND rowid=?1", db::items::SONG))?;
-            for row in &rows {
-                songs.extend(db::decoded(st.query_map([row], |r| db::items::song(r, 0))?, "songs")?);
+            let mut decoded = db::Undecodable::new("songs");
+            for &(_, row) in rows {
+                songs.extend(decoded.kept(st.query_row([row], |r| db::items::song(r, 0)).optional())?.flatten());
             }
         }
         if rows.len() < OVERVIEW_SHELF {
+            // Sort just the row numbers. Even if every played song recurs, one shelf has enough candidates.
             let mut st = c.prepare_cached(&format!(
-                "SELECT {} FROM items i WHERE {} AND kind={} AND i.rowid NOT IN (SELECT value FROM json_each(?1)) ORDER BY i.rowid DESC LIMIT ?2",
+                "SELECT {} FROM items i WHERE i.rowid IN
+                 (SELECT i.rowid FROM items i WHERE {} AND kind={} ORDER BY i.rowid DESC LIMIT {OVERVIEW_SHELF})
+                 AND i.rowid NOT IN ({}) ORDER BY i.rowid DESC LIMIT {}",
                 db::items::SONG,
                 selection,
-                db::ItemKind::Song as i64
+                db::ItemKind::Song as i64,
+                shelf_slots(rows.len()),
+                OVERVIEW_SHELF - rows.len()
             ))?;
-            let known = serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into());
-            songs.extend(db::decoded(st.query_map(rusqlite::params![known, (OVERVIEW_SHELF - rows.len()) as u32], |r| db::items::song(r, 0))?, "songs")?);
+            let known = params_from_iter(rows.iter().map(|s| s.1));
+            songs.extend(db::decoded(st.query_map(known, |r| db::items::song(r, 0))?, "songs")?);
         }
         Ok(songs)
     }
@@ -371,12 +395,12 @@ impl Core {
             let mut st = c.prepare_cached(&sql)?;
             let rows = st.query_map([], |r| {
                 let text = |at: usize| Ok::<_, rusqlite::Error>(r.get_ref(at)?.as_str_or_null()?);
-                let (album, year, genre, genres, cover) = (text(0)?, text(1)?, text(2)?, text(3)?, text(4)?);
-                let a = alike.of(&[album, year, genre, genres], || Alike {
+                let (album, year, genre, genres, cover) = (text(0)?, text(1)?, text(2)?, r.get_ref(3)?.as_blob().ok(), text(4)?);
+                let a = alike.of(&[album, year, genre], genres, || Alike {
                     album: album.map(String::from),
                     year: year.and_then(|y| y.parse().ok()).unwrap_or(0),
                     genre: genre.map(String::from),
-                    genres: genres.map(String::from),
+                    genres: genres.map(Vec::from),
                     songs: 0,
                     cover: None,
                 });
@@ -395,20 +419,15 @@ impl Core {
             let year = a.year.to_string();
             let (last, plays) = listens
                 .as_ref()
-                .and_then(|h| h.alike.get(&[a.album.as_deref(), Some(&year), a.genre.as_deref(), a.genres.as_deref()]).copied())
+                .and_then(|h| h.alike.get(&[a.album.as_deref(), Some(&year), a.genre.as_deref()], a.genres.as_deref()).copied())
                 .unwrap_or_default();
             let plays = if sort == LibrarySort::Recent { 0 } else { plays };
             let add = |groups: &mut Groups, name: String| groups.entry(name.to_lowercase()).or_insert_with(|| Grouped { name, ..Default::default() }).add(a, last, plays);
             if a.year > 0 {
                 add(&mut decades, (a.year / 10 * 10).to_string());
             }
-            // Every one of `genres`, else `genre` ([`db::items::EACH_GENRE`]).
-            let each = match &a.genres {
-                Some(json) => serde_json::from_str::<Vec<String>>(json).unwrap_or_default(),
-                None => a.genre.iter().cloned().collect(),
-            };
-            for name in each.into_iter().filter(|g| !g.is_empty()) {
-                add(&mut genres, name);
+            for name in db::items::genres(a.genre.as_deref(), a.genres.as_deref()).filter(|g| !g.is_empty()) {
+                add(&mut genres, name.into());
             }
         }
         Ok([genres, decades])
@@ -535,11 +554,23 @@ mod tests {
                 }
             }
             db::index(&mut core.db.lock(), &[], &albums, &songs).unwrap();
+            // The reference query counts the original tags, independently of their storage.
+            {
+                let c = core.db.lock();
+                c.execute_batch("CREATE TEMP TABLE IF NOT EXISTS tags(song TEXT, genre TEXT); DELETE FROM tags;").unwrap();
+                let mut insert = c.prepare("INSERT INTO tags VALUES(?1, ?2)").unwrap();
+                for song in &songs {
+                    let tags = if song.genres.is_empty() { song.genre.as_slice() } else { &song.genres };
+                    for tag in tags {
+                        insert.execute([&song.id, tag]).unwrap();
+                    }
+                }
+            }
             for sort in [LibrarySort::Favorite, LibrarySort::Recent, LibrarySort::Frequent, LibrarySort::ByName] {
                 let last = if sort == LibrarySort::ByName { "0".into() } else { format!("max({})", crate::browse::SONG_LAST_PLAYED) };
                 let plays = if matches!(sort, LibrarySort::Favorite | LibrarySort::Frequent) { format!("sum({SONG_PLAYS})") } else { "0".into() };
                 let [genres, decades] = core.groups(sort).unwrap();
-                for (got, key, also, keeps) in [(genres, "genre_each.value", format!(", {}", db::items::EACH_GENRE), "g <> ''"), (decades, "(year / 10) * 10", String::new(), "year > 0")] {
+                for (got, key, also, keeps) in [(genres, "tags.genre", " JOIN tags ON tags.song=i.id", "g <> ''"), (decades, "(year / 10) * 10", "", "year > 0")] {
                     let sql = format!("SELECT CAST({key} AS TEXT) AS g, count(*), max(cover_art), {last}, {plays} FROM items i{also} WHERE i.server=sid() AND kind=2 AND {keeps} GROUP BY g COLLATE NOCASE, i.album_id");
                     let c = core.db.lock();
                     let mut st = c.prepare(&sql).unwrap();

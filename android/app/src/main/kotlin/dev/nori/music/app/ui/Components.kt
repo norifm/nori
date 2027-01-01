@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
+import dev.nori.music.ffi.library.RowSwipeAct
 import dev.nori.music.ffi.settings.SwipeAction
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -624,7 +625,7 @@ private val RESTING = floatArrayOf(0.532f, 0.856f, 0.64f, 0.748f)
 
 /** What every song list draws its rows with: the song playing, the songs downloaded and selected, and the row's menu. */
 @androidx.compose.runtime.Immutable
-data class SongListState(val playing: ItemKey?, val downloaded: Set<ItemKey>, val selected: Set<ItemKey>, val menu: (Song) -> Unit, val rowMenu: (Song, dev.nori.music.app.vm.RowEdits) -> Unit)
+data class SongListState(val playing: ItemKey?, val downloaded: Set<ItemKey>, val selected: Set<ItemKey>, val menu: OpenSongMenu)
 
 @Composable
 fun rememberSongListState(actions: ActionsViewModel): SongListState {
@@ -634,8 +635,7 @@ fun rememberSongListState(actions: ActionsViewModel): SongListState {
     val selection by actions.selection.collectAsStateWithLifecycle()
     val selected = remember(selection) { selection.mapTo(HashSet()) { it.key } }
     val menu = LocalSongMenu.current
-    val rowMenu = LocalSongRowMenu.current
-    return remember(playing, done, selected, menu, rowMenu) { SongListState(playing, done, selected, menu, rowMenu) }
+    return remember(playing, done, selected, menu) { SongListState(playing, done, selected, menu) }
 }
 
 /**
@@ -658,7 +658,7 @@ fun rememberSealed(songs: List<Song>, actions: ActionsViewModel): List<Song> {
  * whenever a star moves; its [record] until the core answers for it.
  */
 @Composable
-fun rememberSeal(kind: dev.nori.music.data.StarKind, key: ItemKey, record: Boolean, actions: ActionsViewModel): Boolean {
+fun rememberSeal(kind: dev.nori.music.ffi.model.Starrable, key: ItemKey, record: Boolean, actions: ActionsViewModel): Boolean {
     var seal by remember(kind, key, actions) { mutableStateOf(record) }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(kind, key, record, actions, lifecycle) {
@@ -707,13 +707,13 @@ internal fun LazyListScope.songRows(
     /** The page's head says every one of [songs] is downloaded ([rememberPageWhole]): their rows carry no mark of it. */
     pageWhole: Boolean = false,
     /** What the row at a place in [songs] offers to change, shown in its menu: a playlist's own rows. */
-    edits: ((Int) -> dev.nori.music.app.vm.RowEdits?)? = null,
+    removal: ((Int) -> dev.nori.music.app.vm.RemoveFromPlaylist?)? = null,
     /** Optional section heading above a visible song, indexed in the original queue. */
     heading: (@Composable (Int) -> Unit)? = null,
     reorder: PlaylistDrag? = null,
 ) {
     val (onRight, onLeft) = actions.swipes
-    val (playingKey, downloaded, selected, menu, rowMenu) = list
+    val (playingKey, downloaded, selected, menu) = list
     val count = rows?.size ?: songs.size
     fun rowKey(at: Int) = when {
         keys != null -> keyPrefix + keys[at]
@@ -730,19 +730,18 @@ internal fun LazyListScope.songRows(
         val at = rows?.get(k)?.toInt() ?: k
         val s = songs[at]
         val key = s.key
-        val stream = changedRow?.takeIf { it.stream.key == playingKey && it.row == key }?.stream
-        val playing = key == playingKey || stream != null
+        val playing = changedRow?.takeIf { it.stream.key == playingKey && it.row == key }?.stream ?: s.takeIf { key == playingKey }
         val moving = animated || appear || keys != null
         val sheet = LocalPlayerSheet.current
         val motion = if (moving) itemMotion(still = reorder?.drag?.let { it.from != null || it.settling } == true) else Modifier
         val modifier = if (reorder != null) reorder.row(motion, at) else motion
-        val opened = { edits?.invoke(at)?.let { rowMenu(s, it) } ?: menu(s) }
+        val opened = { menu.open(s, removal?.invoke(at)) }
         heading?.invoke(at)
         SongRow(
             s, if (numbered) null else remember(s) { cover(s) },
-            onClick = { if (actions.tap(songs, at, from, playing = playing, stream = stream)) sheet.open() }, onMenu = opened,
+            onClick = { if (actions.tap(songs, at, from, playing)) sheet.open() }, onMenu = opened,
             modifier = if (arrival != null) modifier.arriving(arrival) else modifier,
-            number = if (numbered) s.track.toInt() else null, playing = playing, downloaded = key in downloaded,
+            number = if (numbered) s.track.toInt() else null, playing = playing != null, downloaded = key in downloaded,
             selected = key in selected, onLongClick = opened,
             swipeRight = rowSwipe(onRight, s, actions), swipeLeft = rowSwipe(onLeft, s, actions),
             line = lines?.getOrNull(k) ?: s.line, pageWhole = pageWhole,
@@ -767,28 +766,28 @@ internal fun rowSwipe(action: SwipeAction, song: Song, actions: ActionsViewModel
     val rules = LocalRules.current
     val kept = song.starrable
     val act = SwipeActs.of(action, starred, rules.stars && kept, rules.downloads && kept) ?: return null
-    val (sealed, seal) = Kanji.Sealed to Kanji.Seal
+    val sealed = Kanji.Sealed
+    val seal = Kanji.Seal
     // Made once per row and answer: a new one on every pass would make the row compose again with it.
     return remember(act, song, actions, say) {
         val label = say.rowSwipe(act)
         when (act) {
-            dev.nori.music.ffi.library.RowSwipeAct.Queue -> RowSwipe(Iconoir.Playlist, label) { actions.enqueue(listOf(song)) }
-            dev.nori.music.ffi.library.RowSwipeAct.PlayNext -> RowSwipe(Iconoir.PlaylistPlay, label) { actions.playNext(listOf(song)) }
-            dev.nori.music.ffi.library.RowSwipeAct.Download -> RowSwipe(Iconoir.Download, label) { actions.download(listOf(song)) }
-            is dev.nori.music.ffi.library.RowSwipeAct.Favourite -> RowSwipe(if (act.on) sealed else seal, label) { actions.star(song, act.on) }
+            RowSwipeAct.Queue -> RowSwipe(Iconoir.Playlist, label) { actions.enqueue(listOf(song)) }
+            RowSwipeAct.PlayNext -> RowSwipe(Iconoir.PlaylistPlay, label) { actions.playNext(listOf(song)) }
+            RowSwipeAct.Download -> RowSwipe(Iconoir.Download, label) { actions.download(listOf(song)) }
+            is RowSwipeAct.Favourite -> RowSwipe(if (act.on) sealed else seal, label) { actions.star(song, act.on) }
         }
     }
 }
 
 /** The core's answer for each swipe setting, hearted or not, asked once each. */
 private object SwipeActs {
-    private val made = arrayOfNulls<Any>(SwipeAction.entries.size * 8)
-    private val NONE = Any()
-    fun of(setting: SwipeAction, starred: Boolean, stars: Boolean, downloads: Boolean): dev.nori.music.ffi.library.RowSwipeAct? {
+    private val made = arrayOfNulls<java.util.Optional<RowSwipeAct>>(SwipeAction.entries.size * 8)
+    fun of(setting: SwipeAction, starred: Boolean, stars: Boolean, downloads: Boolean): RowSwipeAct? {
         // A slot per setting, heart and profile kind: a place to remember the answer in, nothing more.
         val i = setting.ordinal * 8 + (if (starred) 1 else 0) + (if (stars) 2 else 0) + (if (downloads) 4 else 0)
-        val got = made[i] ?: (dev.nori.music.ffi.library.rowSwipe(setting, starred, stars, downloads) ?: NONE).also { made[i] = it }
-        return got as? dev.nori.music.ffi.library.RowSwipeAct
+        val got = made[i] ?: java.util.Optional.ofNullable(dev.nori.music.ffi.library.rowSwipe(setting, starred, stars, downloads)).also { made[i] = it }
+        return got.orElse(null)
     }
 }
 
@@ -951,7 +950,7 @@ fun <T> LoadBox(load: Load<T>, modifier: Modifier = Modifier, sketch: @Composabl
     // the album appearing on it. Quick data snaps in; only a page that was waiting gets the fade.
     // When the wait began: the page opening, or a page already shown reading anew (a new search).
     val waiting = remember { longArrayOf(android.os.SystemClock.uptimeMillis()) }
-    val seen = remember { arrayOf<Any>(load::class) }
+    val seen = remember { arrayOf(load::class) }
     if (seen[0] != load::class) {
         seen[0] = load::class
         if (load is Load.Loading) waiting[0] = android.os.SystemClock.uptimeMillis()

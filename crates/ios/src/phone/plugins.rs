@@ -14,7 +14,7 @@ use nori_host::session::{Handle, Parts, Session};
 use nori_plugins::{Offer, OfferState, PluginCard, PluginPreview, PluginRow, Repo, RepoAdd};
 use nori_plugins::{CastButton, CastLook, CastTarget, Plugins, Refusal, Value as RowIs};
 use base64::Engine as _;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{open as with_open, slots, Answer, Ask, Failed, REPORT_CAST, REPORT_PLUGINS, REPORT_PLUGIN_NOTICE, REPORT_SIGN_IN};
@@ -26,18 +26,12 @@ pub(crate) struct Plugged {
     pub host: Arc<Plugins>,
     pub kinds: Arc<Kinds>,
     pub settings: Arc<Settings>,
-    told: Arc<Told>,
+    pub(super) told: Arc<Told>,
     /// The offers read last, and the install sheet shown last: what an ask names by id.
     offers: Mutex<Vec<Offer>>,
     preview: Mutex<Option<PluginPreview>>,
     /// The sleeve plugins gave last, by its song's key: the song playing's and the next one's.
     artwork: Mutex<Vec<(String, nori_plugins::Artwork)>>,
-}
-
-impl Plugged {
-    pub(super) fn told(&self) -> &Told {
-        &self.told
-    }
 }
 
 pub(super) fn keep_artwork(p: &Plugged, key: &str, artwork: Option<nori_plugins::Artwork>) {
@@ -97,7 +91,7 @@ pub(crate) fn opened(session: &Session, output: fn() -> Option<Box<dyn nori_engi
                 let cover = covers.map(|c| {
                     Box::new(move |art: &str, size: u32| {
                         let mut file = Vec::new();
-                        let address = core.cover_address(art.to_string(), nori_core::covers::cover_rendition(size))?;
+                        let address = core.cover_address_for(art, nori_core::covers::cover_rendition(size))?;
                         c.kept(&address, &mut file).then_some(file)
                     }) as nori_engine::core::CoverFile
                 });
@@ -140,8 +134,13 @@ pub(super) struct Told {
     session: Mutex<Option<Weak<Parts>>>,
     plugins: OnceLock<Weak<Plugins>>,
     /// Status rows' lines, and whether each row shows and takes input, by plugin and row.
-    status: Mutex<HashMap<(String, String), String>>,
-    shown: Mutex<HashMap<(String, String), (bool, bool)>>,
+    rows: Mutex<HashMap<String, HashMap<String, RowStatus>>>,
+}
+
+#[derive(Clone, Default)]
+struct RowStatus {
+    line: Option<String>,
+    shown: Option<(bool, bool)>,
 }
 
 impl Told {
@@ -205,11 +204,11 @@ impl nori_plugins::Client for Told {
     }
     fn status(&self, id: String, row: String, words: String, args: Vec<String>) {
         let line = self.said(&id, words, &args);
-        lock(&self.status).insert((id, row), line);
+        lock(&self.rows).entry(id).or_default().entry(row).or_default().line = Some(line);
         changed();
     }
     fn shown(&self, id: String, row: String, shown: bool, enabled: bool) {
-        lock(&self.shown).insert((id, row), (shown, enabled));
+        lock(&self.rows).entry(id).or_default().entry(row).or_default().shown = Some((shown, enabled));
         changed();
     }
     fn notice(&self, id: String, problem: bool, words: String, args: Vec<String>) {
@@ -273,8 +272,8 @@ impl nori_plugins::Client for Told {
 }
 
 /// A row's value as the app sends it.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "RowIs", rename_all = "camelCase")]
 pub(super) enum RowValue {
     Switch(bool),
     Choice(u32),
@@ -283,26 +282,8 @@ pub(super) enum RowValue {
     Text(String),
 }
 
-impl From<RowValue> for RowIs {
-    fn from(v: RowValue) -> RowIs {
-        match v {
-            RowValue::Switch(v) => RowIs::Switch(v),
-            RowValue::Choice(v) => RowIs::Choice(v),
-            RowValue::Flags(v) => RowIs::Flags(v),
-            RowValue::Level(v) => RowIs::Level(v),
-            RowValue::Text(v) => RowIs::Text(v),
-        }
-    }
-}
-
 fn value_json(v: &RowIs) -> Value {
-    match v {
-        RowIs::Switch(v) => json!({ "switch": v }),
-        RowIs::Choice(v) => json!({ "choice": v }),
-        RowIs::Flags(v) => json!({ "flags": v }),
-        RowIs::Level(v) => json!({ "level": v }),
-        RowIs::Text(v) => json!({ "text": v }),
-    }
+    RowValue::serialize(v, serde_json::value::Serializer).expect("a single scalar row value")
 }
 
 fn row_json(r: &PluginRow, line: Option<&String>, enabled: bool) -> Value {
@@ -315,33 +296,31 @@ fn row_json(r: &PluginRow, line: Option<&String>, enabled: bool) -> Value {
 }
 
 pub(super) fn card_json(c: &PluginCard, told: Option<&Told>) -> Value {
-    let (status, shown) = match told {
-        Some(t) => (lock(&t.status).clone(), lock(&t.shown).clone()),
-        None => Default::default(),
-    };
+    let status = told.and_then(|t| lock(&t.rows).get(&c.id).cloned()).unwrap_or_default();
     let rows: Vec<Value> = c
         .rows
         .iter()
         .filter_map(|r| {
-            let key = (c.id.clone(), r.id.clone());
-            let (visible, enabled) = shown.get(&key).copied().unwrap_or((true, true));
-            visible.then(|| row_json(r, status.get(&key), enabled))
+            let row = status.get(&r.id);
+            let (visible, enabled) = row.and_then(|r| r.shown).unwrap_or((true, true));
+            visible.then(|| row_json(r, row.and_then(|r| r.line.as_ref()), enabled))
         })
         .collect();
-    json!({
+    let mut card = json!({
         "id": c.id, "version": c.version, "name": c.name, "about": c.about, "enabled": c.enabled, "repo": c.repo, "held": c.held,
         "stopped": c.stopped.as_ref().map(|s| format!("{s:?}")), "points": c.points, "overrides": c.overrides, "net": c.net, "server": c.server,
         "anyHost": c.any_host, "bluetooth": c.bluetooth, "usb": c.usb, "lan": c.lan, "pipes": c.pipes.iter().map(|p| &p.name).collect::<Vec<_>>(),
         "permissions": c.permissions.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>(), "hooks": c.hooks.iter().map(|h| format!("{h:?}")).collect::<Vec<_>>(),
-        "wakes": c.wakes.iter().map(|w| format!("{w:?}")).collect::<Vec<_>>(), "commands": c.commands, "cacheBytes": c.cache_bytes, "assetBytes": c.asset_bytes, "rows": rows,
-    })
+        "wakes": c.wakes.iter().map(|w| format!("{w:?}")).collect::<Vec<_>>(), "commands": c.commands, "cacheBytes": c.cache_bytes, "assetBytes": c.asset_bytes,
+    });
+    card["rows"] = Value::Array(rows);
+    card
 }
 
 /// Plugin `id`'s files and where each stands: `[{name, size, state, share}]`.
-fn assets(id: &str) -> Value {
+fn assets(host: &Plugins, id: String) -> Value {
     use nori_plugins::AssetState;
-    let Some(p) = plugged() else { return Value::Null };
-    let rows: Vec<Value> = p.host.assets(id.into()).into_iter().map(|a| {
+    host.assets(id).into_iter().map(|a| {
         let (state, share) = match a.state {
             AssetState::Missing => ("missing", 0),
             AssetState::WaitingForWifi => ("waiting", 0),
@@ -350,16 +329,7 @@ fn assets(id: &str) -> Value {
             AssetState::Failed => ("failed", 0),
         };
         json!({ "name": a.name, "size": a.size, "state": state, "share": share })
-    }).collect();
-    rows.into()
-}
-
-/// Plugin `id`'s files may come over mobile data.
-fn mobile_assets(id: &str) -> Value {
-    if let Some(p) = plugged() {
-        p.host.allow_mobile_assets(id.into());
-    }
-    Value::Null
+    }).collect()
 }
 
 fn repo_json(r: &Repo) -> Value {
@@ -398,7 +368,9 @@ fn refused(r: Refusal) -> Failed {
 }
 
 fn preview_json(p: &PluginPreview) -> Value {
-    json!({ "card": card_json(&p.card, None), "repo": p.repo, "signed": p.key.is_some() })
+    let mut preview = json!({ "repo": p.repo, "signed": p.key.is_some() });
+    preview["card"] = card_json(&p.card, None);
+    preview
 }
 
 fn look(l: CastLook) -> &'static str {
@@ -426,7 +398,9 @@ pub(super) fn answered(dir: &Path, ask: Ask) -> Answer {
     Ok(match ask {
         Ask::Plugins { lang } => {
             *lock(&LANG) = Some(lang.clone());
-            json!({ "off": host.all_off(), "cards": host.cards(lang).iter().map(|c| card_json(c, Some(&p.told))).collect::<Vec<_>>() })
+            let mut answer = json!({ "off": host.all_off() });
+            answer["cards"] = host.cards(lang).iter().map(|c| card_json(c, Some(&p.told))).collect();
+            answer
         }
         Ask::PluginOffers => {
             let read = block_on(host.offers());
@@ -465,10 +439,13 @@ pub(super) fn answered(dir: &Path, ask: Ask) -> Answer {
             host.hold(id, held);
             Value::Null
         }
-        Ask::PluginSet { id, row, value } => host.set(id, row, value.into()).into(),
+        Ask::PluginSet { id, row, value } => host.set(id, row, value).into(),
         Ask::PluginFlag { id, row, at } => host.switch_flag(id, row, at).as_ref().map(value_json).into(),
-        Ask::PluginAssets { id } => assets(&id),
-        Ask::PluginMobileAssets { id } => mobile_assets(&id),
+        Ask::PluginAssets { id } => assets(host, id),
+        Ask::PluginMobileAssets { id } => {
+            host.allow_mobile_assets(id);
+            Value::Null
+        }
         Ask::PluginAct { id, row } => {
             host.act(id, row);
             Value::Null
@@ -514,18 +491,19 @@ pub(super) fn answered(dir: &Path, ask: Ask) -> Answer {
             })
         }
         // Asked once the first profile, or the welcome screen, is up: the start is over then.
-        Ask::PluginSafeStart => match host.take_safe_start().inspect(|_| host.started()).or_else(|| {
+        Ask::PluginSafeStart => {
+            let startup = host.take_safe_start();
             host.started();
-            None
-        }) {
-            None => Value::Null,
-            Some(nori_plugins::SafeStart::AllOff) => json!({ "crashed": null }),
-            Some(nori_plugins::SafeStart::Crashed { plugins }) => {
-                let cards = host.cards("en".into());
-                let names: Vec<String> = plugins.into_iter().map(|id| cards.iter().find(|c| c.id == id).map_or(id, |c| c.name.clone())).collect();
-                json!({ "crashed": names })
+            match startup {
+                None => Value::Null,
+                Some(nori_plugins::SafeStart::AllOff) => json!({ "crashed": null }),
+                Some(nori_plugins::SafeStart::Crashed { plugins }) => {
+                    let cards = host.cards("en".into());
+                    let names: Vec<String> = plugins.into_iter().map(|id| cards.iter().find(|c| c.id == id).map_or(id, |c| c.name.clone())).collect();
+                    json!({ "crashed": names })
+                }
             }
-        },
+        }
         Ask::Repos => host.repos().iter().map(repo_json).collect::<Vec<_>>().into(),
         Ask::RepoAdd { typed } => match block_on(host.add_repo(typed)) {
             RepoAdd::Added { repo } => repo_json(&repo),

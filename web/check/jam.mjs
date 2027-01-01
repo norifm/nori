@@ -18,7 +18,7 @@
 // second one the guest waits to be let in, and the host loads its tab again and hosts on.
 import puppeteer from "puppeteer-core";
 import { chrome } from "./chrome.mjs";
-import { album } from "./fixtures.mjs";
+import { album, callWorker, deviceId } from "./fixtures.mjs";
 import { signIn } from "./signin.mjs";
 
 const [url, server] = process.argv.slice(2);
@@ -66,23 +66,23 @@ async function open(name, rate) {
   return page;
 }
 
-const ask = (page, call, ...args) => page.evaluate((c, a) => window.ask(c, ...a), call, args);
-const json = async (page, call, ...args) => JSON.parse(await ask(page, call, ...args));
+const ask = callWorker;
+const now = (page) => page.evaluate(() => window.now());
 const until = (page, f, arg, timeout = 30000) => page.waitForFunction(f, { timeout, polling: 250 }, arg);
 const heard = (page) => page.evaluate(async () => (await window.nori.heard?.())?.seconds ?? 0);
 
-const syncState = (page) => json(page, "sync_state", "{}");
+const syncState = (page) => ask(page, "sync_state", {});
 
 /** Pairs browser `a` into browser `b`'s group of devices: `a`, the new device, shows its code; `b` takes it and confirms; `a` joins. */
 async function pair(a, b) {
   await ask(a, "sync_code");
-  await until(a, async () => !!JSON.parse(await window.ask("sync_state", "{}")).code);
+  await until(a, async () => !!window.unpack(await window.ask("sync_state", window.pack({}))).code);
   await ask(b, "sync_take", (await syncState(a)).code);
-  await until(b, async () => JSON.parse(await window.ask("sync_state", "{}")).pairing === "Confirm");
+  await until(b, async () => window.unpack(await window.ask("sync_state", window.pack({}))).pairing === "Confirm");
   await ask(b, "sync_confirm", true);
-  await until(a, async () => JSON.parse(await window.ask("sync_state", "{}")).pairing === "Join");
+  await until(a, async () => window.unpack(await window.ask("sync_state", window.pack({}))).pairing === "Join");
   await ask(a, "sync_join");
-  await until(b, async () => JSON.parse(await window.ask("sync_state", "{}")).paired, null, 60000);
+  await until(b, async () => window.unpack(await window.ask("sync_state", window.pack({}))).paired, null, 60000);
 }
 
 /** Opens pane `name` in the side sheet from the player bar. */
@@ -134,8 +134,8 @@ if (embedded || !only || only.includes("jam")) {
   if (embedded) {
     await guest.waitForSelector("#welcome", { timeout: 60000 });
   } else {
-    await until(guest, async () => !JSON.parse(await window.ask("jam"))?.guest && !document.querySelector(".waiting-jam"));
-    expect(!(await json(guest, "now")).song, "leaving an empty jam restores the previous empty queue");
+    await until(guest, async () => !window.unpack(await window.ask("jam"))?.guest && !document.querySelector(".waiting-jam"));
+    expect(!(await now(guest)).song, "leaving an empty jam restores the previous empty queue");
   }
   await ask(host, "jam_close");
   await guest.setViewport({ width: 1280, height: 800 });
@@ -150,7 +150,7 @@ await host.waitForSelector(".songs li .play");
 await (await host.$$(".songs li .play"))[0].click();
 await until(host, async () => ((await window.nori.heard?.())?.seconds ?? 0) > 1).catch(async (e) => {
   console.log("host playback", await host.evaluate(async () => {
-    const n = JSON.parse(await window.ask("now"));
+    const n = await window.now();
     return { heard: await window.nori.heard?.(), state: n.state, positionMs: n.positionMs, song: n.song?.title };
   }), logs.join("\n"));
   throw e;
@@ -161,34 +161,34 @@ if (!only || only.includes("playon")) {
   // A browser opened while another device plays shows that playback, and its Pause reaches it.
   const late = await open("late");
   await pair(late, host);
-  await until(late, async () => !!JSON.parse(await window.ask("now"))?.device, null, 30000).catch(() => {});
-  const follows = (await json(late, "now")).device;
+  await until(late, async () => !!(await window.now())?.device, null, 30000).catch(() => {});
+  const follows = (await now(late)).device;
   await ask(late, "toggle");
-  await until(host, async () => JSON.parse(await window.ask("now"))?.state === "Paused", null, 15000).catch(() => {});
-  const paused = (await json(host, "now")).state;
+  await until(host, async () => (await window.now())?.state === "Paused", null, 15000).catch(() => {});
+  const paused = (await now(host)).state;
   await ask(late, "toggle");
-  await until(host, async () => JSON.parse(await window.ask("now"))?.state === "Playing", null, 15000).catch(() => {});
-  report.lateBrowser = { follows, hostAfterPause: paused, hostAfterPlay: (await json(host, "now")).state };
+  await until(host, async () => (await window.now())?.state === "Playing", null, 15000).catch(() => {});
+  report.lateBrowser = { follows, hostAfterPause: paused, hostAfterPlay: (await now(host)).state };
   expect(!!follows && paused === "Paused" && report.lateBrowser.hostAfterPlay === "Playing", "a browser opened later shows the playing device and pauses and plays it");
   await late.browserContext().close();
   // The other browser shows in the devices pane once the group has it; a click moves the music there.
   await pane(host, "devices");
   // The other browser by its id (the group also lists the late one, gone).
-  const there = (await json(guest, "devices", "{}")).me;
+  const there = await deviceId(guest);
   await host.waitForSelector(`#devices [data-device="${there}"]`, { timeout: 60000 });
-  const song = (await json(host, "now")).song.title;
+  const song = (await now(host)).song.title;
   const guestHeard = await heard(guest);
   const t0 = Date.now();
   await host.click(`#devices [data-device="${there}"]`);
-  await until(guest, async () => JSON.parse(await window.ask("now"))?.state === "Playing", null, 30000).catch(() => {});
+  await until(guest, async () => (await window.now())?.state === "Playing", null, 30000).catch(() => {});
   await until(guest, async (h) => ((await window.nori.heard?.())?.seconds ?? 0) > h + 2, guestHeard, 30000).catch(() => {});
   const movedMs = Date.now() - t0;
-  const onGuest = await json(guest, "now");
+  const onGuest = await now(guest);
   const paceT = Date.now();
   await new Promise((r) => setTimeout(r, 3000));
-  const pace = ((await json(guest, "now")).positionMs - onGuest.positionMs) / (Date.now() - paceT);
-  await until(host, async () => !!JSON.parse(await window.ask("now"))?.device, null, 15000).catch(() => {});
-  const onHost = await json(host, "now");
+  const pace = ((await now(guest)).positionMs - onGuest.positionMs) / (Date.now() - paceT);
+  await until(host, async () => !!(await window.now())?.device, null, 15000).catch(() => {});
+  const onHost = await now(host);
   // The bar's output button is a glyph: its label names the device.
   const shownThere = await host.$eval("#bar .output", (b) => b.getAttribute("aria-label")).catch(() => "");
   const hostHeard = await heard(host);
@@ -201,25 +201,25 @@ if (!only || only.includes("playon")) {
   // Its page leaves it playing, and controls it again.
   await host.click(`#devices [data-options="${there}"]`);
   await (await host.waitForSelector("#device-disconnect")).click();
-  await until(host, async () => !JSON.parse(await window.ask("now"))?.device, null, 15000).catch(() => {});
-  const apart = { host: await json(host, "now"), guest: await json(guest, "now") };
+  await until(host, async () => !(await window.now())?.device, null, 15000).catch(() => {});
+  const apart = { host: await ask(host, "now"), guest: await ask(guest, "now") };
   expect(!apart.host.device && apart.host.state !== "Playing" && apart.guest.state === "Playing", "a disconnected browser plays on, and this one has its own player, paused");
   await (await host.waitForSelector(`#devices [data-options="${there}"]`)).click();
   await (await host.waitForSelector("#device-connect")).click();
-  await until(host, async () => !!JSON.parse(await window.ask("now"))?.device, null, 15000).catch(() => {});
-  const again = { host: await json(host, "now"), guest: await json(guest, "now") };
+  await until(host, async () => !!(await window.now())?.device, null, 15000).catch(() => {});
+  const again = { host: await ask(host, "now"), guest: await ask(guest, "now") };
   expect(!!again.host.device && again.guest.state === "Playing" && again.guest.song?.title === apart.guest.song?.title, "connected again, it is controlled from here and plays on");
   // Back here.
   const back = await heard(host);
   await host.click('#devices [data-device=""]');
   await host.keyboard.press("Escape");
   await host.waitForSelector("#devices", { hidden: true });
-  await until(host, async () => { const n = JSON.parse(await window.ask("now")); return n.state === "Playing" && !n.device; }, null, 30000).catch(() => {});
+  await until(host, async () => { const n = await window.now(); return n.state === "Playing" && !n.device; }, null, 30000).catch(() => {});
   await until(host, async (h) => ((await window.nori.heard?.())?.seconds ?? 0) > h + 2, back, 30000).catch(() => {});
-  const home = await json(host, "now");
+  const home = await now(host);
   // The other browser shows it playing here, and plays nothing itself.
-  await until(guest, async () => !!JSON.parse(await window.ask("now"))?.device, null, 15000).catch(() => {});
-  const left = await json(guest, "now");
+  await until(guest, async () => !!(await window.now())?.device, null, 15000).catch(() => {});
+  const left = await now(guest);
   const guestBefore = await heard(guest);
   await new Promise((r) => setTimeout(r, 1500));
   report.playOnBack = { song: home.song?.title, state: home.state, device: home.device, heardS: (await heard(host)) - back, guestShows: left.device, guestHeardS: (await heard(guest)) - guestBefore };
@@ -229,35 +229,35 @@ if (!only || only.includes("playon")) {
 
 if (embedded || !only || only.includes("jam")) {
   const link = await ask(host, "jam_open", false, true, false);
-  await until(host, async () => JSON.parse(await window.ask("jam")).hosting);
-  report.host = { link: !!link, jam: await json(host, "jam") };
+  await until(host, async () => window.unpack(await window.ask("jam")).hosting);
+  report.host = { link: !!link, jam: await ask(host, "jam") };
   expect(typeof link === "string" && link.length > 0, "the host's jam has an invite link");
 
   if (!only || only.includes("playon")) {
     // The browser paired above is another control for the same host. Only an unpaired guest can join.
     await pane(guest, "devices");
     await guest.waitForSelector("#devices #jam-invite");
-    const paired = await json(guest, "jam");
+    const paired = await ask(guest, "jam");
     const rows = await guest.$$eval("#devices .jam-row", (rows) => rows.map((row) => row.innerText));
     expect(paired.hosting && paired.device && paired.link === link && rows.length === 1 && rows[0].includes(paired.device), "one Jam row names the paired host and offers its invite");
     await guest.browserContext().close();
     guest = await open("guest", 44100);
   }
   await join(link);
-  await until(guest, async () => JSON.parse(await window.ask("jam"))?.guest === true, null, 60000);
-  await until(guest, async () => JSON.parse(await window.ask("now"))?.song?.title, null, 60000);
+  await until(guest, async () => window.unpack(await window.ask("jam"))?.guest === true, null, 60000);
+  await until(guest, async () => (await window.now())?.song?.title, null, 60000);
   // Home can mount before the host answers. Its shelves must fill without a second visit.
   await until(guest, () => window.nori?.page === "home" && window.nori.albums > 0 && !!document.querySelector("section[data-row] .shelf-cards"));
   if (embedded) {
     expect(await guest.evaluate(() => location.pathname === "/" && !location.hash.includes("k=") && !JSON.stringify(history.state).includes("k=")), "the guest invitation is removed from browser history");
   }
-  const seen = await json(guest, "now");
-  const hostNow = await json(host, "now");
-  report.guest = { jam: await json(guest, "jam"), song: seen.song?.title, hostSong: hostNow.song?.title, jamFlag: seen.jam };
+  const seen = await now(guest);
+  const hostNow = await now(host);
+  report.guest = { jam: await ask(guest, "jam"), song: seen.song?.title, hostSong: hostNow.song?.title, jamFlag: seen.jam };
   expect(seen.jam && seen.song?.title === hostNow.song?.title, "the guest sees the host's song");
   expect(report.guest.jam.homeOnly === null, "a guest's invite is never used as a host address");
-  await until(host, async () => JSON.parse(await window.ask("jam")).members.length >= 2);
-  report.members = (await json(host, "jam")).members.map((m) => `${m.name}:${m.role}`);
+  await until(host, async () => window.unpack(await window.ask("jam")).members.length >= 2);
+  report.members = (await ask(host, "jam")).members.map((m) => `${m.name}:${m.role}`);
 
   // Joining from Devices must leave the guest at the queue. Watching is not listening, and only
   // the host or an admin can change what everyone hears.
@@ -265,15 +265,15 @@ if (embedded || !only || only.includes("jam")) {
   const control = (selector) => guest.$(selector).then(Boolean);
   await guest.waitForSelector('#bar .jam-audio[data-audio="Muted"]', { visible: true });
   expect(!(await control("#bar .controls .glyph:not(.jam-audio), #bar .jam-speaker, #bar .seek input, #bar .vol input, #queue .play")), "a watcher sees no unusable player controls");
-  expect((await json(guest, "jam")).listening === "Watching", "the guest starts muted");
+  expect((await ask(guest, "jam")).listening === "Watching", "the guest starts muted");
   await ask(host, "jam_along", false);
-  await until(guest, async () => !JSON.parse(await window.ask("jam")).along);
+  await until(guest, async () => !window.unpack(await window.ask("jam")).along);
   await guest.waitForSelector("#bar .jam-audio", { hidden: true });
   await ask(host, "jam_along", true);
   await guest.setViewport({ width: 320, height: 685 });
   await guest.waitForSelector(".mini .jam-audio", { visible: true });
   await guest.setViewport({ width: 1280, height: 800 });
-  const guestId = (await json(guest, "jam")).you;
+  const guestId = (await ask(guest, "jam")).you;
   await ask(host, "jam_promote", guestId, true);
   await guest.waitForSelector("#bar .controls .skip", { visible: true });
   expect(await control("#bar .seek input"), "an admin can seek");
@@ -284,14 +284,14 @@ if (embedded || !only || only.includes("jam")) {
   // The guest picks a song of another album: a request the host accepts, which lands in the host's queue.
   // A guest has no album list of its own; it opens the album the host's server has, through the host.
   const other = await album(host, "Far Side", "Nori E2E Two");
-  const pick = await guest.evaluate(async (id) => JSON.parse(await window.ask("read", JSON.stringify({ kind: "album", id }))).songs[0], other.id);
-  await ask(guest, "enqueue", JSON.stringify([pick]), true);
-  await until(host, async () => JSON.parse(await window.ask("jam")).pending.length > 0);
+  const pick = await guest.evaluate(async (id) => (await window.read({ kind: "album", id })).songs[0], other.id);
+  await guest.evaluate((song) => window.ask("enqueue", window.pack([song]), true), pick);
+  await until(host, async () => window.unpack(await window.ask("jam")).pending.length > 0);
   // The host is asked over whatever it looks at. Put off there, the request waits in Devices.
   await host.bringToFront();
   await pane(host, "queue");
   await host.waitForSelector("#jam-call", { visible: true });
-  const request = (await json(host, "jam")).pending[0];
+  const request = (await ask(host, "jam")).pending[0];
   report.asked = await host.$eval("#jam-call", (c) => c.innerText);
   expect(report.asked.includes(request.song.title) && report.asked.includes(request.from), `the host is asked for the song (${report.asked})`);
   expect(!(await host.$("#side .jam-row, #side .request")), "the queue says nothing of the jam");
@@ -302,7 +302,7 @@ if (embedded || !only || only.includes("jam")) {
   expect(!(await host.$("#jam-call")), "a request put off is not asked about again");
   await pane(host, "devices");
   await host.locator("#devices .request .solid").click();
-  await until(host, async (id) => JSON.parse(await window.ask("now")).queue.some((s) => s.id === id), pick.id);
+  await until(host, async (id) => (await window.now()).queue.some((s) => s.id === id), pick.id);
   report.request = { title: request.song.title, from: request.from, accepted: true };
 
   // The guest listens along: its own player plays the jam's music.
@@ -310,22 +310,22 @@ if (embedded || !only || only.includes("jam")) {
   // The earlier Play On check has already played through this browser's sound card.
   const beforeListen = await heard(guest);
   await guest.locator("#bar .jam-audio").click();
-  await until(guest, async () => JSON.parse(await window.ask("jam")).listening === "Playing", null, 30000).catch(() => {});
+  await until(guest, async () => window.unpack(await window.ask("jam")).listening === "Playing", null, 30000).catch(() => {});
   await until(guest, async (start) => ((await window.nori.heard?.())?.seconds ?? 0) > start + 2, beforeListen, 30000).catch(() => {});
   const along = await guest.evaluate(() => window.nori.heard?.());
-  report.along = { listening: (await json(guest, "jam")).listening, heardS: (along?.seconds ?? 0) - beforeListen, dry: along?.dry ?? null };
+  report.along = { listening: (await ask(guest, "jam")).listening, heardS: (along?.seconds ?? 0) - beforeListen, dry: along?.dry ?? null };
   expect(report.along.heardS > 2, "a guest listening along hears the jam");
   await guest.waitForSelector("#bar .vol input", { visible: true });
   expect((await control("#bar .controls .main")) && !(await control("#bar .controls .skip")), "a listener controls their own playback and volume");
   await guest.locator("#bar .jam-audio").click();
-  await until(guest, async () => JSON.parse(await window.ask("jam")).listening === "Watching");
+  await until(guest, async () => window.unpack(await window.ask("jam")).listening === "Watching");
   await guest.waitForSelector("#bar .vol input", { hidden: true });
   await guest.waitForSelector('#bar .jam-audio[data-audio="Paused"]');
-  expect((await json(host, "now")).state === "Playing", "a local pause leaves the host playing");
+  expect((await now(host)).state === "Playing", "a local pause leaves the host playing");
   await ask(host, "pause");
-  await until(host, async () => JSON.parse(await window.ask("now")).state === "Paused");
+  await until(host, async () => (await window.now()).state === "Paused");
   // The host pauses locally before its new state reaches the guest.
-  await until(guest, async () => JSON.parse(await window.ask("now")).state === "Paused");
+  await until(guest, async () => (await window.now()).state === "Paused");
   await guest.locator('#bar .jam-audio[data-audio="Paused"]:enabled').click();
   await guest.waitForSelector('#bar .jam-audio[data-audio="HostPaused"]:disabled');
   await ask(host, "play_on");
@@ -333,8 +333,8 @@ if (embedded || !only || only.includes("jam")) {
   await ask(guest, "volume", 0.03);
   await guest.$eval("#bar .vol", (v) => v.dispatchEvent(new WheelEvent("wheel", { deltaY: 100 })));
   await until(guest, () => window.nori.jam.listening === "Watching");
-  expect(Math.abs((await json(guest, "now")).volume - 0.03) < 0.001, "wheeling to mute stops the stream and keeps the last audible level");
-  expect((await json(host, "now")).state === "Playing", "muting the guest leaves the host playing");
+  expect(Math.abs((await now(guest)).volume - 0.03) < 0.001, "wheeling to mute stops the stream and keeps the last audible level");
+  expect((await now(host)).state === "Playing", "muting the guest leaves the host playing");
 
   // The host ends the jam; the guest leaves its guest profile.
   await ask(host, "jam_close");
@@ -353,10 +353,10 @@ if (embedded || !only || only.includes("jam")) {
     await guest.click(".gate a");
     await guest.waitForSelector("#welcome");
   } else {
-    await until(guest, async () => JSON.parse(await window.ask("jam"))?.guest !== true, null, 60000);
-    expect(!(await json(guest, "jam"))?.guest, "the guest leaves when the host ends the jam");
+    await until(guest, async () => window.unpack(await window.ask("jam"))?.guest !== true, null, 60000);
+    expect(!(await ask(guest, "jam"))?.guest, "the guest leaves when the host ends the jam");
   }
-  report.ended = { guestProfile: (await json(guest, "profiles")).list.find((p) => p.on) ?? null };
+  report.ended = { guestProfile: (await ask(guest, "profiles")).list.find((p) => p.on) ?? null };
 
   // Under Ask me first the guest waits outside, with nothing made up about who is in there, and its Home fills
   // by itself once the host lets it in.
@@ -371,46 +371,47 @@ if (embedded || !only || only.includes("jam")) {
     report.outside = outside;
     expect(outside.page === "Waiting for the host to let you in" && !outside.shelves, "a guest outside sees that it waits, and no empty shelves");
     expect(!/No one yet|joined/.test(outside.jam), "a guest outside does not know who is in the jam");
-    await until(host, async () => JSON.parse(await window.ask("jam")).knocking.length === 1);
+    await until(host, async () => window.unpack(await window.ask("jam")).knocking.length === 1);
     // The host is told wherever it is in the app, and lets the guest in from there.
     const knock = await host.waitForFunction(() => document.querySelector("#jam-call")?.innerText.trim(), { timeout: 15000 }).then((t) => t.jsonValue(), () => null);
     expect(/ wants to join/.test(knock ?? ""), `the host is told who knocks (${knock})`);
-    await host.locator("#jam-call .solid").click();
+    // Rust ignores a second tap on the previous request for the first 400 ms (CALL_NEW_US).
+    await host.locator("#jam-call .solid").click({ delay: 400 });
     await until(guest, () => !document.querySelector(".library-wait") && !!document.querySelector("section[data-row] .shelf-cards"), null, 30000).catch(() => {});
     expect(await guest.evaluate(() => !document.querySelector(".library-wait") && !!document.querySelector("section[data-row] .shelf-cards")), "the guest's Home fills once the host lets it in");
 
     // The host loads its tab again: the same jam goes on, with the same guest and without asking for it anew.
-    const roomed = async () => (await json(host, "jam")).members.map((m) => m.name);
+    const roomed = async () => (await ask(host, "jam")).members.map((m) => m.name);
     const before = await roomed();
     await host.reload({ waitUntil: "load" });
     await host.waitForFunction(() => window.nori?.playerReadyAt !== undefined, { timeout: 60000 });
-    await until(host, async () => JSON.parse(await window.ask("jam"))?.hosting && JSON.parse(await window.ask("jam")).members.length === 2).catch(() => {});
-    const back = await json(host, "jam");
+    await until(host, async () => window.unpack(await window.ask("jam"))?.hosting && window.unpack(await window.ask("jam")).members.length === 2).catch(() => {});
+    const back = await ask(host, "jam");
     report.back = { hosting: back?.hosting, sameLink: back?.link === asking, members: back?.members.length, knocking: back?.knocking.length };
     expect(back?.hosting && back.link === asking && !back.knocking.length, "a host that loads its tab again is back in its jam");
     expect(back && (await roomed()).join() === before.join(), "the guest it had let in is still in");
-    await until(guest, async () => JSON.parse(await window.ask("jam")).note?.kind !== "HostGone").catch(() => {});
-    expect((await json(guest, "jam")).note?.kind !== "HostGone", "the guest has its host again");
+    await until(guest, async () => window.unpack(await window.ask("jam")).note?.kind !== "HostGone").catch(() => {});
+    expect((await ask(guest, "jam")).note?.kind !== "HostGone", "the guest has its host again");
 
     // Its tab goes to another page: the browser keeps nori frozen for Back, where it answers nobody.
-    const note = async () => (await json(guest, "jam")).note?.kind;
+    const note = async () => (await ask(guest, "jam")).note?.kind;
     await host.evaluate(() => (window.left = true));
     await host.goto("about:blank");
-    await until(guest, async () => JSON.parse(await window.ask("jam")).note?.kind === "HostGone", null, 15000).catch(() => {});
+    await until(guest, async () => window.unpack(await window.ask("jam")).note?.kind === "HostGone", null, 15000).catch(() => {});
     expect((await note()) === "HostGone", "the guest hears that its host went to another page");
     await host.goBack();
     await host.waitForFunction(() => !window.left && window.nori?.playerReadyAt !== undefined, { timeout: 60000 });
-    await until(guest, async () => JSON.parse(await window.ask("jam")).note?.kind !== "HostGone").catch(() => {});
-    expect((await json(host, "jam"))?.link === asking && (await note()) !== "HostGone", "and has it again after Back");
+    await until(guest, async () => window.unpack(await window.ask("jam")).note?.kind !== "HostGone").catch(() => {});
+    expect((await ask(host, "jam"))?.link === asking && (await note()) !== "HostGone", "and has it again after Back");
     await ask(host, "jam_close");
-    await until(guest, async () => JSON.parse(await window.ask("jam"))?.guest !== true, null, 60000);
+    await until(guest, async () => window.unpack(await window.ask("jam"))?.guest !== true, null, 60000);
   }
 }
 
 // Nothing left playing.
 for (const page of embedded ? [host] : [host, guest]) {
-  if ((await json(page, "now")).state === "Playing") await ask(page, "pause");
-  await until(page, async () => JSON.parse(await window.ask("now")).state !== "Playing", null, 15000);
+  if ((await now(page)).state === "Playing") await ask(page, "pause");
+  await until(page, async () => (await window.now()).state !== "Playing", null, 15000);
 }
 
 report.failures = failures;

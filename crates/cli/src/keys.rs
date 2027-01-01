@@ -2,7 +2,30 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::app::Panel;
+use crate::app::{Panel, View};
+use Step::{Back, Forward};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Step {
+    Back,
+    Forward,
+}
+
+impl Step {
+    pub fn index(self, at: usize, last: usize) -> usize {
+        match self {
+            Back => at.saturating_sub(1),
+            Forward => (at + 1).min(last),
+        }
+    }
+
+    pub fn delta(self) -> i32 {
+        match self {
+            Back => -1,
+            Forward => 1,
+        }
+    }
+}
 
 /// What a key does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -12,18 +35,11 @@ pub enum Action {
     TogglePlay,
     Next,
     Previous,
-    SeekBack,
-    SeekForward,
-    SeekBackLong,
-    SeekForwardLong,
-    VolumeUp,
-    VolumeDown,
+    SeekBy(i64),
+    Volume(Step),
     Search,
-    /// The library's History.
-    History,
-    /// The full player's next panel.
-    NextPane,
-    PreviousPane,
+    /// Step through the full player's panels.
+    Pane(Step),
     Mouse,
     Images,
     /// Answers the AutoEQ note: apply the curve offered, or undo the one applied.
@@ -37,8 +53,7 @@ pub enum Action {
     Noise,
     Shuffle,
     Repeat,
-    /// Index into `app::GO`.
-    Go(u8),
+    Go(View),
     /// The full player on that panel; the same again closes it.
     Panel(Panel),
     /// Full-window player.
@@ -48,12 +63,10 @@ pub enum Action {
     Back,
     Refresh,
     // Lists
-    Up,
-    Down,
+    Select(Step),
     Top,
     Bottom,
-    PageUp,
-    PageDown,
+    Page(Step),
     Open,
     Enqueue,
     PlayNext,
@@ -81,9 +94,6 @@ pub enum Action {
     Import,
     /// Joins someone's jam with its invite link.
     Join,
-    // Card grids
-    Left,
-    Right,
     // Queue, downloads and equalizer band editing
     Remove,
     Undo,
@@ -97,15 +107,12 @@ pub enum Action {
     DismissQueue,
     /// The choice of the queue's setting at this place (the core's `queue_settings`): AutoMix, autofill.
     QueueSetting(usize),
-    MoveUp,
-    MoveDown,
+    Move(Step),
     // Lyrics
-    Sooner,
-    Later,
-    Unnudge,
+    /// None restores the lyrics’ own timing.
+    Nudge(Option<Step>),
     // Settings and equalizer values
-    Decrease,
-    Increase,
+    Adjust(Step),
     // A parametric band: its frequency down or up, narrower or wider, its next kind or side
     FreqDown,
     FreqUp,
@@ -114,8 +121,7 @@ pub enum Action {
     BandKind,
     BandSide,
     // Previous or next settings group
-    GroupBack,
-    GroupOn,
+    Group(Step),
     /// Adds or changes the selected lyrics service's key.
     Key,
 }
@@ -172,27 +178,27 @@ pub const BINDINGS: &[Binding] = &[
     b!(Global, "space", Action::TogglePlay, "Play or pause", [(Char(' '), N)]),
     b!(Global, "n / p", Action::Next, "Next song, previous (or the start of this one)", [(Char('n'), N)]),
     b!(Global, "", Action::Previous, "", [(Char('p'), N)]),
-    b!(Global, "← → / , .", Action::SeekBack, "Back or forward 5 seconds", [(Left, N), (Char(','), N)]),
-    b!(Global, "", Action::SeekForward, "", [(Right, N), (Char('.'), N)]),
-    b!(Global, "shift ← → / < >", Action::SeekBackLong, "Back or forward 30 seconds", [(Left, S), (Char('<'), N), (Char('<'), S)]),
-    b!(Global, "", Action::SeekForwardLong, "", [(Right, S), (Char('>'), N), (Char('>'), S)]),
-    b!(Global, "+ / -", Action::VolumeUp, "Volume up or down", [(Char('+'), N), (Char('+'), S), (Char('='), N)]),
-    b!(Global, "", Action::VolumeDown, "", [(Char('-'), N)]),
+    b!(Global, "← → / , .", Action::SeekBy(-5_000), "Back or forward 5 seconds", [(Left, N), (Char(','), N)]),
+    b!(Global, "", Action::SeekBy(5_000), "", [(Right, N), (Char('.'), N)]),
+    b!(Global, "shift ← → / < >", Action::SeekBy(-30_000), "Back or forward 30 seconds", [(Left, S), (Char('<'), N), (Char('<'), S)]),
+    b!(Global, "", Action::SeekBy(30_000), "", [(Right, S), (Char('>'), N), (Char('>'), S)]),
+    b!(Global, "+ / -", Action::Volume(Forward), "Volume up or down", [(Char('+'), N), (Char('+'), S), (Char('='), N)]),
+    b!(Global, "", Action::Volume(Back), "", [(Char('-'), N)]),
     b!(Global, "s", Action::Shuffle, "Shuffle the queue on or off", [(Char('s'), N)]),
     b!(Global, "r", Action::Repeat, "Repeat: off, all, one", [(Char('r'), N)]),
     b!(Global, "/", Action::Search, "Search; on the artists or a long playlist, filter it (/ again: search)", [(Char('/'), N)]),
-    b!(Global, "H", Action::History, "History", [(Char('H'), S), (Char('H'), N)]),
-    b!(Global, "1 … 9", Action::Go(0), "Home, Albums, Artists, Songs, Playlists, Favorites, Downloads, Equalizer, Settings", [(Char('1'), N)]),
-    b!(Global, "", Action::Go(1), "", [(Char('2'), N)]),
-    b!(Global, "", Action::Go(2), "", [(Char('3'), N)]),
-    b!(Global, "", Action::Go(3), "", [(Char('4'), N)]),
-    b!(Global, "", Action::Go(4), "", [(Char('5'), N)]),
-    b!(Global, "", Action::Go(5), "", [(Char('6'), N)]),
-    b!(Global, "", Action::Go(6), "", [(Char('7'), N)]),
-    b!(Global, "", Action::Go(7), "", [(Char('8'), N)]),
-    b!(Global, "", Action::Go(8), "", [(Char('9'), N)]),
-    b!(Global, "tab / shift tab", Action::NextPane, "In the full player: the next panel, playing, queue, lyrics, devices", [(Tab, N)]),
-    b!(Global, "", Action::PreviousPane, "", [(BackTab, S), (BackTab, N)]),
+    b!(Global, "H", Action::Go(View::History), "History", [(Char('H'), S), (Char('H'), N)]),
+    b!(Global, "1 … 9", Action::Go(View::Home), "Home, Albums, Artists, Songs, Playlists, Favorites, Downloads, Equalizer, Settings", [(Char('1'), N)]),
+    b!(Global, "", Action::Go(View::Albums), "", [(Char('2'), N)]),
+    b!(Global, "", Action::Go(View::Artists), "", [(Char('3'), N)]),
+    b!(Global, "", Action::Go(View::Songs), "", [(Char('4'), N)]),
+    b!(Global, "", Action::Go(View::Playlists), "", [(Char('5'), N)]),
+    b!(Global, "", Action::Go(View::Favorites), "", [(Char('6'), N)]),
+    b!(Global, "", Action::Go(View::Downloads), "", [(Char('7'), N)]),
+    b!(Global, "", Action::Go(View::Equalizer), "", [(Char('8'), N)]),
+    b!(Global, "", Action::Go(View::Settings), "", [(Char('9'), N)]),
+    b!(Global, "tab / shift tab", Action::Pane(Forward), "In the full player: the next panel, playing, queue, lyrics, devices", [(Tab, N)]),
+    b!(Global, "", Action::Pane(Back), "", [(BackTab, S), (BackTab, N)]),
     b!(Global, "P / Q / L", Action::Panel(Panel::Playing), "The full player on the song alone, its queue or its lyrics (again: back)", [(Char('P'), S), (Char('P'), N)]),
     b!(Global, "", Action::Panel(Panel::Lyrics), "", [(Char('L'), S), (Char('L'), N)]),
     b!(Global, "", Action::Panel(Panel::Queue), "", [(Char('Q'), S), (Char('Q'), N)]),
@@ -213,12 +219,12 @@ pub const BINDINGS: &[Binding] = &[
     b!(Global, "I", Action::Images, "Covers on or off", [(Char('I'), S), (Char('I'), N)]),
     b!(Global, "?", Action::Help, "This help", [(Char('?'), N), (Char('?'), S), (F(1), N)]),
     b!(Global, "q / ctrl c", Action::Quit, "Quit", [(Char('q'), N), (Char('c'), C)]),
-    b!(List, "↑ ↓ / k j", Action::Up, "Move", [(Up, N), (Char('k'), N)]),
-    b!(List, "", Action::Down, "", [(Down, N), (Char('j'), N)]),
+    b!(List, "↑ ↓ / k j", Action::Select(Back), "Move", [(Up, N), (Char('k'), N)]),
+    b!(List, "", Action::Select(Forward), "", [(Down, N), (Char('j'), N)]),
     b!(List, "g / G", Action::Top, "First or last", [(Home, N), (Char('g'), N)]),
     b!(List, "", Action::Bottom, "", [(End, N), (Char('G'), S), (Char('G'), N)]),
-    b!(List, "pgup pgdn / ctrl u d", Action::PageUp, "A page up or down", [(PageUp, N), (Char('u'), C)]),
-    b!(List, "", Action::PageDown, "", [(PageDown, N), (Char('d'), C)]),
+    b!(List, "pgup pgdn / ctrl u d", Action::Page(Back), "A page up or down", [(PageUp, N), (Char('u'), C)]),
+    b!(List, "", Action::Page(Forward), "", [(PageDown, N), (Char('d'), C)]),
     b!(List, "enter / l", Action::Open, "Open, or play from here", [(Enter, N), (Char('l'), N)]),
     b!(List, "a / A", Action::Enqueue, "Add to the queue, or play next", [(Char('a'), N)]),
     b!(List, "", Action::PlayNext, "", [(Char('A'), S), (Char('A'), N)]),
@@ -235,8 +241,8 @@ pub const BINDINGS: &[Binding] = &[
     b!(List, "#", Action::Stats, "In History: the listening stats", [(Char('#'), N), (Char('#'), S)]),
     b!(List, "c c", Action::ClearHistory, "In History: clear it (pressed twice)", [(Char('c'), N)]),
     b!(List, "O", Action::Import, "In Playlists: import a playlist file, or a Spotify playlist or album from its link", [(Char('O'), S), (Char('O'), N)]),
-    b!(List, "[ ]", Action::GroupBack, "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums, artists or songs, before or after", [(Char('['), N)]),
-    b!(List, "", Action::GroupOn, "", [(Char(']'), N)]),
+    b!(List, "[ ]", Action::Group(Back), "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums, artists or songs, before or after", [(Char('['), N)]),
+    b!(List, "", Action::Group(Forward), "", [(Char(']'), N)]),
     b!(Edit, "d / delete", Action::Remove, "Take it out (of the queue, or off this computer); stop a download; forget a paired device; refuse a Jam request (enter accepts)", [(Char('d'), N), (Delete, N)]),
     b!(Edit, "u", Action::Undo, "Put back what was just taken out of the queue", [(Char('u'), N)]),
     b!(Edit, "c", Action::Clear, "Clear the queue: the songs after the one playing go; in Downloads, stop them all", [(Char('c'), N)]),
@@ -245,16 +251,16 @@ pub const BINDINGS: &[Binding] = &[
     b!(Edit, "v", Action::DismissQueue, "Dismiss the previous queue", [(Char('v'), N)]),
     b!(Edit, "e / y", Action::QueueSetting(0), "AutoMix, or what plays when the queue ends", [(Char('e'), N)]),
     b!(Edit, "", Action::QueueSetting(1), "", [(Char('y'), N)]),
-    b!(Edit, "K / J", Action::MoveUp, "Move it up or down", [(Char('K'), S), (Char('K'), N)]),
-    b!(Edit, "", Action::MoveDown, "", [(Char('J'), S), (Char('J'), N)]),
-    b!(Lyrics, "[ ]", Action::Later, "Words later or sooner, for lyrics timed wrong", [(Char('['), N)]),
-    b!(Lyrics, "", Action::Sooner, "", [(Char(']'), N)]),
-    b!(Lyrics, "0", Action::Unnudge, "Back to their own timing", [(Char('0'), N)]),
+    b!(Edit, "K / J", Action::Move(Back), "Move it up or down", [(Char('K'), S), (Char('K'), N)]),
+    b!(Edit, "", Action::Move(Forward), "", [(Char('J'), S), (Char('J'), N)]),
+    b!(Lyrics, "[ ]", Action::Nudge(Some(Back)), "Words later or sooner, for lyrics timed wrong", [(Char('['), N)]),
+    b!(Lyrics, "", Action::Nudge(Some(Forward)), "", [(Char(']'), N)]),
+    b!(Lyrics, "0", Action::Nudge(None), "Back to their own timing", [(Char('0'), N)]),
     b!(Lyrics, "enter", Action::Open, "Play from that line", [(Enter, N)]),
-    b!(Eq, "← → / h l", Action::Left, "Choose a control or a band (seek with , and . here)", [(Left, N), (Char('h'), N)]),
-    b!(Eq, "", Action::Right, "", [(Right, N), (Char('l'), N)]),
-    b!(Eq, "↑ ↓ / k j", Action::Increase, "Change it: a band by ½ dB, a switch on or off, the next choice", [(Up, N), (Char('k'), N)]),
-    b!(Eq, "", Action::Decrease, "", [(Down, N), (Char('j'), N)]),
+    b!(Eq, "← → / h l", Action::Select(Back), "Choose a control or a band (seek with , and . here)", [(Left, N), (Char('h'), N)]),
+    b!(Eq, "", Action::Select(Forward), "", [(Right, N), (Char('l'), N)]),
+    b!(Eq, "↑ ↓ / k j", Action::Adjust(Forward), "Change it: a band by ½ dB, a switch on or off, the next choice", [(Up, N), (Char('k'), N)]),
+    b!(Eq, "", Action::Adjust(Back), "", [(Down, N), (Char('j'), N)]),
     b!(Eq, "enter", Action::Open, "Switch, add a band, reset, open presets or profiles, save as", [(Enter, N)]),
     b!(Eq, "d / delete", Action::Remove, "Remove the band (parametric)", [(Char('d'), N), (Delete, N)]),
     b!(Eq, "[ ]", Action::FreqDown, "Move the band lower or higher (parametric)", [(Char('['), N)]),
@@ -264,15 +270,15 @@ pub const BINDINGS: &[Binding] = &[
     b!(Eq, "t", Action::BandKind, "The band's next kind: peak, shelf, pass… (parametric)", [(Char('t'), N)]),
     b!(Eq, "c", Action::BandSide, "The band on both sides, the left or the right (parametric)", [(Char('c'), N)]),
     b!(Values, "e", Action::Key, "Add or change a lyrics service's key, or rename a profile or a repo", [(Char('e'), N)]),
-    b!(Values, "K / J", Action::MoveUp, "Move a profile or a plugin up or down the order", [(Char('K'), S), (Char('K'), N)]),
-    b!(Values, "", Action::MoveDown, "", [(Char('J'), S), (Char('J'), N)]),
+    b!(Values, "K / J", Action::Move(Back), "Move a profile or a plugin up or down the order", [(Char('K'), S), (Char('K'), N)]),
+    b!(Values, "", Action::Move(Forward), "", [(Char('J'), S), (Char('J'), N)]),
     b!(Values, "d / delete", Action::Remove, "Remove a plugin, a repo, a profile or a group", [(Char('d'), N), (Delete, N)]),
     b!(Values, "i", Action::Jam, "A profile's or a group's icon", [(Char('i'), N)]),
     b!(Values, "a", Action::Enqueue, "The group a profile goes into", [(Char('a'), N)]),
     b!(Values, "m", Action::Menu, "A plugin's menu: move it, remove it; a profile's scrobbling accounts", [(Char('m'), N)]),
     b!(Values, "/", Action::Search, "In the plugin browser, search the plugins", [(Char('/'), N)]),
-    b!(Values, "← → / h l", Action::Decrease, "Change the value (seek with , and . here)", [(Left, N), (Char('h'), N)]),
-    b!(Values, "", Action::Increase, "", [(Right, N), (Char('l'), N)]),
+    b!(Values, "← → / h l", Action::Adjust(Back), "Change the value (seek with , and . here)", [(Left, N), (Char('h'), N)]),
+    b!(Values, "", Action::Adjust(Forward), "", [(Right, N), (Char('l'), N)]),
     b!(Values, "enter", Action::Open, "Switch, choose or open", [(Enter, N)]),
 ];
 
@@ -301,8 +307,8 @@ mod tests {
     #[test]
     fn key_scopes() {
         let right = key(Right, N);
-        assert_eq!(action(&right, &[Scope::Global]), Some(Action::SeekForward));
-        assert_eq!(action(&right, &[Scope::Values, Scope::List, Scope::Global]), Some(Action::Increase));
+        assert_eq!(action(&right, &[Scope::Global]), Some(Action::SeekBy(5_000)));
+        assert_eq!(action(&right, &[Scope::Values, Scope::List, Scope::Global]), Some(Action::Adjust(Forward)));
         assert_eq!(action(&key(Char('h'), N), &[Scope::List, Scope::Global]), Some(Action::Back));
         assert_eq!(action(&key(Char('d'), N), &[Scope::Edit, Scope::List, Scope::Global]), Some(Action::Remove));
         assert_eq!(action(&key(Char('G'), S), &[Scope::List, Scope::Global]), Some(Action::Bottom));

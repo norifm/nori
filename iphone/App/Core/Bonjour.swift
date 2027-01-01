@@ -6,11 +6,11 @@ import Foundation
 /// people nearby (looked for while Join a Jam is open). The library asks from its own threads; NetService
 /// runs on the main run loop.
 final class Bonjour: NSObject, NetServiceDelegate, NetServiceBrowserDelegate {
-    /// What a resolved service is handed on with: its name, IPv4 addresses (JSON), port and TXT (JSON).
-    typealias Found = (String, String, UInt16, String) -> Void
+    /// What a resolved service is handed on with: its name, IPv4 addresses, port and TXT record.
+    typealias Found = (String, Input, UInt16, Input) -> Void
 
     static let remote = Bonjour(type: "_nori._tcp.", found: { name, hosts, port, txt in
-        name.withCString { n in hosts.withCString { h in txt.withCString { nori_ios_lan_found(n, h, port, $0) } } }
+        nori_ios_lan_found(name, hosts.owned(), port, txt.owned())
     }, lost: { name in name.withCString { nori_ios_lan_lost($0) } })
     static let pairing = nearby(0, type: "_nori-pair._tcp.")
     static let jams = nearby(1, type: "_nori-jam._tcp.")
@@ -18,7 +18,7 @@ final class Bonjour: NSObject, NetServiceDelegate, NetServiceBrowserDelegate {
     /// The core's nearby `service` (0 pairing, 1 jams), as `nori_ios_sync_on_nearby` names it.
     private static func nearby(_ service: Int32, type: String) -> Bonjour {
         Bonjour(type: type, found: { name, hosts, port, txt in
-            name.withCString { n in hosts.withCString { h in txt.withCString { nori_ios_sync_nearby_found(service, n, h, port, $0) } } }
+            nori_ios_sync_nearby_found(service, name, hosts.owned(), port, txt.owned())
         }, lost: { name in name.withCString { nori_ios_sync_nearby_lost(service, $0) } })
     }
 
@@ -39,26 +39,25 @@ final class Bonjour: NSObject, NetServiceDelegate, NetServiceBrowserDelegate {
     static func start() {
         nori_ios_on_bonjour({ name, port, txt in
             let name = name.map { String(cString: $0) }
-            let txt = txt.map { String(cString: $0) } ?? "{}"
+            let txt = txt.flatMap { borrowedValue($0) as? [String: String] } ?? [:]
             DispatchQueue.main.async { Bonjour.remote.announce(name, port, txt) }
         }, { on in
             DispatchQueue.main.async { Bonjour.remote.browse(on != 0) }
         })
         nori_ios_sync_on_nearby({ service, name, port, txt in
             let name = name.map { String(cString: $0) }
-            let txt = txt.map { String(cString: $0) } ?? "{}"
+            let txt = txt.flatMap { borrowedValue($0) as? [String: String] } ?? [:]
             DispatchQueue.main.async { (service == 0 ? Bonjour.pairing : Bonjour.jams).announce(name, port, txt) }
         }, { service, on in
             DispatchQueue.main.async { (service == 0 ? Bonjour.pairing : Bonjour.jams).browse(on != 0) }
         })
     }
 
-    private func announce(_ name: String?, _ port: UInt16, _ txt: String) {
+    private func announce(_ name: String?, _ port: UInt16, _ fields: [String: String]) {
         announced?.stop()
         announced = nil
         guard let name else { return }
         let service = NetService(domain: "local.", type: type, name: name, port: Int32(port))
-        let fields = (try? JSONSerialization.jsonObject(with: Data(txt.utf8))) as? [String: String] ?? [:]
         service.setTXTRecord(NetService.data(fromTXTRecord: fields.mapValues { Data($0.utf8) }))
         service.publish()
         announced = service
@@ -91,9 +90,8 @@ final class Bonjour: NSObject, NetServiceDelegate, NetServiceBrowserDelegate {
     func netServiceDidResolveAddress(_ sender: NetService) {
         let hosts = (sender.addresses ?? []).compactMap(Bonjour.ipv4)
         guard !hosts.isEmpty else { return }
-        let text = { (object: Any) in (try? JSONSerialization.data(withJSONObject: object)).flatMap { String(data: $0, encoding: .utf8) } }
         let fields = Bonjour.fields(sender.txtRecordData() ?? Data())
-        found(sender.name, text(hosts) ?? "[]", UInt16(sender.port), text(fields) ?? "{}")
+        found(sender.name, .array(hosts.map(Input.text)), UInt16(sender.port), .object(fields.mapValues(Input.text)))
     }
 
     /// A TXT record's keys and values. Read here because `NetService.dictionary(fromTXTRecord:)` holds a

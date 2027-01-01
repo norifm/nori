@@ -1,5 +1,7 @@
 //! Letters compared as they are read: without case and accents.
 
+use alloc::{string::String, vec, vec::Vec};
+
 /// `c` in lower case, a Latin letter without its accent.
 pub fn fold(c: char) -> char {
     match c {

@@ -87,7 +87,7 @@ enum SongLyrics {
 const ON_COURSE_MS: u64 = 1000;
 
 fn bit(h: Hook) -> u32 {
-    1 << Hook::ALL.iter().position(|x| *x == h).expect("every hook is in ALL")
+    1 << h as u32
 }
 
 impl Plugins {
@@ -96,7 +96,7 @@ impl Plugins {
     /// the Bluetooth watch.
     pub(crate) fn refresh(&self) {
         let on = self.running();
-        let heard = on.iter().flat_map(|i| Hook::ALL.into_iter().filter(|h| i.manifest.hears(*h))).fold(0, |b, h| b | bit(h));
+        let heard = on.iter().flat_map(|i| i.manifest.subscriptions()).fold(0, |b, &h| b | bit(h));
         self.live.plugins_heard.store(heard, Ordering::Relaxed);
         let automix = on.iter().any(|i| i.manifest.extends("automix"));
         self.live.refines_analysis.store(automix, Ordering::Relaxed);
@@ -145,7 +145,7 @@ impl Plugins {
             }
             return;
         }
-        if !self.running().iter().any(|i| i.manifest.id == id && i.manifest.extends("hooks")) {
+        if !self.running_manifest(id).is_some_and(|m| m.extends("hooks")) {
             return;
         }
         if let Some(w) = self.worker(id) {
@@ -166,15 +166,14 @@ impl Plugins {
         if !self.hears(hook) {
             return;
         }
-        let mut hearing: Vec<String> = self.running().into_iter().filter(|i| i.manifest.hears(hook) && !told.contains(&i.manifest.id)).map(|i| i.manifest.id.clone()).collect();
+        let mut hearing = self.running_ids(|m| m.hears(hook) && !told.contains(&m.id));
         hearing.extend(self.casters.hearing(self, hook).into_iter().map(str::to_string).filter(|id| !told.contains(id)));
-        if hearing.is_empty() {
-            return;
-        }
+        let Some((last, others)) = hearing.split_last() else { return };
         let event = make();
-        for id in hearing {
-            self.tell_one(&id, event.clone());
+        for id in others {
+            self.tell_one(id, event.clone());
         }
+        self.tell_one(last, event);
     }
 
     /// Wakes at the next lyric line of the moment's song while it plays; fetches its lyrics first.

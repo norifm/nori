@@ -1,13 +1,15 @@
-/** A worker failure or a session error report. */
-export type Failure = {
-  kind: string;
-  detail?: string | null;
-  failureKind?: string;
-  status?: number;
-  apiCode?: number;
-  /** The profile that did not open, by its name: the page shows it with Try Again. */
-  unopened?: string;
-};
+import { unpack } from "./records";
+
+/** The network, playback, picture and Jam failures the worker can report. */
+export type Failure = { detail?: string | null; unopened?: string } & (
+  | { kind: "transport"; failureKind: "Metered" | "UnknownHost" | "Connect" | "NoRoute" | "Timeout" | "Interrupted" | "Tls" | "Cleartext" | "ProxyUnreachable" | "ProxyLogin" | "ProxyNoRoute" | "Io" | "Other" }
+  | { kind: "picture"; failureKind: "TooLarge" | "Unreadable" | "NotKept" }
+  | { kind: "http"; status: number }
+  | { kind: "api"; apiCode: number }
+  | { kind: "playlistReadOnly" | "playlistChanged" | "libraryUnconfirmed" | "parse" | "storage" | "localScan" | "repairing" | "noProvider" }
+  | { kind: "output" | "network" | "source" | "audio" | "missingFile" | "signIn" | "blocked" | "other" }
+  | { kind: "remoteOff" | "noSyncServer" | "invalidInvite" | "browserLan" | "localJam" }
+);
 
 export class RpcError extends Error {
   constructor(readonly failure: Failure) {
@@ -15,8 +17,9 @@ export class RpcError extends Error {
   }
 }
 
-/** Reads a failure report, or wraps a message from an older-style Rust export. */
+/** Reads a failure report, packed or already read, or wraps a plain message. */
 export function failure(error: unknown): Failure {
+  if (error instanceof Uint8Array) return unpack<Failure>(error);
   if (error instanceof RpcError) return error.failure;
   if (typeof error === "object" && error !== null && "kind" in error && typeof error.kind === "string") {
     return error as Failure;

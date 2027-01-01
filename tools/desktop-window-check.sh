@@ -50,10 +50,10 @@ data() {
   python3 - "$dir/nori.db" "$1" "$2" <<'EOF'
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
-db.execute("create table settings(key text primary key, value text not null) without rowid")
+db.execute("create table settings(key text primary key, kind text not null, data any not null) without rowid, strict")
 for key, on in (("closeKeepsPlaying", sys.argv[2]), ("trayIcon", sys.argv[3]),
                 ("thirdPartyLookups", "false"), ("updateCheck", "false"), ("remoteControl", "false")):
-    db.execute("insert into settings values(?, ?)", (key, '{"b":%s}' % on))
+    db.execute("insert into settings(key, kind, data) values(?, 'b', ?)", (key, on == "true"))
 db.commit()
 EOF
   echo "$dir"

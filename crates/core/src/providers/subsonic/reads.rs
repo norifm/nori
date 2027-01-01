@@ -1,52 +1,51 @@
 //! Each read as a Subsonic request, and the page its answer makes.
 
-use super::wire::{self, Parser};
+use super::wire;
 use crate::browse::AlbumSort;
 use crate::cache_policy::{this_year, Page, Read};
-use crate::client::{pairs, Client, NetResult};
+use crate::client::{Client, NetResult};
 
-/// An endpoint, its parameters and how its answer is read.
-type Request = (&'static str, Vec<(String, String)>, Parser);
+/// An endpoint and its parameters.
+type Request = (&'static str, Vec<(String, String)>);
 
 /// The request `read` makes; None for a read a server has no answer for.
 pub(super) fn request(read: &Read) -> Option<Request> {
-    let id = |id: &str| pairs(&[("id", id.to_string())]);
+    let id = |id: &str| vec![("id".into(), id.to_string())];
     let by_year = |from: i32, to: i32, size: i32, offset: i32| {
-        let p = pairs(&[("type", "byYear".into()), ("fromYear", from.to_string()), ("toYear", to.to_string()), ("size", size.to_string()), ("offset", offset.to_string())]);
-        ("getAlbumList2", p, Parser::AlbumList)
+        let p = vec![("type".into(), "byYear".into()), ("fromYear".into(), from.to_string()), ("toYear".into(), to.to_string()), ("size".into(), size.to_string()), ("offset".into(), offset.to_string())];
+        ("getAlbumList2", p)
     };
     Some(match read {
         Read::AlbumList { kind: AlbumSort::ByYear | AlbumSort::NewReleases, size, offset, .. } => by_year(this_year(), 0, *size, *offset),
         Read::AlbumList { kind, size, offset, genre } => {
-            let mut p = pairs(&[("type", kind.api().into()), ("size", size.to_string()), ("offset", offset.to_string())]);
+            let mut p = vec![("type".into(), kind.api().into()), ("size".into(), size.to_string()), ("offset".into(), offset.to_string())];
             if let Some(g) = genre {
                 p.push(("genre".into(), g.clone()));
             }
-            ("getAlbumList2", p, Parser::AlbumList)
+            ("getAlbumList2", p)
         }
         Read::AlbumsByYear { from, to, size, offset } => by_year(*from, *to, *size, *offset),
-        Read::FavouriteAlbums { size } => ("getAlbumList2", pairs(&[("type", "starred".into()), ("size", size.to_string()), ("offset", "0".into())]), Parser::AlbumList),
-        Read::ArtistIndex => ("getArtists", vec![], Parser::Artists),
-        Read::AlbumById { id: i } => ("getAlbum", id(i), Parser::Album),
-        Read::ArtistById { id: i } => ("getArtist", id(i), Parser::Artist),
-        Read::ArtistAbout { id: i } => ("getArtistInfo2", pairs(&[("id", i.clone()), ("count", "10".into())]), Parser::ArtistInfo),
+        Read::FavouriteAlbums { size } => ("getAlbumList2", vec![("type".into(), "starred".into()), ("size".into(), size.to_string()), ("offset".into(), "0".into())]),
+        Read::ArtistIndex => ("getArtists", vec![]),
+        Read::AlbumById { id: i } | Read::AlbumSongs { id: i } => ("getAlbum", id(i)),
+        Read::ArtistById { id: i } => ("getArtist", id(i)),
+        Read::ArtistAbout { id: i } => ("getArtistInfo2", vec![("id".into(), i.clone()), ("count".into(), "10".into())]),
         // gonic's count bounds the names it looks for in the library, not those it finds.
-        Read::SimilarArtists { id: i } => ("getArtistInfo2", pairs(&[("id", i.clone()), ("count", "100".into())]), Parser::ArtistInfo),
-        Read::TopSongs { name, .. } => ("getTopSongs", pairs(&[("artist", name.clone()), ("count", "20".into())]), Parser::Songs),
-        Read::PlaylistList => ("getPlaylists", vec![], Parser::Playlists),
-        Read::PlaylistById { id: i } => ("getPlaylist", id(i), Parser::Playlist),
-        Read::StarredItems => ("getStarred2", vec![], Parser::Starred),
-        Read::GenreList => ("getGenres", vec![], Parser::Genres),
-        Read::RadioList => ("getInternetRadioStations", vec![], Parser::Radio),
-        Read::LyricsBySong { song_id } => ("getLyricsBySongId", pairs(&[("id", song_id.clone()), ("enhanced", "true".into())]), Parser::Lyrics),
-        Read::FolderIndex => ("getIndexes", vec![], Parser::Indexes),
-        Read::FolderById { id: i } => ("getMusicDirectory", id(i), Parser::Directory),
-        Read::MusicFolders => ("getMusicFolders", vec![], Parser::Folders),
-        Read::Ping => ("ping", vec![], Parser::Status),
+        Read::SimilarArtists { id: i } => ("getArtistInfo2", vec![("id".into(), i.clone()), ("count".into(), "100".into())]),
+        Read::TopSongs { name, .. } => ("getTopSongs", vec![("artist".into(), name.clone()), ("count".into(), "20".into())]),
+        Read::PlaylistList => ("getPlaylists", vec![]),
+        Read::PlaylistById { id: i } | Read::PlaylistSongs { id: i } => ("getPlaylist", id(i)),
+        Read::StarredItems => ("getStarred2", vec![]),
+        Read::GenreList => ("getGenres", vec![]),
+        Read::RadioList => ("getInternetRadioStations", vec![]),
+        Read::LyricsBySong { song_id } => ("getLyricsBySongId", vec![("id".into(), song_id.clone()), ("enhanced".into(), "true".into())]),
+        Read::FolderIndex => ("getIndexes", vec![]),
+        Read::FolderById { id: i } => ("getMusicDirectory", id(i)),
+        Read::MusicFolders => ("getMusicFolders", vec![]),
+        Read::Ping => ("ping", vec![]),
         Read::Search { query, songs, albums, artists } => (
             "search3",
-            pairs(&[("query", query.clone()), ("songCount", songs.to_string()), ("albumCount", albums.to_string()), ("artistCount", artists.to_string())]),
-            Parser::Search,
+            vec![("query".into(), query.clone()), ("songCount".into(), songs.to_string()), ("albumCount".into(), albums.to_string()), ("artistCount".into(), artists.to_string())],
         ),
         Read::SearchMore { query, kind, offset, count } => {
             use crate::search::SearchKind;
@@ -57,33 +56,30 @@ pub(super) fn request(read: &Read) -> Option<Request> {
                 // Subsonic finds no playlists.
                 SearchKind::Playlists => return None,
             };
-            let mut p = pairs(&[("query", query.clone()), ("songCount", "0".into()), ("albumCount", "0".into()), ("artistCount", "0".into())]);
+            let mut p = vec![("query".into(), query.clone()), ("songCount".into(), "0".into()), ("albumCount".into(), "0".into()), ("artistCount".into(), "0".into())];
             p.retain(|(k, _)| k != count_key);
-            p.extend(pairs(&[(count_key, count.to_string()), (offset_key, offset.to_string())]));
-            ("search3", p, Parser::Search)
+            p.extend([(count_key.into(), count.to_string()), (offset_key.into(), offset.to_string())]);
+            ("search3", p)
         }
         Read::SongPage { offset, count } => (
             "search3",
-            pairs(&[("query", String::new()), ("songCount", count.to_string()), ("songOffset", offset.to_string()), ("albumCount", "0".into()), ("artistCount", "0".into())]),
-            Parser::Search,
+            vec![("query".into(), String::new()), ("songCount".into(), count.to_string()), ("songOffset".into(), offset.to_string()), ("albumCount".into(), "0".into()), ("artistCount".into(), "0".into())],
         ),
         Read::RandomSongs { size, genre } => {
-            let mut p = pairs(&[("size", size.to_string())]);
+            let mut p = vec![("size".into(), size.to_string())];
             if let Some(g) = genre {
                 p.push(("genre".into(), g.clone()));
             }
-            ("getRandomSongs", p, Parser::Songs)
+            ("getRandomSongs", p)
         }
-        Read::SongsByGenre { genre, count, offset } => ("getSongsByGenre", pairs(&[("genre", genre.clone()), ("count", count.to_string()), ("offset", offset.to_string())]), Parser::Songs),
+        Read::SongsByGenre { genre, count, offset } => ("getSongsByGenre", vec![("genre".into(), genre.clone()), ("count".into(), count.to_string()), ("offset".into(), offset.to_string())]),
         // getSimilarSongs2 takes only an artist id (gonic holds to that); getSimilarSongs takes a song's.
-        Read::SimilarSongs { id: i, count } => ("getSimilarSongs", pairs(&[("id", i.clone()), ("count", count.to_string())]), Parser::Songs),
-        Read::SimilarToArtist { id: i, count } => ("getSimilarSongs2", pairs(&[("id", i.clone()), ("count", count.to_string())]), Parser::Songs),
-        Read::SongById { id: i } => ("getSong", id(i), Parser::OneSong),
-        Read::AlbumSongs { id: i } => ("getAlbum", id(i), Parser::AlbumSongs),
-        Read::PlaylistSongs { id: i } => ("getPlaylist", id(i), Parser::PlaylistSongs),
-        Read::NowPlaying { id: i } => ("scrobble", pairs(&[("id", i.clone()), ("submission", "false".into())]), Parser::Status),
-        Read::ShareLink { id: i, expires, downloadable, .. } => ("createShare", pairs(&[("id", i.clone()), ("expires", expires.to_string()), ("downloadable", downloadable.to_string())]), Parser::Share),
-        Read::PullQueue => ("getPlayQueue", vec![], Parser::Queue),
+        Read::SimilarSongs { id: i, count } => ("getSimilarSongs", vec![("id".into(), i.clone()), ("count".into(), count.to_string())]),
+        Read::SimilarToArtist { id: i, count } => ("getSimilarSongs2", vec![("id".into(), i.clone()), ("count".into(), count.to_string())]),
+        Read::SongById { id: i } => ("getSong", id(i)),
+        Read::NowPlaying { id: i } => ("scrobble", vec![("id".into(), i.clone()), ("submission".into(), "false".into())]),
+        Read::ShareLink { id: i, expires, downloadable, .. } => ("createShare", vec![("id".into(), i.clone()), ("expires".into(), expires.to_string()), ("downloadable".into(), downloadable.to_string())]),
+        Read::PullQueue => ("getPlayQueue", vec![]),
         Read::HomeFeed | Read::OverviewFavorites { .. } | Read::OverviewArtists { .. } | Read::StarredAlbums => return None,
     })
 }
@@ -92,8 +88,7 @@ pub(super) fn request(read: &Read) -> Option<Request> {
 pub(super) fn page(client: &Client, read: &Read, body: &[u8]) -> NetResult<Page> {
     let r = wire::parse(body)?;
     client.core.heard_from_server(r.server());
-    let (_, _, parser) = request(read).ok_or_else(|| crate::transport::NetError::Parse { reason: "This page has no Subsonic endpoint".into() })?;
-    let page = wire::page(parser, r)?;
+    let page = wire::page(read, r)?;
     // Reject a different playlist before its rows can replace the requested page in the cache.
     if let (Read::PlaylistById { id }, Page::PlaylistPage { v }) = (read, &page) {
         if v.playlist.id != *id {
@@ -105,6 +100,7 @@ pub(super) fn page(client: &Client, read: &Read, body: &[u8]) -> NetResult<Page>
 
 /// The music folders `read`'s answer is limited to, as its parameters say them.
 pub(super) fn scope(client: &Client, read: &Read) -> String {
-    let Some((endpoint, _, _)) = request(read) else { return String::new() };
+    if client.profile.read().music_folder_ids.is_empty() { return String::new() }
+    let Some((endpoint, _)) = request(read) else { return String::new() };
     client.scoped(endpoint, Vec::new()).into_iter().map(|(k, v)| format!("&{k}={v}")).collect()
 }

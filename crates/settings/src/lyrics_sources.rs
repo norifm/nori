@@ -189,10 +189,9 @@ pub fn default_on() -> Vec<LyricsService> {
     LyricsService::ALL.iter().copied().filter(|s| !s.needs_key() && s.best() != Timing::Untimed).collect()
 }
 
-/// A stored ranking: `default` when it is the default 0.6.2 shipped, else as stored, without the
-/// services since removed.
-pub(crate) fn stored_or(text: &str, default: Vec<LyricsService>) -> Vec<LyricsService> {
-    if text.trim() == DEFAULT_BEFORE_063 { default } else { parse(text) }
+/// The untouched 0.6.2 ranking follows the setting's current default.
+pub(crate) fn stored(text: &str) -> Option<Vec<LyricsService>> {
+    (text.trim() != DEFAULT_BEFORE_063).then(|| parse(text))
 }
 
 /// A ranking completed: duplicates removed, and services missing from it inserted after their default
@@ -282,8 +281,8 @@ impl LyricsLookup {
 pub fn lyrics_lookup(p: &StoredPrefs) -> LyricsLookup {
     let paxsenix_key = p.paxsenix_key.trim().to_string();
     let better_lyrics_key = p.better_lyrics_key.trim().to_string();
-    let services = if p.third_party_lookups && p.lyrics_online { switched_on(p).into_iter().filter(|s| !s.needs_key() || !paxsenix_key.is_empty()).collect() } else { Vec::new() };
-    LyricsLookup { services, plugins: p.third_party_lookups && p.lyrics_online, prefer_words: p.lyrics_sweep, paxsenix_key, better_lyrics_key }
+    let services = if p.online_lyrics() { switched_on(p).into_iter().filter(|s| !s.needs_key() || !paxsenix_key.is_empty()).collect() } else { Vec::new() };
+    LyricsLookup { services, plugins: p.online_lyrics(), prefer_words: p.lyrics_sweep, paxsenix_key, better_lyrics_key }
 }
 
 #[cfg(test)]
@@ -387,7 +386,7 @@ mod tests {
         let state = crate::settings_model::state(&changed, crate::settings_model::Output::default());
         let spotify = state.lyrics_sources.iter().find(|s| s.id == "PAXSENIX_SPOTIFY").unwrap();
         assert!(spotify.needs_key && spotify.key_set);
-        assert!(!state.values.contains_key("paxSenixKey"), "the key is never a value shown or reported");
+        assert!(!crate::settings_model::values(&changed).any(|(name, _)| name == "paxSenixKey"), "the key is never a value shown or reported");
     }
 
     #[test]
@@ -403,7 +402,7 @@ mod tests {
         let row = |p: &StoredPrefs| state(p).lyrics_sources.into_iter().find(|s| s.id == "BETTER_LYRICS").unwrap();
         assert!(!row(&keyed).needs_key && row(&keyed).key_set);
         assert!(!row(&cleared).key_set);
-        assert!(!state(&keyed).values.contains_key("betterLyricsKey"), "the key is never a value shown or reported");
+        assert!(!crate::settings_model::values(&keyed).any(|(name, _)| name == "betterLyricsKey"), "the key is never a value shown or reported");
 
         let disabled = set_by_name(&keyed, "lyricsService:BETTER_LYRICS", "false").unwrap().prefs;
         let removed = set_by_name(&disabled, "lyricsKey:BETTER_LYRICS", "").unwrap().prefs;

@@ -118,7 +118,7 @@ struct Look: Equatable {
 
 /// What every client is staged with (`nori_core::stage`): how things move, and how a cover gives way to its page.
 struct Stage {
-    static let shared = Stage(takenJSON(nori_ios_stage()) as? [String: Any] ?? [:])
+    static let shared = Stage(takenValue(nori_ios_stage()) as? [String: Any] ?? [:])
 
     let moveMs, fadeMs, fadeOutMs, pageMs, colorFadeMs, sheenMs, readingMs, riseMinMs, settleMs, heldMs, glowFadeMs, spinnerMs, quickMs, holdMs: Double
     let settle, pageShift, fadeMelt, softFrom, softTo, acrossMelt, shade, shadeTo, unsung: CGFloat

@@ -6,6 +6,7 @@
 //! and its author's key with the key's ed25519 signature over that sha256 (its 32 bytes). Old versions
 //! stay listed, so a plugin can be taken back to one.
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
 use nori_plugin_index::package::{checked, Listed, PackageRefusal};
@@ -366,21 +367,45 @@ pub fn offers_to_update(offers: Vec<Offer>, cards: Vec<PluginCard>) -> Vec<Offer
     updates_waiting(&offers, &cards).into_iter().cloned().collect()
 }
 
+impl Offer {
+    /// Rust clients sort references into their existing shelf. The bindings pass owned offers.
+    pub fn providers<T: Borrow<Self>>(offers: impl IntoIterator<Item = T>, cards: &[PluginCard], all_off: bool) -> Vec<T> {
+        let mut providers: Vec<_> = offers.into_iter().filter(|item| {
+            let o = item.borrow();
+            o.points.iter().any(|p| p == "provider") && (all_off || !cards.iter().any(|c| c.id == o.id && c.enabled))
+        }).collect();
+        providers.sort_by_cached_key(|o| o.borrow().name.to_lowercase());
+        providers.dedup_by(|a, b| (*a).borrow().id == (*b).borrow().id);
+        providers
+    }
+
+    pub fn matching<T: Borrow<Self>>(offers: impl IntoIterator<Item = T>, query: &str, repo: Option<&str>) -> Vec<T> {
+        let shown = offers.into_iter().filter(|o| repo.is_none_or(|r| r == o.borrow().repo.url)).collect();
+        nori_plugin_index::found(shown, query, |o: &T| &o.borrow().name, |o| o.borrow().about.as_deref())
+    }
+
+    /// The category picker disappears when a search has only one category left.
+    pub fn categories(offers: &[&Self], chosen: Option<crate::Category>) -> (Vec<crate::Category>, Option<crate::Category>) {
+        let all = crate::categories_shown(offers.iter().map(|o| o.category).collect());
+        if all.len() < 2 {
+            return (Vec::new(), None);
+        }
+        let shown = chosen.filter(|c| all.contains(c)).unwrap_or(all[0]);
+        (all, Some(shown))
+    }
+}
+
 /// The plugins that would add a kind of profile if they were on: of `offers`, those filling the provider
 /// point and not on among `cards`, once each, by name. While `all_off`, those on too: none adds a kind then.
 #[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn provider_offers(mut offers: Vec<Offer>, cards: Vec<PluginCard>, all_off: bool) -> Vec<Offer> {
-    offers.retain(|o| o.points.iter().any(|p| p == "provider") && (all_off || !cards.iter().any(|c| c.id == o.id && c.enabled)));
-    offers.sort_by_cached_key(|o| o.name.to_lowercase());
-    offers.dedup_by(|a, b| a.id == b.id);
-    offers
+pub fn provider_offers(offers: Vec<Offer>, cards: Vec<PluginCard>, all_off: bool) -> Vec<Offer> {
+    Offer::providers(offers, &cards, all_off)
 }
 
 /// Those of `offers` from `repo` (any, without one) whose name or about holds `query`, by name.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn offers_found(offers: Vec<Offer>, query: String, repo: Option<String>) -> Vec<Offer> {
-    let shown = offers.into_iter().filter(|o| repo.as_ref().is_none_or(|r| *r == o.repo.url)).collect();
-    nori_plugin_index::found(shown, &query, |o: &Offer| &o.name, |o| o.about.as_deref())
+    Offer::matching(offers, &query, repo.as_deref())
 }
 
 impl Plugins {

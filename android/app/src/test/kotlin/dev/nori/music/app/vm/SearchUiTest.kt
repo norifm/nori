@@ -21,18 +21,18 @@ class SearchUiTest {
         assertEquals(typed, typed.with(late))
         val ui = typed.with(answer)
         assertEquals(" aph ", ui.query)
-        assertEquals(answer.answer, ui.answer)
+        assertEquals(answer.answer, ui.view.answer)
         assertEquals(ui, ui.with(late))
-        assertEquals(listOf(SearchKind.SONGS, SearchKind.ARTISTS), ui.kinds)
-        assertEquals(SearchKind.SONGS, ui.kind)
-        assertEquals(layout, ui.layout)
-        assertEquals(groups, ui.groups)
-        assertEquals(false, ui.libraryOnly)
-        assertEquals(listOf(SearchKind.SONGS), ui.moreToLoad)
-        assertEquals(null, ui.loadingMore)
+        assertEquals(listOf(SearchKind.SONGS, SearchKind.ARTISTS), ui.view.kinds)
+        assertEquals(SearchKind.SONGS, ui.view.kind)
+        assertEquals(layout, ui.view.layout)
+        assertEquals(groups, ui.view.groups)
+        assertEquals(false, ui.view.libraryOnly)
+        assertEquals(listOf(SearchKind.SONGS), ui.view.moreToLoad)
+        assertEquals(null, ui.view.loadingMore)
         val on = ui.with(answer.copy(libraryOnly = true))
-        assertEquals(true, on.libraryOnly)
-        assertEquals(layout, on.layout)
+        assertEquals(true, on.view.libraryOnly)
+        assertEquals(layout, on.view.layout)
     }
 
     @Test
@@ -40,6 +40,6 @@ class SearchUiTest {
         val answer = SearchView("a", "a", SearchShown.Asking(null), libraryOnly = false, libraryOffered = false, listOf(SearchKind.ALBUMS), null, SearchLayout(null, emptyList()), emptyList(), null, emptyList(), turn = 1u)
         val picked = SearchUi(query = "a").with(answer.copy(kind = SearchKind.ALBUMS, turn = 2u))
         assertEquals(picked, picked.with(answer))
-        assertEquals(null, picked.with(answer.copy(turn = 3u)).kind)
+        assertEquals(null, picked.with(answer.copy(turn = 3u)).view.kind)
     }
 }

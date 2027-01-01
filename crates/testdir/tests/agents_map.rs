@@ -8,19 +8,12 @@ fn root() -> PathBuf {
     Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../..")
 }
 
-/// The workspace members' directory names, from the root Cargo.toml.
+/// Every crate directory matches the workspace glob.
 fn members() -> BTreeSet<String> {
-    let manifest = fs::read_to_string(root().join("Cargo.toml")).expect("Cargo.toml");
-    let list = manifest
-        .split_once("members = [")
-        .expect("members")
-        .1
-        .split_once(']')
-        .expect("]")
-        .0;
-    list.split(',')
-        .filter_map(|m| m.trim().trim_matches('"').strip_prefix("crates/"))
-        .map(str::to_owned)
+    fs::read_dir(root().join("crates")).unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.join("Cargo.toml").is_file())
+        .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
         .collect()
 }
 

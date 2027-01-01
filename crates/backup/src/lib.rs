@@ -7,14 +7,17 @@
 
 mod seal;
 
+use seal::Format;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use nori_db::favorites::Favorite;
-use nori_model::{alog, SoundProfile, Starrable};
+use nori_model::{alog, Starrable};
 use nori_plugins::{KeptPlugins, PluginRestored, Plugins};
 use nori_settings::pictures;
-use nori_settings::settings::{restored_profile, SavedServer, SettingChange};
-use nori_settings::settings_store::{backed_pins, backed_prefs, pins_sealed, BackupSettings, Settings};
+use nori_settings::settings::{legacy_sound, load, pinned_playlists, restored_profile, PrefValue, SavedServer, SettingChange, SoundProfile};
+use nori_settings::settings_store::{legacy_settings, pins_sealed, BackupSettings, Settings};
 use serde::{Deserialize, Serialize};
 
 /// Why a backup couldn't be made or restored.
@@ -35,64 +38,105 @@ pub enum BackupError {
     Database,
 }
 
-/// What a backup holds, sealed.
+/// Named MessagePack records inside the sealed file. Favorite records are already packed by the database.
 #[derive(Debug, Serialize, Deserialize)]
 struct Contents {
-    /// Every stored setting, as the settings table keeps it.
-    settings: serde_json::Map<String, serde_json::Value>,
-    #[serde(default)]
+    settings: HashMap<String, PrefValue>,
     sound_profiles: Vec<SoundProfile>,
-    #[serde(default)]
     plugins: KeptPlugins,
-    /// Every profile's favorites kept on this device (a provider's account couldn't keep them).
-    #[serde(default)]
-    favorites: Vec<KeptFavorite>,
-    /// The profiles' client certificate files, each by its name.
-    #[serde(default)]
+    favorites: Vec<(String, Favorite)>,
     certificates: Vec<(String, Vec<u8>)>,
-    /// The pictures picked for the profiles' circles, each by its name.
-    #[serde(default)]
     pictures: Vec<(String, Vec<u8>)>,
-    /// Whether the device was paired; the pairing itself stays out.
-    #[serde(default)]
+    /// Whether the device was paired. The pairing itself stays out.
     paired: bool,
 }
 
-/// A favorite kept on this device, as a backup holds it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct KeptFavorite {
-    /// The profile it is kept for.
-    profile: String,
-    kind: Starrable,
-    id: String,
-    /// The item's record.
-    record: serde_json::Value,
-    sealed_ms: i64,
-}
-
-impl KeptFavorite {
-    fn of(profile: String, f: Favorite) -> Option<KeptFavorite> {
-        Some(KeptFavorite { profile, kind: f.kind, id: f.id, record: serde_json::from_str(&f.record).ok()?, sealed_ms: f.sealed_ms })
+impl Contents {
+    fn encode(&self) -> Result<Vec<u8>, BackupError> {
+        let mut bytes = Vec::new();
+        let mut out = rmp_serde::Serializer::new(&mut bytes).with_struct_map().with_bytes(rmp_serde::config::BytesMode::ForceIterables);
+        self.serialize(&mut out).map_err(|_| BackupError::Damaged)?;
+        Ok(bytes)
     }
 
-    fn favorite(&self) -> Favorite {
-        Favorite { kind: self.kind, id: self.id.clone(), record: self.record.to_string(), sealed_ms: self.sealed_ms }
+    fn decode(bytes: &[u8]) -> Result<Self, BackupError> {
+        let mut input = rmp_serde::Deserializer::new(bytes);
+        let contents = Self::deserialize(&mut input).map_err(|_| BackupError::Damaged)?;
+        if !input.get_ref().is_empty() {
+            return Err(BackupError::Damaged);
+        }
+        Ok(contents)
     }
 }
 
-/// Every profile's favorites kept on this device; none before the settings are open.
-fn favorites(settings: &Settings) -> Result<Vec<KeptFavorite>, BackupError> {
+/// Older backups stored settings and sounds as JSON strings and embedded each favorite's record.
+fn legacy(bytes: &[u8]) -> Result<Contents, BackupError> {
+    #[derive(Deserialize)]
+    struct OldSound {
+        name: String,
+        json: String,
+        outputs: Vec<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct OldFavorite {
+        profile: String,
+        kind: Starrable,
+        id: String,
+        record: serde_json::Value,
+        sealed_ms: i64,
+    }
+
+    #[derive(Deserialize)]
+    struct OldContents {
+        settings: serde_json::Map<String, serde_json::Value>,
+        #[serde(default)]
+        sound_profiles: Vec<OldSound>,
+        #[serde(default)]
+        plugins: KeptPlugins,
+        #[serde(default)]
+        favorites: Vec<OldFavorite>,
+        #[serde(default)]
+        certificates: Vec<(String, Vec<u8>)>,
+        #[serde(default)]
+        pictures: Vec<(String, Vec<u8>)>,
+        #[serde(default)]
+        paired: bool,
+    }
+
+    let old: OldContents = serde_json::from_slice(bytes).map_err(|_| BackupError::Damaged)?;
+    let mut sound_profiles = Vec::with_capacity(old.sound_profiles.len());
+    for p in old.sound_profiles {
+        let Some(sound) = legacy_sound(&p.json) else {
+            alog::info("backup: skipped an unreadable sound profile");
+            continue;
+        };
+        sound_profiles.push(SoundProfile { name: p.name, sound, outputs: p.outputs });
+    }
+    let mut favorites = Vec::with_capacity(old.favorites.len());
+    for f in old.favorites {
+        let favorite = match f.kind {
+            Starrable::Playlist => Favorite::playlist(f.id, f.sealed_ms),
+            _ => Favorite::new(f.kind, f.id, &f.record, f.sealed_ms).map_err(|_| BackupError::Damaged)?,
+        };
+        favorites.push((f.profile, favorite));
+    }
+    Ok(Contents { settings: legacy_settings(old.settings), sound_profiles, plugins: old.plugins, favorites, certificates: old.certificates, pictures: old.pictures, paired: old.paired })
+}
+
+/// Every profile's favorites kept on this device. None before the settings are open.
+fn favorites(settings: &Settings) -> Result<Vec<(String, Favorite)>, BackupError> {
     let Some(db) = settings.app_db() else { return Ok(Vec::new()) };
     let every = nori_db::favorites::every(&db.lock());
-    let every = every.map_err(|e| database(e.into()))?;
-    Ok(every.into_iter().filter_map(|(profile, f)| KeptFavorite::of(profile, f)).collect())
+    every.map_err(|e| database(e.into()))
 }
 
-/// Keeps a backup's favorites beside those here, each under the profile it is restored as
-/// ([`restored_profile`]).
-fn restore_favorites(settings: &Settings, kept: &[KeptFavorite], backed: &[SavedServer], here: &[SavedServer]) -> Result<(), BackupError> {
+/// Keep favorites beside those already here, under each profile's restored id.
+fn restore_favorites(settings: &Settings, mut rows: Vec<(String, Favorite)>, backed: &[SavedServer], here: &[SavedServer]) -> Result<(), BackupError> {
     let Some(db) = settings.app_db() else { return Ok(()) };
-    let rows: Vec<(String, Favorite)> = kept.iter().map(|k| (restored_profile(here, backed, &k.profile), k.favorite())).collect();
+    for (profile, _) in &mut rows {
+        *profile = restored_profile(here, backed, profile);
+    }
     let restored = nori_db::favorites::restore(&mut db.lock(), &rows);
     restored.map_err(|e| database(e.into()))
 }
@@ -138,7 +182,7 @@ fn make_at(settings: &Settings, plugins: &Plugins, password: &str, cost: seal::C
     let certificates = dir.as_ref().map(|dir| nori_cert::client_cert_files(dir, &servers)).unwrap_or_default();
     let pictures = dir.as_ref().map(|dir| pictures::picture_files(dir, &servers)).unwrap_or_default();
     let contents = Contents { settings: backed, sound_profiles, plugins: plugins.kept(), favorites: favorites(settings)?, certificates, pictures, paired: nori_sync::paired(settings) };
-    seal::seal(&serde_json::to_vec(&contents).expect("JSON values serialize"), password, cost)
+    seal::seal(Format::MessagePack, &contents.encode()?, password, cost)
 }
 
 /// Restores the settings and sound profiles together, then the favorites kept on this device and
@@ -148,7 +192,12 @@ pub async fn restore(settings: &Settings, plugins: &Plugins, file: &[u8], passwo
 }
 
 async fn restore_selected(settings: &Settings, plugins: &Plugins, file: &[u8], password: &str, restore_plugins: bool) -> Result<Restored, BackupError> {
-    let contents: Contents = serde_json::from_slice(&seal::open(file, password)?).map_err(|_| BackupError::Damaged)?;
+    let (format, bytes) = seal::open(file, password)?;
+    let mut contents = match format {
+        Format::Json => legacy(&bytes)?,
+        Format::MessagePack => Contents::decode(&bytes)?,
+    };
+    drop(bytes);
     // Before the profiles that use them open.
     let dir = settings.data_dir();
     if let Some(dir) = &dir {
@@ -158,12 +207,13 @@ async fn restore_selected(settings: &Settings, plugins: &Plugins, file: &[u8], p
             }
         }
     }
-    let backed = backed_prefs(&contents.settings).servers;
-    let change = settings.restore(&contents.settings, &contents.sound_profiles, |restored| pictures_kept(dir.as_deref(), &contents.pictures, restored)).map_err(database)?;
+    let restored = load(&contents.settings);
+    let backed = restored.servers.clone();
     // A backup from before pins were seals: its pinned playlists are sealed here.
-    let pinned = pins_sealed(&backed_pins(&contents.settings), nori_db::now_ms()).into_iter().filter_map(|(profile, f)| KeptFavorite::of(profile, f));
-    let kept: Vec<KeptFavorite> = contents.favorites.iter().cloned().chain(pinned).collect();
-    let warning = restore_favorites(settings, &kept, &backed, &change.prefs.servers).err().map(|_| RestoreWarning::Favorites);
+    let pins = pinned_playlists(&contents.settings, &backed);
+    contents.favorites.extend(pins_sealed(&pins, nori_db::now_ms()));
+    let change = settings.restore(restored, &contents.sound_profiles, |profiles| pictures_kept(dir.as_deref(), &contents.pictures, profiles)).map_err(database)?;
+    let warning = restore_favorites(settings, contents.favorites, &backed, &change.prefs.servers).err().map(|_| RestoreWarning::Favorites);
     let plugins = if restore_plugins {
         plugins.restore(contents.plugins).await
     } else {

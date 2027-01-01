@@ -2,9 +2,10 @@
 // again whenever sync says something changed; what happened in the group as a notice. The rules are the
 // core's; this reads them and asks.
 
+import { pack, unpack } from "../records";
 import * as rpc from "../rpc";
 import { ask, facts } from "../rpc";
-import { type SyncEventSaid, W } from "../words";
+import { W } from "../words";
 import { picturesCame } from "./pictures.svelte";
 import { ui } from "./ui.svelte";
 
@@ -12,7 +13,24 @@ import { ui } from "./ui.svelte";
 export type DeviceNames = { device: string; ownName: string; chosenName: string | null };
 
 /** Where sync stands, as the worker's `sync_state` says. */
-export type SyncView = {
+export type SyncState =
+  | { state: "Idle" | "Connecting" | "Connected" | "Resting" }
+  | { state: "Offline"; retryMs: number }
+  | { state: "Refused"; refused: string; retryMs: number }
+  | { state: "Stopped"; refused: string };
+
+type Pairing =
+  | { pairing: "Idle" | "Starting" | "Merging" | "Paired" | "Sent" }
+  | { pairing: "Code"; code: string; short: string | null }
+  | { pairing: "Join"; join: { name: string; words: string[]; merge?: boolean } }
+  | { pairing: "Waiting"; waiting: string }
+  | { pairing: "Confirm"; confirm: { name: string; profiles: number; leaves: number | null; words: string[]; asksKeepCopy: boolean } }
+  | { pairing: "Refused"; reason: "Server"; serverRefused: string }
+  | { pairing: "Refused"; reason: "MissingKey"; missingDevice: string }
+  | { pairing: "Refused"; reason: "NoDevice"; syncServer: string }
+  | { pairing: "Refused"; reason: "NotACode" | "Newer" | "Older" | "MergeUnconfirmed" | "Expired" | "AlreadyPaired" | "Gone" | "Tampered" | "Spent" | "SyncOff" | "WrongCode" };
+
+export type SyncView = SyncState & Pairing & {
   paired: boolean;
   on: boolean;
   /** The user's own sync server in use; null for nori's. */
@@ -23,22 +41,6 @@ export type SyncView = {
   authKey: string;
   /** The side a pairing screen opens on (the core's `pair_side`). */
   opens: "Show" | "Take";
-  /** This browser has profiles to give. */
-  missingDevice?: string;
-  state: string;
-  refused?: string;
-  retryMs?: number;
-  pairing: string;
-  code?: string;
-  /** The code to type beside `code`'s QR, as `K7M-2QX-9HD`. */
-  short?: string | null;
-  join?: { name: string; words: string[]; merge?: boolean };
-  waiting?: string;
-  confirm?: { name: string; profiles: number; leaves: number | null; words: string[]; asksKeepCopy: boolean };
-  reason?: string;
-  serverRefused?: string;
-  /** The sync server a typed code found nobody on. */
-  syncServer?: string;
   /** This browser, as the other devices list it. */
   name: string;
   /** This browser in its group; null while sync is off or it is not paired. */
@@ -89,7 +91,7 @@ class ServerDraft {
     const { own, key } = this.#used;
     const same = this.own === (own !== null) && (!this.own || (this.address.trim() === own && this.key.trim() === key));
     if (same) return true;
-    const typed = this.own ? (JSON.parse(await ask<string>("sync_own_server", this.address, this.key)) as { address: boolean; key: boolean }) : { address: await ask<boolean>("sync_server", ""), key: true };
+    const typed = this.own ? (unpack(await ask("sync_own_server", this.address, this.key)) as { address: boolean; key: boolean }) : { address: await ask("sync_server", ""), key: true };
     await sync.read();
     this.noAddress = !typed.address;
     this.noKey = !typed.key;
@@ -106,11 +108,9 @@ class Sync {
   view = $state.raw<SyncView | null>(null);
   /** The Pair a device sheet is open. */
   pairing = $state(false);
-  /** Bumped when sync changed the saved profiles: the pages listing them read them again. */
-  profiles = $state(0);
 
   async read() {
-    const v = JSON.parse(await ask<string>("sync_state", JSON.stringify(W.kinds))) as SyncView;
+    const v = unpack(await ask("sync_state", pack(W.kinds))) as SyncView;
     this.view = v;
     this.server.follow(v);
     facts.sync = v;
@@ -118,7 +118,7 @@ class Sync {
   }
 
   /** Worker call `call`, then where sync stands read again. */
-  async act(call: string, ...args: unknown[]) {
+  async act<C extends rpc.Method & `sync_${string}`>(call: C, ...args: rpc.Args<C>) {
     await ask(call, ...args);
     return this.read();
   }
@@ -135,7 +135,7 @@ class Sync {
 
   /** Asks whether the notice after the update that made devices pair is owed. */
   async askMoved() {
-    this.moved = await ask<boolean>("moved_notice");
+    this.moved = await ask("moved_notice");
   }
 
   /** The user answered that notice, either way: it does not come back. */
@@ -148,16 +148,16 @@ class Sync {
   follow(profilesChanged: (open: boolean) => void) {
     rpc.onSaid((s) => {
       if (s.kind !== "sync") return;
-      const event = s.event as SyncEventSaid | undefined;
+      const event = "event" in s ? s.event : undefined;
       const said = event && W.syncEvent(event);
-      if (event?.id && said) {
+      if (event && "id" in event && event.id && said) {
         // A conflict or a removal kept one side: the other is offered.
         void ui.confirm(said, "", event.kind === "Conflict" ? W.syncUseOther : W.syncRestore).then((yes) => {
           if (yes) void this.act("sync_use_other", event.id);
         });
       } else if (said && event?.kind !== "Unpaired") ui.say(said);
-      if (typeof s.profiles === "string") {
-        this.profiles++;
+      if ("profiles" in s) {
+        ui.profilesRev++;
         picturesCame();
         profilesChanged(s.profiles !== "Same");
       }

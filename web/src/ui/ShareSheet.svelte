@@ -16,7 +16,7 @@
   let downloads = $state(false);
   // As the sheet was last left; on until the core says.
   let inNori = $state(true);
-  void ask<boolean>("share_in_nori").then((on) => (inNori = on));
+  void ask("share_in_nori").then((on) => (inNori = on));
   let busy = $state(false);
   let made = $state<string>();
   // The dialog itself takes the first focus, so no choice opens looking pressed.
@@ -30,7 +30,7 @@
     busy = true;
     try {
       // A retry only copies the same link. Asking the server again would create a second share.
-      const link = made ?? await ask<string>("share", s.source ?? null, s.kind, s.id, s.title, lasts, downloads, inNori);
+      const link = made ?? await ask("share", s.source ?? null, s.kind, s.id, s.title, lasts, downloads, inNori);
       if (await copyLink(link)) {
         ui.say(W.linkCopied);
         close();

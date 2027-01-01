@@ -17,6 +17,7 @@ default = ["sign-in-window"]
 sign-in-window = ["dep:nori-sign-in-window", "dep:nori-sign-in-page"]
 
 [dependencies]
+nori-words = { path = "../words" }
 # The providers this client offers: a Subsonic server's and its plugins'.
 nori-core = { path = "../core", default-features = false, features = ["plugins", "cert"] }
 nori-sign-in-window = { path = "../sign-in-window", optional = true }
@@ -29,9 +30,9 @@ nori-host = { path = "../host" }
 nori-plugins = { path = "../plugins" }
 nori-covers = { path = "../covers" }
 nori-look = { path = "../look" }
-parking_lot = "0.13"
+parking_lot.workspace = true
 # The transport an offline session hands the core (already in the tree through nori-http).
-async-trait = "0.1"
+async-trait.workspace = true
 # The screen: ratatui over crossterm (its re-export, so the two always agree on a version). MIT.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 crossterm = { version = "0.29", default-features = false, features = ["osc52"] }
@@ -49,10 +50,10 @@ nori-sign-in-page = { path = "../sign-in-page", optional = true }
 
 # stderr sent to the log while the screen is ours (term.rs).
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 
 [build-dependencies]
 nori-windows-res = { path = "../windows-res" }
@@ -68,4 +69,4 @@ nori-player = { path = "../player" }
 # The jam invite's QR code, read back from the drawn screen. MIT or Apache-2.0, and ISC.
 rqrr = { version = "0.11", default-features = false }
 # The catalog, read by the Spanish screens test (tests.rs).
-serde_json = "1"
+serde_json.workspace = true

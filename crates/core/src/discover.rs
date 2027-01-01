@@ -31,7 +31,7 @@ struct Learned {
 
 impl Core {
     fn learned(&self) -> Learned {
-        self.kv_get(LEARNED).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
+        db::kv_cached(&self.db.lock(), LEARNED).ok().flatten().unwrap_or_default()
     }
 
     /// What a Discover draw is to know: what every source of the profile learned, the songs of nori's own
@@ -88,7 +88,9 @@ impl Client {
                 }
             }
         }
-        self.core.kv_put(LEARNED, &serde_json::to_string(&learned).expect("plain data"));
+        if let Err(e) = db::kv_store(&self.core.db.lock(), LEARNED, &learned) {
+            crate::alog::info(&format!("discover: could not store learned data: {e}"));
+        }
     }
 
     /// The songs, by id, of this source's playlists the account made: not another account's, nor one a

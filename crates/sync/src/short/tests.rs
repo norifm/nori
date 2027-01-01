@@ -142,7 +142,7 @@ fn nothing_but_proofs_goes_before_both_proved_the_key() {
     assert_eq!(typing.heard(&a, said(&room, 1, answer)), Some(Sought::Refused(PairingRefused::WrongCode)));
     assert!(a.take().is_empty(), "no proof for a key it does not share");
     // A typing device that sends a proof anyway, made under its own key, gets no link.
-    let forged = Say::Proof { c: b64(&[7; 32]) }.bytes();
+    let forged = Say::Proof(&[7; 32]).bytes();
     let next = shown.heard(&b, said(&room, 2, forged), Some(LINK)).unwrap();
     assert!(b.take().is_empty(), "no link");
     assert_ne!(next.room, room);
@@ -215,10 +215,11 @@ fn a_link_changed_on_the_way_is_refused() {
     let shown = shown.heard(&b, said(&room, 2, a.take().remove(0)), Some(LINK)).unwrap();
     typing.heard(&a, said(&room, 1, b.take().remove(0)));
     shown.heard(&b, said(&room, 2, a.take().remove(0)), Some(LINK));
-    let Some(Say::Link { s }) = Say::read(&b.take().remove(0)) else { panic!("the link") };
-    let mut bytes = unb64(&s).unwrap();
+    let payload = b.take().remove(0);
+    let Some(Say::Link(sealed)) = Say::read(&payload) else { panic!("the link") };
+    let mut bytes = sealed.to_vec();
     *bytes.last_mut().unwrap() ^= 1;
-    assert_eq!(typing.heard(&a, said(&room, 1, Say::Link { s: b64(&bytes) }.bytes())), Some(Sought::Refused(PairingRefused::Tampered)));
+    assert_eq!(typing.heard(&a, said(&room, 1, Say::Link(&bytes).bytes())), Some(Sought::Refused(PairingRefused::Tampered)));
 }
 
 #[test]

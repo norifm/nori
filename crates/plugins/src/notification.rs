@@ -11,9 +11,8 @@ use nori_model::ItemKey;
 
 use crate::convert::song_out;
 use crate::manifest::{Glyph, GLYPHS};
-use crate::runtime::nori::plugin::session::Repeat as WitRepeat;
 use crate::runtime::points::notification as w;
-use crate::session::Repeat;
+use crate::session::{repeat_out, Repeat};
 use crate::worker::DECIDE_FUEL;
 use crate::Plugins;
 
@@ -58,31 +57,7 @@ pub(crate) struct Decided {
     last: std::sync::Mutex<Option<(Asked, Vec<NotificationButton>)>>,
 }
 
-fn nori_out(b: NoriButton) -> w::NoriButton {
-    match b {
-        NoriButton::Favorite => w::NoriButton::Favorite,
-        NoriButton::Shuffle => w::NoriButton::Shuffle,
-        NoriButton::Repeat => w::NoriButton::Repeat,
-        NoriButton::Radio => w::NoriButton::Radio,
-    }
-}
-
-fn nori_in(b: w::NoriButton) -> NoriButton {
-    match b {
-        w::NoriButton::Favorite => NoriButton::Favorite,
-        w::NoriButton::Shuffle => NoriButton::Shuffle,
-        w::NoriButton::Repeat => NoriButton::Repeat,
-        w::NoriButton::Radio => NoriButton::Radio,
-    }
-}
-
-fn repeat_out(r: Repeat) -> WitRepeat {
-    match r {
-        Repeat::Off => WitRepeat::Off,
-        Repeat::All => WitRepeat::All,
-        Repeat::One => WitRepeat::One,
-    }
-}
+crate::convert::map_enum!(nori_out, nori_in: NoriButton => w::NoriButton, [Favorite, Shuffle, Repeat, Radio]);
 
 /// Whether a plugin's `answer` holds: each of nori's buttons at most once and only those nori has now,
 /// and a plugin's own with a glyph and a label.
@@ -102,7 +77,7 @@ fn holds(answer: &[w::Button], nori: &[NoriButton]) -> bool {
 impl Plugins {
     /// Plugin `id` says its buttons would answer otherwise now: they are asked again.
     pub(crate) fn buttons_changed(&self, id: &str) {
-        if self.extending(POINT).iter().any(|p| p == id) {
+        if self.running_manifest(id).is_some_and(|m| m.extends(POINT)) {
             self.buttons.told.fetch_add(1, Ordering::Relaxed);
             self.side.buttons_changed();
         }
@@ -133,8 +108,7 @@ impl Plugins {
         let now = w::Playing { song: song.as_ref().and_then(|id| found.as_ref()?(id)).as_ref().map(song_out), favorite: nori.starred, shuffle: nori.shuffling, repeat: repeat_out(repeat) };
         let handed: Vec<w::Button> = nori.buttons.iter().map(|&b| w::Button { press: w::Press::Nori(nori_out(b)), glyph: None, label: None }).collect();
         let mut decided = own();
-        for id in plugins {
-            let Some(worker) = self.worker(&id) else { continue };
+        for (id, worker) in self.workers_for(plugins) {
             let (now, handed) = (now.clone(), handed.clone());
             let answer = worker
                 .call(move |s, p| {
@@ -165,7 +139,7 @@ impl Plugins {
 
     /// A plugin's own notification button was pressed: its lifecycle `action` runs.
     pub fn notification_press(&self, plugin: String, action: String) {
-        if !self.running().iter().any(|i| i.manifest.id == plugin && i.manifest.extends(POINT) && i.manifest.extends("lifecycle")) {
+        if !self.running_manifest(&plugin).is_some_and(|m| m.extends(POINT) && m.extends("lifecycle")) {
             return;
         }
         if let Some(worker) = self.worker(&plugin) {

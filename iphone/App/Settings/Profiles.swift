@@ -87,7 +87,7 @@ struct Profile: Identifiable {
         default: return L("Not signed in")
         }
     }
-    static func all() -> [Profile] { (takenJSON(nori_ios_servers(dataDirectory.path)) as? [[String: Any]] ?? []).map(Profile.init) }
+    static func all() -> [Profile] { (takenValue(nori_ios_servers(dataDirectory.path)) as? [[String: Any]] ?? []).map(Profile.init) }
 }
 
 struct ProfileMark: View {
@@ -215,7 +215,7 @@ struct ProfilesPage: View {
             if options {
                 Menu {
                     Button(Say.edit) { edit(p) }
-                    if p.isGroup { Button(Say.showProfiles) { managing = p } }
+                    if p.isGroup { Button(L("Show profiles")) { managing = p } }
                     if p.pairs { Button(L("Use with a library")) { Nori.shared.pairing = p } }
                     MoveToGroup(profile: p, profiles: rows) { ProfileMoves.move(p.id, into: $0) }
                     Button(Say.remove, role: .destructive) { ProfileMoves.forget(p) }
@@ -327,7 +327,7 @@ private struct ProfileRows<Row: View>: View {
         }
         guard to != d.asked else { return }
         let folded = rows.filter(\.isGroup).map(\.id).joined(separator: "\n")
-        d.place = takenJSON(nori_ios_profile_slot(dataDirectory.path, d.id, folded, UInt32(to), 0)) as? [String: Any]
+        d.place = takenValue(nori_ios_profile_slot(dataDirectory.path, d.id, folded, UInt32(to), 0)) as? [String: Any]
         d.asked = to
         d.to = d.place?["at"] as? Int ?? to
         Haptics.tap()
@@ -350,7 +350,7 @@ private struct ProfileRows<Row: View>: View {
         }
         guard let onto else { if let place, asks { ProfileMoves.place(d.id, place) }; return }
         switch rows.first(where: { $0.id == d.id })?.drops[onto] {
-        case "into": ProfileMoves.place(d.id, (takenJSON(nori_ios_profile_places(dataDirectory.path, d.id)) as? [[String: Any]] ?? []).first { $0["group"] as? String == onto } ?? ["group": onto])
+        case "into": ProfileMoves.place(d.id, (takenValue(nori_ios_profile_places(dataDirectory.path, d.id)) as? [[String: Any]] ?? []).first { $0["group"] as? String == onto } ?? ["group": onto])
         case "group": (name, grouping) = ("", [onto, d.id])
         default: break
         }
@@ -366,12 +366,12 @@ private struct MergeOffers: View {
         ForEach(offers.indices, id: \.self) { i in
             let a = offers[i]["a"] ?? "", b = offers[i]["b"] ?? "", two = [a, b].compactMap { id in profiles.first { $0.id == id } }
             if two.count == 2 {
-                Group(title: Say.syncMergeTitle) {
+                Group(title: L("The same account?")) {
                     ForEach(two) { ProfileLine(profile: $0, checks: false) }
                     HStack(spacing: 0) {
                         Spacer(minLength: 0)
-                        WordButton(title: Say.syncKeepBoth) { nori_ios_sync_keep_apart(a, b); Nori.shared.settingsChanged() }
-                        WordButton(title: Say.syncMerge) { nori_ios_sync_merge(a, b); Nori.shared.settingsChanged() }
+                        WordButton(title: L("Keep both")) { nori_ios_sync_keep_apart(a, b); Nori.shared.settingsChanged() }
+                        WordButton(title: L("Merge")) { nori_ios_sync_merge(a, b); Nori.shared.settingsChanged() }
                     }
                     .padding(.horizontal, 4)
                 }
@@ -466,7 +466,7 @@ struct UnopenedPage: View {
             let words = Sources.words(kind).name
             called = words
             // Not installed, it is named as a repo has it.
-            guard words == kind, let offers = ((try? await Ask.pluginOffers.answer()) as? [String: Any])?["offers"] as? [[String: Any]] else { return }
+            guard words == kind, let offers = ((try? await Ask(name: .pluginOffers).answer()) as? [String: Any])?["offers"] as? [[String: Any]] else { return }
             called = offers.first { $0["id"] as? String == kind }?["name"] as? String ?? kind
         }
     }
@@ -516,7 +516,7 @@ private struct Libraries: View {
         .task(id: Nori.shared.changes.opened) { read() }
     }
 
-    private func read() { off({ takenJSON(nori_ios_music_folders()) as? [[String: Any]] ?? [] }) { folders = $0 } }
+    private func read() { off({ takenValue(nori_ios_music_folders()) as? [[String: Any]] ?? [] }) { folders = $0 } }
 }
 
 /// What can be done with one profile.
@@ -525,12 +525,12 @@ struct ProfileDestinations: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let places = takenJSON(nori_ios_profile_places(dataDirectory.path, profile.id)) as? [[String: Any]] ?? []
+        let places = takenValue(nori_ios_profile_places(dataDirectory.path, profile.id)) as? [[String: Any]] ?? []
         SheetPage(title: Say.moveToGroup, detail: profile.called) {
             Group {
                 ForEach(places.indices, id: \.self) { i in
                     let p = places[i], group = p["group"] as? String ?? ""
-                    SheetRow(title: group.isEmpty ? Say.noGroup : p["label"] as? String ?? "", glyph: group.isEmpty ? Iconoir.user : Iconoir.community) {
+                    SheetRow(title: group.isEmpty ? L("No group") : p["label"] as? String ?? "", glyph: group.isEmpty ? Iconoir.user : Iconoir.community) {
                         dismiss()
                         ProfileMoves.place(profile.id, p)
                     }
@@ -543,15 +543,15 @@ struct ProfileDestinations: View {
 extension ProfileMoves {
     /// Saved profile `id` into group `group`, or out of the one it is in (empty).
     static func move(_ id: String, into group: String) {
-        let places = takenJSON(nori_ios_profile_places(dataDirectory.path, id)) as? [[String: Any]] ?? []
+        let places = takenValue(nori_ios_profile_places(dataDirectory.path, id)) as? [[String: Any]] ?? []
         if let to = places.first(where: { $0["group"] as? String == group }) { place(id, to) }
     }
 
     /// Removes a saved profile, asked first; a group's profiles stay.
     static func forget(_ profile: Profile) {
         let dir = dataDirectory.path, id = profile.id, synced = SyncState.read().synced.contains(id)
-        let text = profile.isGroup ? [L("The profiles will stay in nori. The group’s queue and mixes will be deleted."), synced ? Say.syncRemoveEverywhere : ""].filter { !$0.isEmpty }.joined(separator: "\n")
-            : synced ? Say.syncRemoveEverywhere : L("What nori keeps for it on this device goes with it.")
+        let text = profile.isGroup ? [L("The profiles will stay in nori. The group’s queue and mixes will be deleted."), synced ? L("It’s removed from all your devices.") : ""].filter { !$0.isEmpty }.joined(separator: "\n")
+            : synced ? L("It’s removed from all your devices.") : L("What nori keeps for it on this device goes with it.")
         Nori.shared.question = Question(title: LF("Remove %1$@?", profile.called), text: text, yes: Say.remove, no: Say.cancel, destructive: true) {
             switch nori_ios_remove_server(dir, id) {
             case 1: Nori.shared.reopen()
@@ -609,7 +609,7 @@ private struct GroupMembers: View {
             }
             .padding(.leading, Space.gutter).padding(.trailing, 8)
             Group(title: Say.library) {
-                if library.isEmpty { GroupRow(roles.isEmpty ? Say.groupEmpty : L("No library yet")) }
+                if library.isEmpty { GroupRow(roles.isEmpty ? L("No profiles yet") : L("No library yet")) }
                 else { section(library) }
             }
             if !playback.isEmpty {
@@ -619,7 +619,7 @@ private struct GroupMembers: View {
         }
         .disabled(busy)
         .onChange(of: Nori.shared.changes, initial: true) {
-            if editable { candidates = Set(takenJSON(nori_ios_group_candidates(dataDirectory.path, group.id)) as? [String] ?? []) }
+            if editable { candidates = Set(takenValue(nori_ios_group_candidates(dataDirectory.path, group.id)) as? [String] ?? []) }
         }
         .onChange(of: profiles.map(\.id)) { if !profiles.contains(where: { $0.id == group.id }) { dismiss() } }
         .sheet(item: $picking) { ProfileIcons(profile: $0.id) }
@@ -634,7 +634,7 @@ private struct GroupMembers: View {
         if editable, choices.count > 1 {
             HoldToMove(ids: choices.map(\.id), gripped: true) { from, to in
                 let id = choices[from].id
-                guard let place = takenJSON(nori_ios_group_member_place(dataDirectory.path, group.id, id, UInt32(to))) as? [String: Any] else { return }
+                guard let place = takenValue(nori_ios_group_member_place(dataDirectory.path, group.id, id, UInt32(to))) as? [String: Any] else { return }
                 ProfileMoves.place(id, place)
             } row: { i in row(choices[i]) }
         } else {
@@ -696,7 +696,7 @@ struct PairSheet: View {
     }
 
     static func targets(_ id: String) -> [Profile] {
-        let ids = takenJSON(nori_ios_playback_targets(dataDirectory.path, id)) as? [String] ?? [], all = Profile.all()
+        let ids = takenValue(nori_ios_playback_targets(dataDirectory.path, id)) as? [String] ?? [], all = Profile.all()
         return ids.compactMap { id in all.first { $0.id == id } }
     }
 
@@ -789,7 +789,7 @@ struct ProfileIcons: View {
                 Button { set(.letter) } label: {
                     Glyph(Iconoir.xmark, 14).foregroundStyle(look.text).frame(width: 22, height: 22).background(look.paper, in: Circle()).overlay(Circle().strokeBorder(look.line, lineWidth: 0.5)).frame(width: 40, height: 40).contentShape(Circle())
                 }
-                .buttonStyle(Pressed()).accessibilityLabel(Say.removePicture).offset(x: 10, y: -10)
+                .buttonStyle(Pressed()).accessibilityLabel(L("Remove picture")).offset(x: 10, y: -10)
             }
         }
     }
@@ -812,7 +812,7 @@ struct ScrobblingPart: View {
 
     var body: some View {
         Group(title: Say.scrobbling) {
-            if itself >= 0 { SwitchRow(title: profile.provider, detail: Say.scrobblerBuiltIn, on: itself == 1) { nori_ios_switch_scrobble_itself(dataDirectory.path, profile.id, $0 ? 1 : 0); read() } }
+            if itself >= 0 { SwitchRow(title: profile.provider, detail: L("Built in"), on: itself == 1) { nori_ios_switch_scrobble_itself(dataDirectory.path, profile.id, $0 ? 1 : 0); read() } }
             ForEach(accounts.indices, id: \.self) { i in
                 let a = accounts[i], id = a["id"] as? String ?? ""
                 HStack(spacing: 0) {
@@ -836,7 +836,7 @@ struct ScrobblingPart: View {
     }
 
     private func read() {
-        accounts = takenJSON(nori_ios_scrobblers(dataDirectory.path, profile.id)) as? [[String: Any]] ?? []
+        accounts = takenValue(nori_ios_scrobblers(dataDirectory.path, profile.id)) as? [[String: Any]] ?? []
         itself = nori_ios_scrobble_itself(dataDirectory.path, profile.id)
     }
 }
@@ -864,11 +864,11 @@ private struct AddScrobbler: View {
             help = (d["help"] as? String).flatMap(URL.init(string:))
             fields = (d["fields"] as? [[String: Any]] ?? []).map { Field(id: $0["id"] as? String ?? "", required: $0["required"] as? Bool ?? false, advanced: $0["advanced"] as? Bool ?? false) }
         }
-        static let all = (takenJSON(nori_ios_scrobbler_kinds()) as? [[String: Any]] ?? []).map(Kind.init)
+        static let all = (takenValue(nori_ios_scrobbler_kinds()) as? [[String: Any]] ?? []).map(Kind.init)
     }
 
     var body: some View {
-        SheetPage(title: kind.map { Say.addScrobbler($0.id) } ?? Say.addScrobblerTitle) {
+        SheetPage(title: kind.map { Say.addScrobbler($0.id) } ?? L("Add a scrobbler")) {
             if let kind { form(kind) } else {
                 Group { ForEach(Kind.all) { k in GroupRow(Say.scrobbler(k.id), detail: Say.scrobblerCost(k.id), arrow: true) { kind = k } } }
             }
@@ -915,18 +915,17 @@ private struct AddScrobbler: View {
         }
     }
 
-    private func json(_ kind: Kind) -> String {
-        let all: [String: Any] = ["kind": kind.id, "fields": typed, "approved": token]
-        return (try? JSONSerialization.data(withJSONObject: all)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    private func input(_ kind: Kind) -> Input {
+        .object(["kind": .text(kind.id), "fields": .object(typed.mapValues(Input.text)), "approved": .text(token)])
     }
 
     private func approve(_ kind: Kind) {
         (busy, failure) = (true, "")
-        let form = json(kind)
+        let form = input(kind)
         off({ () -> ([String: Any]?, Int32, String?) in
             var code: Int32 = 0
             var detail: UnsafeMutablePointer<CChar>?
-            let d = takenJSON(nori_ios_scrobbler_approval(form, &code, &detail)) as? [String: Any]
+            let d = takenValue(nori_ios_scrobbler_approval(form.owned(), &code, &detail)) as? [String: Any]
             return (d, code, taken(detail))
         }) { d, code, detail in
             busy = false
@@ -939,10 +938,10 @@ private struct AddScrobbler: View {
 
     private func add(_ kind: Kind) {
         (busy, failure) = (true, "")
-        let (form, dir, id) = (json(kind), dataDirectory.path, profile)
+        let (form, dir, id) = (input(kind), dataDirectory.path, profile)
         off({ () -> (Int32, String?) in
             var detail: UnsafeMutablePointer<CChar>?
-            let code = nori_ios_add_scrobbler(dir, id, form, &detail)
+            let code = nori_ios_add_scrobbler(dir, id, form.owned(), &detail)
             return (code, taken(detail))
         }) { code, detail in
             busy = false

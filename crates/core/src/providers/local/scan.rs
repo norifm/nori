@@ -108,7 +108,7 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
     let (known, others_then, lists_unread) = {
         let mut c = core.db.lock();
         let known = if files.root().is_empty() { known(&c)? } else { follow_folder(&mut c, files)? };
-        let lists_unread: Vec<String> = db::kv_get(&c, LISTS_UNREAD)?.and_then(|l| serde_json::from_str(&l).ok()).unwrap_or_default();
+        let lists_unread: Vec<String> = db::kv_cached(&c, LISTS_UNREAD)?.unwrap_or_default();
         (known, db::kv_get(&c, OTHERS)?, lists_unread)
     };
     // Only a matching listing without this marker needs the one-time credit check.
@@ -197,7 +197,7 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
     // is tried by itself: one never readable would have the whole library made again each time.
     {
         let c = core.db.lock();
-        db::kv_put(&c, LISTS_UNREAD, &serde_json::to_string(&lists_unread).expect("paths are plain data"))?;
+        db::kv_store(&c, LISTS_UNREAD, &lists_unread)?;
         if pictures_failed == 0 {
             db::kv_put(&c, OTHERS, &others_now)?;
         }
@@ -213,25 +213,27 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
 /// once, keeping only one album's spellings. Mark the listing current if no credits need fixing.
 fn keep_album_credits(c: &Connection, listing: &str) -> rusqlite::Result<bool> {
     let mut st = c.prepare(
-        "SELECT s.album_id, a.value FROM items s JOIN local_files f ON f.server=s.server AND f.path=s.path,
-           json_each(CASE WHEN json_valid(f.tags) THEN f.tags END, '$.artists') a
-         WHERE s.server=sid() AND s.kind=2 AND a.type='text' AND s.album_id IN
+        "SELECT s.album_id, f.tags FROM items s JOIN local_files f ON f.server=s.server AND f.path=s.path
+         WHERE s.server=sid() AND s.kind=2 AND f.tags IS NOT NULL AND s.album_id IN
            (SELECT id FROM items WHERE server=sid() AND kind=1 AND artist_id IS NULL AND is_compilation=1)
          ORDER BY s.album_id",
     )?;
     let mut rows = st.query([])?;
     let mut album = String::new();
-    let mut spellings = HashMap::new();
+    let mut spellings: HashMap<String, String> = HashMap::new();
+    let mut decoded = db::Undecodable::new("local file tags");
     while let Some(row) = rows.next()? {
         let id = row.get_ref(0)?.as_str()?;
         if id != album {
             id.clone_into(&mut album);
             spellings.clear();
         }
-        let artist = row.get_ref(1)?.as_str()?;
-        let first = spellings.entry(artist.to_lowercase()).or_insert_with(|| artist.to_string());
-        if first.as_str() != artist {
-            return Ok(false);
+        let Some(tags) = decoded.kept(db::unpack::<Tags>(row, 1))? else { continue };
+        for artist in tags.artists {
+            let first = spellings.entry(artist.to_lowercase()).or_insert_with(|| artist.clone());
+            if *first != artist {
+                return Ok(false);
+            }
         }
     }
     db::kv_put(c, OTHERS, listing)?;
@@ -355,7 +357,7 @@ fn follow_folder(c: &mut Connection, files: &dyn Files) -> Result<Vec<Known>> {
                 }
             }
         }
-        let lists: Vec<Playlist> = db::kv_get(&tx, PLAYLISTS)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let lists: Vec<Playlist> = db::kv_cached(&tx, PLAYLISTS)?.unwrap_or_default();
         for list in lists {
             let path = files.moved(&list.path).unwrap_or_else(|| list.path.clone());
             playlists::renamed(&tx, &nori_local::playlist::id(&list.path), &nori_local::playlist::id(rooted(files, &path)))?;
@@ -404,17 +406,20 @@ fn keep(core: &Core, batch: Vec<Kept>) -> Result<()> {
     let mut c = core.db.lock();
     let tx = c.transaction()?;
     let mut last = last_row(&tx)?;
+    let mut tags = Vec::new();
     for k in batch {
+        if let Kept::Moved { read, .. } | Kept::New { read, .. } = &k {
+            tags.clear();
+            rmp_serde::encode::write_named(&mut tags, &read.tags).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        }
         match k {
             Kept::Moved { row, found, read } => {
                 // A path another row still holds (two files swapped) is that row's no longer.
                 tx.execute("DELETE FROM local_files WHERE server=sid() AND path=?1 AND rowid<>?2", params![found.path, row])?;
-                let tags = serde_json::to_string(&read.tags).expect("tags are plain data");
                 tx.prepare_cached("UPDATE local_files SET path=?2, size=?3, modified=?4, fingerprint=?5, tags=?6, gone=NULL WHERE rowid=?1")?
                     .execute(params![row, found.path, found.size as i64, found.modified_ms, read.fingerprint as i64, tags])?;
             }
             Kept::New { found, read } => {
-                let tags = serde_json::to_string(&read.tags).expect("tags are plain data");
                 last += 1;
                 tx.prepare_cached("INSERT OR REPLACE INTO local_files(rowid, server, path, size, modified, fingerprint, added, tags) VALUES(?7, sid(), ?1, ?2, ?3, ?4, ?5, ?6)")?
                     .execute(params![found.path, found.size as i64, found.modified_ms, read.fingerprint as i64, now, tags, last])?;
@@ -458,10 +463,8 @@ fn last_row(c: &Connection) -> rusqlite::Result<i64> {
                UNION ALL SELECT song_id FROM track_analysis WHERE server=sid() UNION ALL SELECT song_id FROM vocal_curve WHERE server=sid() UNION ALL SELECT song_id FROM song_loudness WHERE server=sid()
                UNION ALL SELECT song_id FROM mix_excluded WHERE server=sid()
                UNION ALL SELECT substr(key, 13) FROM cache WHERE server=sid() AND key GLOB 'page:lyrics/*'
-               UNION ALL SELECT json_extract(s.value, '$.id') FROM kv, json_each(kv.value, '$.songs') s
-                 WHERE kv.key='queue' AND json_valid(kv.value) AND coalesce(json_extract(s.value, '$.source'), kv.server)=sid()
-               UNION ALL SELECT json_extract(q.song, '$.id') FROM queue_songs q WHERE json_valid(q.song) AND coalesce(json_extract(q.song, '$.source'), q.server)=sid()
-               UNION ALL SELECT json_extract(m.song, '$.id') FROM mixed_playlist_songs m WHERE json_valid(m.song) AND coalesce(json_extract(m.song, '$.source'), m.server)=sid()
+               UNION ALL SELECT song_id FROM queue_songs WHERE coalesce(source, server)=sid()
+               UNION ALL SELECT song_id FROM mixed_playlist_songs WHERE coalesce(source, server)=sid()
              ) WHERE id GLOB 'local-[0-9]*'",
             [],
             |r| r.get(0),
@@ -478,7 +481,7 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
     let (entries, files_at, found_then) = {
         let c = core.db.lock();
         let (entries, files_at) = entries(&c)?;
-        let found_then: HashMap<String, Asked> = db::kv_get(&c, FOUND)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        let found_then: HashMap<String, Asked> = db::kv_cached(&c, FOUND)?.unwrap_or_default();
         (entries, files_at, found_then)
     };
     let as_kept: HashMap<&str, (u64, i64)> = entries.iter().zip(files_at).map(|(e, at)| (e.path.as_str(), (e.size, at))).collect();
@@ -525,8 +528,6 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
         kept.extend(core.index_page(&mut core.db.lock(), &[], &[], songs)?);
     }
     drop(lib);
-    let lists = serde_json::to_string(&lists).expect("playlists are plain data");
-    let found_now = serde_json::to_string(&found_now.into_inner()).expect("pictures found are plain data");
     let mut c = core.db.lock();
     db::prune(&mut c, &kept)?;
     // What was sealed or let go while the parts were written.
@@ -536,8 +537,8 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
     if !gone {
         c.execute("DELETE FROM local_sealed WHERE server=sid() AND NOT EXISTS (SELECT 1 FROM items i WHERE i.server=local_sealed.server AND i.kind=local_sealed.kind AND i.id=local_sealed.id)", [])?;
     }
-    db::kv_put(&c, PLAYLISTS, &lists)?;
-    db::kv_put(&c, FOUND, &found_now)?;
+    db::kv_store(&c, PLAYLISTS, &lists)?;
+    db::kv_store(&c, FOUND, &found_now.into_inner())?;
     Ok(failed.get())
 }
 
@@ -567,19 +568,17 @@ fn scanned_playlists(core: &Core, files: &dyn Files, playlists: &[DevicePlaylist
     }).collect())
 }
 
-/// The music files in the library, as grouping takes them, and when each was modified, in the same order.
+/// The music files in the library and their modification times in the same order.
 fn entries(c: &Connection) -> rusqlite::Result<(Vec<Entry>, Vec<i64>)> {
     let mut st = c.prepare_cached("SELECT rowid, path, size, added, tags, modified FROM local_files WHERE server=sid() AND tags IS NOT NULL AND gone IS NULL")?;
     let mut modified = Vec::new();
-    let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, i64>(5)?)))?;
-    let entries = rows
-        .map(|r| {
-            let (row, path, size, added, tags, at) = r?;
-            modified.push(at);
-            Ok(Entry { row, path, size: size as u64, added: nori_library::smart::iso_from_ms(added), tags: serde_json::from_str::<Tags>(&tags).unwrap_or_default() })
-        })
-        .collect::<rusqlite::Result<Vec<Entry>>>()?;
-    Ok((entries, modified))
+    let mut decoded = db::Undecodable::new("local file tags");
+    let rows = st.query_map([], |r| {
+        modified.push(r.get(5)?);
+        let tags = decoded.kept(db::unpack::<Tags>(r, 4))?.unwrap_or_default();
+        Ok(Entry { row: r.get(0)?, path: r.get(1)?, size: r.get::<_, i64>(2)? as u64, added: nori_library::smart::iso_from_ms(r.get(3)?), tags })
+    })?;
+    Ok((rows.collect::<rusqlite::Result<_>>()?, modified))
 }
 
 /// The items sealed now, grouped by kind.
@@ -592,4 +591,43 @@ fn sealed(c: &Connection) -> rusqlite::Result<HashMap<i64, HashSet<String>>> {
         out.entry(kind).or_default().insert(id);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrading_local_files_keeps_edits_deletions_and_unreadable_rows() {
+        let dir = nori_testdir::TempDir::new("local-upgrade");
+        let path = dir.join("profile.db");
+        let open = || db::open(path.to_str().unwrap(), "l").unwrap();
+        open().execute_batch(r#"
+            PRAGMA user_version=0;
+            INSERT INTO kv(server,key,value) VALUES
+              ('l','local_playlists','[{"path":"a","id":"a","name":"A","songs":[]},{"path":"b","id":"b","name":"B","songs":[]},{"path":"c","id":"c","name":"C","songs":[]}]'),
+              ('l','local_list/a','{"name":"Edited","songs":["local-1","local-1"]}'),
+              ('l','local_list/b','null'),
+              ('l','local_list/c','{bad'),
+              ('l','local_lists_unread','["d"]'),
+              ('l','local_found','{"one":{"size":1,"modified_ms":2,"picture":"art"}}');
+            INSERT INTO local_files(server,path,size,modified,added,tags) VALUES
+              ('l','one',1,2,3,'{"title":"One","artists":["A","B"]}'),
+              ('l','two',1,2,3,'{bad');
+        "#).unwrap();
+        let c = open();
+        let lists = playlists::all(&c).unwrap();
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].1.name, "Edited");
+        assert_eq!(playlists::get(&c, "a").unwrap().unwrap().songs, ["local-1", "local-1"]);
+        assert!(playlists::get(&c, "b").unwrap().is_none());
+        assert!(playlists::get(&c, "c").is_err());
+        assert_eq!(db::kv_get(&c, "local_list/c").unwrap().as_deref(), Some("{bad"));
+        assert_eq!(db::kv_read::<Vec<String>>(&c, LISTS_UNREAD).unwrap().unwrap(), ["d"]);
+        assert_eq!(db::kv_read::<HashMap<String, Asked>>(&c, FOUND).unwrap().unwrap()["one"].picture.as_deref(), Some("art"));
+        let (files, _) = entries(&c).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files.iter().find(|f| f.path == "one").unwrap().tags.artists, ["A", "B"]);
+        assert_eq!(c.query_row("SELECT tags FROM local_files WHERE path='two'", [], |r| r.get::<_, String>(0)).unwrap(), "{bad");
+    }
 }

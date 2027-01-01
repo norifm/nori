@@ -282,7 +282,7 @@ struct ListeningJournalWidgetView: View {
                 }
                 .buttonStyle(.plain)
 
-                ForEach(Array(snapshot.journal.recentPlays.prefix(2))) { item in
+                ForEach(snapshot.journal.recentPlays.prefix(2)) { item in
                     HStack(spacing: 8) {
                         NoriCoverView(
                             image: WidgetStore.loadCover(item.coverFile, maxPixelSize: 80),
@@ -318,7 +318,7 @@ struct ListeningJournalWidgetView: View {
 
     private func sevenDayBars(days: [JournalDaySnapshot], app: NoriAppearance, maxHeight: CGFloat, showLabels: Bool) -> some View {
         let shown = days.isEmpty
-            ? (0..<7).map { i in JournalDaySnapshot(label: ["M", "T", "W", "T", "F", "S", "S"][i], weekday: UInt8(i), ms: 0, plays: 0, isToday: i == 6) }
+            ? (0..<7).map { i in JournalDaySnapshot(label: ["M", "T", "W", "T", "F", "S", "S"][i], weekday: UInt8(i), ms: 0, isToday: i == 6) }
             : days
         let peak = max(1, shown.map(\.ms).max() ?? 1)
 

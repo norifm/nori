@@ -2,7 +2,7 @@
   import { keyAt } from "../state/keys";
   // The jam over the page: its invite (the code, and its link to copy), or the jam itself: who and what waits,
   // who is in (admins made and people removed here), its settings, and ending it. A guest sees who is in, and leaves.
-  import { ask } from "../rpc";
+  import { ask, latest } from "../rpc";
   import { remote } from "../state/remote.svelte";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
@@ -13,6 +13,7 @@
   import JamWaiting from "./JamWaiting.svelte";
   import Knocks from "./Knocks.svelte";
   import { come, go } from "./motion";
+  import { qrCode, type Qr } from "./qr";
 
   let dialog = $state<HTMLDialogElement>();
   $effect(() => {
@@ -34,17 +35,15 @@
   const people = $derived([...j.members.filter((m) => j.guest && m.role === "Host"), ...j.members.filter((m) => m.role !== "Host")]);
   const waits = $derived(j.knocking.length > 0 || j.pending.some((p) => j.hosting || p.fromId === j.you));
   const act = (f: () => Promise<unknown>) => void remote.act(f).catch((e) => ui.say(W.jamFailed(e, false)));
+  const settings = { askFirst: "jam_ask_first", along: "jam_along", remoteSongs: "jam_remote_songs", autoAccept: "jam_auto_accept" } as const;
 
-  let qr = $state<{ size: number; dark: string } | null>(null);
+  let qr = $state.raw<Qr | null>(null);
   let failed = $state(false);
   const link = $derived(page === "invite" ? j.link : null);
   $effect(() => {
-    const asked = link;
     qr = null;
     failed = false;
-    if (asked) void ask<string>("qr", asked).then((q) => {
-      if (link === asked) qr = JSON.parse(q);
-    });
+    if (link) return latest(qrCode(link), (q) => (qr = q));
   });
   async function copy() {
     if (!link) return;
@@ -53,12 +52,6 @@
       close();
     } else failed = true;
   }
-  /** One square per dark module, as one path. */
-  const path = (q: { size: number; dark: string }) => {
-    let d = "";
-    for (let i = 0; i < q.dark.length; i++) if (q.dark[i] === "1") d += `M${i % q.size} ${Math.floor(i / q.size)}h1v1h-1z`;
-    return d;
-  };
   function end() {
     close();
     if (j.guest) void remote.leave();
@@ -72,7 +65,7 @@
     <h2 id="jam-sheet-title">{W.jamInviteTitle}</h2>
     <!-- Its room is kept while the code is made. -->
     <div class="qr">
-      {#if qr}<svg viewBox="-2 -2 {qr.size + 4} {qr.size + 4}" role="img" aria-label={W.jamInviteTitle}><path d={path(qr)} fill="black" /></svg>{/if}
+      {#if qr}<svg viewBox="-2 -2 {qr.size + 4} {qr.size + 4}" role="img" aria-label={W.jamInviteTitle}><path d={qr.path} fill="black" /></svg>{/if}
     </div>
     <p class="sub">{j.homeOnly ? W.jamHomeOnly(j.homeOnly) : W.jamInviteHint}</p>
     <!-- Only where the browser won't copy it: the link to take by hand. -->
@@ -118,7 +111,7 @@
           remoteSongs={j.remoteSongs}
           remoteSongsOffered={j.remoteSongsOffered}
           autoAccept={j.autoAccept}
-          set={(what, on) => act(() => ask({ askFirst: "jam_ask_first", along: "jam_along", remoteSongs: "jam_remote_songs", autoAccept: "jam_auto_accept" }[what], on))}
+          set={(what, on) => act(() => ask(settings[what], on))}
         />
       {/if}
     </div>

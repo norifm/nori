@@ -20,7 +20,7 @@ testing = []
 [dependencies]
 nori-core = { path = "../core", default-features = false, features = ["cert"] }
 nori-engine = { path = "../engine" }
-async-trait = "0.1"
+async-trait.workspace = true
 # A proxy's login in its address.
 percent-encoding = "2"
 # A redirect's Location against the URL it answered.
@@ -37,7 +37,7 @@ ureq = { version = "3.6", default-features = false, features = ["rustls-no-provi
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ring = "0.17"
 webpki-roots = "1"
-getrandom = "0.4"
+getrandom.workspace = true
 
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }

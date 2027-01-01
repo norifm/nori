@@ -19,8 +19,13 @@ use chacha20poly1305::{KeyInit, XChaCha20Poly1305};
 use crate::BackupError;
 
 const MAGIC: &[u8; 8] = b"NORIBACK";
-pub(crate) const FORMAT: u8 = 1;
 const HEADER: usize = 8 + 1 + 12 + 16 + 24 + 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Format {
+    Json = 1,
+    MessagePack = 2,
+}
 
 /// What Argon2id spends on a password.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +59,7 @@ fn random<const N: usize>() -> [u8; N] {
 }
 
 /// `plain` sealed with `password`.
-pub(crate) fn seal(plain: &[u8], password: &str, cost: Cost) -> Result<Vec<u8>, BackupError> {
+pub(crate) fn seal(format: Format, plain: &[u8], password: &str, cost: Cost) -> Result<Vec<u8>, BackupError> {
     if password.is_empty() {
         return Err(BackupError::NoPassword);
     }
@@ -62,7 +67,7 @@ pub(crate) fn seal(plain: &[u8], password: &str, cost: Cost) -> Result<Vec<u8>, 
     let (key, check) = derive(password, &salt, cost)?;
     let mut file = Vec::with_capacity(HEADER + plain.len() + 16);
     file.extend_from_slice(MAGIC);
-    file.push(FORMAT);
+    file.push(format as u8);
     for n in [cost.memory_kib, cost.passes, cost.lanes] {
         file.extend_from_slice(&n.to_le_bytes());
     }
@@ -75,16 +80,19 @@ pub(crate) fn seal(plain: &[u8], password: &str, cost: Cost) -> Result<Vec<u8>, 
 }
 
 /// The contents of `file`, opened with `password`.
-pub(crate) fn open(file: &[u8], password: &str) -> Result<Vec<u8>, BackupError> {
+pub(crate) fn open(file: &[u8], password: &str) -> Result<(Format, Vec<u8>), BackupError> {
     if file.len() < MAGIC.len() || &file[..MAGIC.len()] != MAGIC {
         return Err(BackupError::NotABackup);
     }
     if file.len() < HEADER + 16 {
         return Err(BackupError::Damaged);
     }
-    if file[8] > FORMAT {
-        return Err(BackupError::Newer);
-    }
+    let format = match file[8] {
+        0 => return Err(BackupError::Damaged),
+        1 => Format::Json,
+        2 => Format::MessagePack,
+        _ => return Err(BackupError::Newer),
+    };
     let n = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().expect("four bytes"));
     let cost = Cost { memory_kib: n(9), passes: n(13), lanes: n(17) };
     if cost.memory_kib > MOST.memory_kib || cost.passes > MOST.passes || cost.lanes > MOST.lanes {
@@ -96,7 +104,8 @@ pub(crate) fn open(file: &[u8], password: &str) -> Result<Vec<u8>, BackupError> 
         return Err(BackupError::WrongPassword);
     }
     let (header, sealed) = file.split_at(HEADER);
-    XChaCha20Poly1305::new(&key.into()).decrypt(nonce.try_into().expect("24 bytes"), Payload { msg: sealed, aad: header }).map_err(|_| BackupError::Damaged)
+    let plain = XChaCha20Poly1305::new(&key.into()).decrypt(nonce.try_into().expect("24 bytes"), Payload { msg: sealed, aad: header }).map_err(|_| BackupError::Damaged)?;
+    Ok((format, plain))
 }
 
 #[cfg(test)]
@@ -107,17 +116,17 @@ mod tests {
 
     #[test]
     fn opens_with_its_password_only() {
-        let file = seal(b"settings", "correct horse", CHEAP).unwrap();
-        assert_eq!(open(&file, "correct horse").unwrap(), b"settings");
+        let file = seal(Format::MessagePack, b"settings", "correct horse", CHEAP).unwrap();
+        assert_eq!(open(&file, "correct horse").unwrap(), (Format::MessagePack, b"settings".to_vec()));
         assert!(!file.windows(8).any(|w| w == b"settings"), "the contents are not in the clear");
         assert_eq!(open(&file, "correct horsE"), Err(BackupError::WrongPassword));
-        assert_eq!(seal(b"x", "", CHEAP), Err(BackupError::NoPassword));
-        assert_ne!(seal(b"x", "p", CHEAP).unwrap(), seal(b"x", "p", CHEAP).unwrap(), "a new salt and nonce each time");
+        assert_eq!(seal(Format::MessagePack, b"x", "", CHEAP), Err(BackupError::NoPassword));
+        assert_ne!(seal(Format::MessagePack, b"x", "p", CHEAP).unwrap(), seal(Format::MessagePack, b"x", "p", CHEAP).unwrap(), "a new salt and nonce each time");
     }
 
     #[test]
     fn any_change_is_refused() {
-        let file = seal(b"settings and plugins", "pw", CHEAP).unwrap();
+        let file = seal(Format::MessagePack, b"settings and plugins", "pw", CHEAP).unwrap();
         // Each part of the header, and the contents and tag.
         for at in [8, 9, 21, 37, HEADER, file.len() - 1] {
             let mut bad = file.clone();
@@ -135,7 +144,7 @@ mod tests {
         assert_eq!(open(&file[..HEADER], "pw"), Err(BackupError::Damaged));
         assert_eq!(open(b"PK\x03\x04 a zip", "pw"), Err(BackupError::NotABackup));
         let mut newer = file.clone();
-        newer[8] = FORMAT + 1;
+        newer[8] = 3;
         assert_eq!(open(&newer, "pw"), Err(BackupError::Newer));
         let mut greedy = file;
         greedy[9..13].copy_from_slice(&u32::MAX.to_le_bytes());

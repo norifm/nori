@@ -13,7 +13,9 @@ pub(crate) mod receiver;
 
 use nori_core::ItemKey;
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io::{self, Read};
+use std::os::fd::FromRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -28,7 +30,7 @@ use nori_engine::arriving::{Listening, Written};
 use nori_core::client::CurrentClient;
 use nori_core::queue::is_radio;
 use nori_engine::core::{ahead_songs, checked_stream, key_bit_rate, key_format, measuring_ahead, resolving, settings, Analyses, CoreApp, CoreQueue};
-use nori_engine::{Body, ByteSource, Cancel, Coded, Coding, Config, Device, Engine, Event, Library, Located, MixMarks, OffloadOutput, OpenError, OutputFacts, OutputFormat, Source, State, Support};
+use nori_engine::{Body, ByteSource, Cancel, Coded, Coding, Config, Device, Engine, Event, Library, Located, MixMarks, OffloadOutput, OpenError, OutputFacts, OutputFormat, Source, Status, Support};
 use nori_player::focus::{Focus, Hold};
 use nori_player::transitions::WindowSong;
 use parking_lot::Mutex;
@@ -253,8 +255,7 @@ fn look_up(env: &mut JNIEnv) -> jni::errors::Result<Java> {
 /// This thread's JNIEnv, attached for life.
 fn env() -> Option<(&'static Java, JNIEnv<'static>)> {
     let java = JAVA.get()?;
-    let env = crate::attached(&java.vm)?;
-    Some((java, env))
+    Some((java, crate::attached(&java.vm)?))
 }
 
 fn log(message: &str) {
@@ -264,32 +265,14 @@ fn log(message: &str) {
 /// One player's Kotlin `RustBridge`: what its engine asks of the platform goes to the player that
 /// started that engine, however late it comes. `tickets` numbers its `open`/`cancel` requests, as its
 /// player's request table knows them.
-#[derive(Clone)]
 struct Bridge {
     obj: GlobalRef,
-    tickets: Arc<AtomicI64>,
-}
-
-impl Bridge {
-    fn new(obj: GlobalRef) -> Bridge {
-        Bridge { obj, tickets: Arc::new(AtomicI64::new(1)) }
-    }
-
-    fn obj(&self) -> &JObject<'static> {
-        self.obj.as_obj()
-    }
-
-    /// Register before opening so cancellation can interrupt both the headers and the body.
-    fn ticket(&self, cancel: &Cancel) -> i64 {
-        let ticket = self.tickets.fetch_add(1, Ordering::Relaxed);
-        let bridge = self.clone();
-        cancel.on_cancel(move || {
-            if let Some((java, mut env)) = env() {
-                call_void(&mut env, bridge.obj(), java.cancel, &[JValue::Long(ticket).as_jni()]);
-            }
-        });
-        ticket
-    }
+    tickets: AtomicI64,
+    /// Volume factor under both outputs, normally 1.0, quieter during the perf self-test.
+    quiet: AtomicU32,
+    /// AudioTrack settings, reused when switching back from a cast.
+    sdk: jint,
+    float: bool,
 }
 
 // Every ID in `Java` was looked up in `look_up` on the class of the object it is used with, with the
@@ -349,31 +332,31 @@ fn read_timestamp(env: &mut JNIEnv, java: &Java, track: &JObject, stamp: &JObjec
     read.ok()
 }
 
-fn set_volume_on(env: &mut JNIEnv, java: &Java, track: &JObject, volume: f32) {
-    call(env, track, java.track.set_volume, ReturnType::Primitive(Primitive::Int), &[JValue::Float(volume).as_jni()]);
-}
-
-/// A player's volume factor under every output's own: the perf build's self test plays quietly, 1
-/// everywhere else. f32 bits.
-struct Quiet(AtomicU32);
-
-impl Quiet {
-    fn new() -> Quiet {
-        Quiet(AtomicU32::new(1f32.to_bits()))
+impl Bridge {
+    fn output(self: &Arc<Self>, shared: &Arc<Shared>) -> Box<TrackOutput> {
+        let opener = JavaOpener { bridge: self.clone(), shared: shared.clone(), narrow: false };
+        Box::new(TrackOutput::new(Box::new(opener), self.float, shared.clone()))
     }
 
-    fn get(&self) -> f32 {
-        f32::from_bits(self.0.load(Ordering::Relaxed))
+    /// Register before opening so cancellation can interrupt both the headers and the body.
+    fn ticket(&self, cancel: &Cancel) -> i64 {
+        let ticket = self.tickets.fetch_add(1, Ordering::Relaxed);
+        let bridge = self.obj.clone();
+        cancel.on_cancel(move || {
+            if let Some((java, mut env)) = env() {
+                call_void(&mut env, &bridge, java.cancel, &[JValue::Long(ticket).as_jni()]);
+            }
+        });
+        ticket
     }
 
-    /// Sets `track`'s volume to `volume` under it.
     fn set_volume(&self, env: &mut JNIEnv, java: &Java, track: &JObject, volume: f32) {
-        set_volume_on(env, java, track, volume * self.get());
+        let volume = volume * f32::from_bits(self.quiet.load(Ordering::Relaxed));
+        call_int(env, track, java.track.set_volume, &[JValue::Float(volume).as_jni()]);
     }
 
-    /// A track just opened plays under it.
     fn opened(&self, env: &mut JNIEnv, java: &Java, track: &JObject) {
-        if self.get() < 1.0 {
+        if f32::from_bits(self.quiet.load(Ordering::Relaxed)) < 1.0 {
             self.set_volume(env, java, track, 1.0);
         }
     }
@@ -384,7 +367,7 @@ impl Quiet {
 /// An AudioTrack opened by Kotlin, written through a direct ByteBuffer over `staging`.
 struct JavaTrack {
     track: GlobalRef,
-    quiet: Arc<Quiet>,
+    bridge: Arc<Bridge>,
     buffer: GlobalRef,
     staging: Vec<f32>,
     timestamp: GlobalRef,
@@ -396,8 +379,7 @@ struct JavaTrack {
     released: bool,
     rate: u32,
     channels: usize,
-    /// `AudioFormat.ENCODING_*`.
-    encoding: i32,
+    samples: Samples,
 }
 
 fn route_delay_us(ms: i32, capacity: i32, rate: u32) -> Option<u64> {
@@ -461,7 +443,7 @@ impl Sink for JavaTrack {
 
     fn set_volume(&mut self, volume: f32) {
         let Some((java, mut env)) = env() else { return };
-        self.quiet.set_volume(&mut env, java, self.track.as_obj(), volume);
+        self.bridge.set_volume(&mut env, java, self.track.as_obj(), volume);
     }
 
     /// Playing: the device's timestamp when it has a fresh one; otherwise the play head, now.
@@ -471,9 +453,7 @@ impl Sink for JavaTrack {
                 return Some((frames, ns, true));
             }
         }
-        let (java, mut env) = env()?;
-        let head = call_int(&mut env, &self.track, java.track.head, &[])?;
-        Some((self.head.read(head as u32), mono_ns(), false))
+        Some((self.consumed()?, mono_ns(), false))
     }
 
     /// `setBufferSizeInFrames`, then the start threshold (Android 12+) set to a quarter second or the
@@ -513,14 +493,10 @@ impl Sink for JavaTrack {
     fn route(&mut self) -> Route {
         let Some((java, mut env)) = env() else { return Route::default() };
         let mask = if self.channels == 1 { CHANNEL_OUT_MONO } else { CHANNEL_OUT_STEREO };
-        let args = [JValue::Int(self.rate as i32).as_jni(), JValue::Int(mask).as_jni(), JValue::Int(self.encoding).as_jni()];
+        let args = [JValue::Int(self.rate as i32).as_jni(), JValue::Int(mask).as_jni(), JValue::Int(pcm_encoding(self.samples)).as_jni()];
         let class = <&JClass>::from(java.track.class.as_obj());
         let min_bytes = call_static(&mut env, class, java.track.min_buffer_size, ReturnType::Primitive(Primitive::Int), &args).and_then(|v| v.i().ok());
-        let frame = self.channels * match self.encoding {
-            ENCODING_PCM_FLOAT => 4,
-            ENCODING_PCM_24BIT_PACKED => 3,
-            _ => 2,
-        };
+        let frame = self.channels * self.samples.width();
         let min_frames = min_bytes.filter(|&b| b > 0).map(|b| b as u64 / frame.max(1) as u64);
         let latency_frames = self.route_latency_us().map(|us| us * self.rate as u64 / 1_000_000);
         let device = call(&mut env, &self.track, java.track.routed_device, ReturnType::Object, &[]).and_then(|v| v.l().ok());
@@ -581,6 +557,14 @@ const ENCODING_MP3: i32 = 9;
 const ENCODING_AAC_LC: i32 = 10;
 const ENCODING_OPUS: i32 = 20;
 
+fn pcm_encoding(samples: Samples) -> i32 {
+    match samples {
+        Samples::Float => ENCODING_PCM_FLOAT,
+        Samples::Bits24 => ENCODING_PCM_24BIT_PACKED,
+        Samples::Bits16 => ENCODING_PCM_16BIT,
+    }
+}
+
 // ---- offloaded AudioTrack ----
 
 /// The offloaded track's `StreamEventCallback` flags (set by [`offload_event`]) and the engine thread to wake.
@@ -609,9 +593,8 @@ const OFFLOAD_CHUNK: usize = 320 * 1024;
 /// An AudioTrack opened for offload, fed compressed packets from the engine thread through a direct
 /// ByteBuffer over `staging`.
 struct JavaOffload {
-    bridge: Bridge,
+    bridge: Arc<Bridge>,
     events: Arc<OffloadEvents>,
-    quiet: Arc<Quiet>,
     open: Option<OpenTrack>,
     /// Made once and never resized, so it outlives every buffer over it.
     staging: Vec<u8>,
@@ -676,8 +659,8 @@ impl OpenTrack {
 }
 
 impl JavaOffload {
-    fn new(bridge: Bridge, events: Arc<OffloadEvents>, quiet: Arc<Quiet>) -> JavaOffload {
-        JavaOffload { bridge, events, quiet, open: None, staging: Vec::new(), timestamp: None, said: Vec::new() }
+    fn new(bridge: Arc<Bridge>, events: Arc<OffloadEvents>) -> JavaOffload {
+        JavaOffload { bridge, events, open: None, staging: Vec::new(), timestamp: None, said: Vec::new() }
     }
 
     fn void(&mut self, m: impl FnOnce(&Java) -> JMethodID) {
@@ -730,7 +713,7 @@ impl OffloadOutput for JavaOffload {
     fn supports(&mut self, coded: Coded) -> Support {
         let (Some(encoding), Some((java, mut env))) = (encoding_of(coded.coding), env()) else { return Support::No };
         let args = [JValue::Int(encoding).as_jni(), JValue::Int(coded.rate as i32).as_jni(), JValue::Int(coded.channels as i32).as_jni()];
-        let answer = call(&mut env, self.bridge.obj(), java.offload_support, ReturnType::Primitive(Primitive::Int), &args).and_then(|v| v.i().ok()).unwrap_or(-1);
+        let answer = call_int(&mut env, &self.bridge.obj, java.offload_support, &args).unwrap_or(-1);
         let (s, words) = offload_support(answer);
         log(&format!("offload of {} at {} Hz x{}: {words}: {s:?}", coded.coding.name(), coded.rate, coded.channels));
         self.said.retain(|(c, _)| *c != coded);
@@ -761,7 +744,7 @@ impl OffloadOutput for JavaOffload {
                 JValue::Int(bytes.min(i32::MAX as usize) as i32).as_jni(),
             ];
             // SAFETY: RustBridge.openOffload(int, int, int, int), looked up with this signature.
-            let track = unsafe { env.call_method_unchecked(bridge.obj(), java.open_offload, ReturnType::Object, &args) }?.l()?;
+            let track = unsafe { env.call_method_unchecked(&bridge.obj, java.open_offload, ReturnType::Object, &args) }?.l()?;
             if track.is_null() {
                 return Ok(None);
             }
@@ -773,7 +756,7 @@ impl OffloadOutput for JavaOffload {
         });
         cleared(&mut env);
         let Ok(Some((track, buffer, held))) = opened else { return Err("the offloaded AudioTrack would not open".into()) };
-        self.quiet.opened(&mut env, java, track.as_obj());
+        self.bridge.opened(&mut env, java, track.as_obj());
         let held = if held > 0 { held } else { bytes };
         self.open = Some(OpenTrack { track, buffer, held, rate: coded.rate.max(1), stamp: None, playing: false, since_ns: mono_ns(), head: HeadCount::default(), stamps: HeadCount::default() });
         if self.timestamp.is_none() {
@@ -853,7 +836,7 @@ impl OffloadOutput for JavaOffload {
 
     fn set_volume(&mut self, volume: f32) {
         let (Some(open), Some((java, mut env))) = (&self.open, env()) else { return };
-        self.quiet.set_volume(&mut env, java, &open.track, volume);
+        self.bridge.set_volume(&mut env, java, &open.track, volume);
     }
 
     /// Frames presented since open or flush (restarts at a gapless join). None when the call failed, which
@@ -925,10 +908,7 @@ impl Drop for JavaOffload {
 
 /// Opens AudioTracks through `RustBridge.openTrack`.
 struct JavaOpener {
-    bridge: Bridge,
-    quiet: Arc<Quiet>,
-    /// API level: before 31 a track has no start threshold and starts only once full.
-    sdk: i32,
+    bridge: Arc<Bridge>,
     shared: Arc<Shared>,
     /// A 24-bit track was refused.
     narrow: bool,
@@ -952,22 +932,17 @@ fn asked_narrow() -> bool {
 impl Opener for JavaOpener {
     fn open(&mut self, format: OutputFormat, samples: Samples, frames: u64) -> Result<Opened, String> {
         let (java, mut env) = env().ok_or("no JVM")?;
-        let encoding = match samples {
-            Samples::Float => ENCODING_PCM_FLOAT,
-            Samples::Bits24 => ENCODING_PCM_24BIT_PACKED,
-            Samples::Bits16 => ENCODING_PCM_16BIT,
-        };
         let opened = env.with_local_frame(8, |env| -> jni::errors::Result<Result<Opened, String>> {
             let args = [
                 JValue::Int(format.rate as i32).as_jni(),
                 JValue::Int(format.channels as i32).as_jni(),
-                JValue::Int(encoding).as_jni(),
+                JValue::Int(pcm_encoding(samples)).as_jni(),
                 JValue::Int(frames.min(i32::MAX as u64) as i32).as_jni(),
                 JValue::Bool((samples == Samples::Bits24 && format.bits == 0) as jboolean).as_jni(),
             ];
-            let track = call(env, self.bridge.obj(), java.open_track, ReturnType::Object, &args).and_then(|v| v.l().ok());
+            let track = call(env, &self.bridge.obj, java.open_track, ReturnType::Object, &args).and_then(|v| v.l().ok());
             let Some(track) = track.filter(|t| !t.is_null()) else { return Ok(Err("the AudioTrack would not open".into())) };
-            self.quiet.opened(env, java, &track);
+            self.bridge.opened(env, java, &track);
             let frames = call_int(env, &track, java.track.buffer_frames, &[]).unwrap_or(0).max(0) as u64;
             const POWER_SAVING: i32 = 2;
             let deep = call_int(env, &track, java.track.performance_mode, &[]) == Some(POWER_SAVING);
@@ -978,7 +953,7 @@ impl Opener for JavaOpener {
             let timestamp = unsafe { env.new_object_unchecked(<&JClass>::from(java.timestamp.as_obj()), java.timestamp_new, &[]) }?;
             let sink = JavaTrack {
                 track: env.new_global_ref(&track)?,
-                quiet: self.quiet.clone(),
+                bridge: self.bridge.clone(),
                 buffer: env.new_global_ref(&buffer)?,
                 staging,
                 timestamp: env.new_global_ref(&timestamp)?,
@@ -988,9 +963,10 @@ impl Opener for JavaOpener {
                 released: false,
                 rate: format.rate,
                 channels: format.channels,
-                encoding,
+                samples,
             };
-            Ok(Ok(Opened { sink: Box::new(sink), frames, starts_full: self.sdk < 31, samples, deep }))
+            // Before API 31 a track has no start threshold and starts only once full.
+            Ok(Ok(Opened { sink: Box::new(sink), frames, starts_full: self.bridge.sdk < 31, samples, deep }))
         });
         cleared(&mut env);
         opened.map_err(|e| e.to_string())?
@@ -998,7 +974,7 @@ impl Opener for JavaOpener {
 
     /// From Android 12, but for USB.
     fn wide(&mut self) -> bool {
-        self.sdk >= 31 && !self.narrow && !self.shared.usb.load(Ordering::Relaxed) && !asked_narrow()
+        self.bridge.sdk >= 31 && !self.narrow && !self.shared.usb.load(Ordering::Relaxed) && !asked_narrow()
     }
 
     fn not_wide(&mut self) {
@@ -1022,10 +998,19 @@ impl Opener for JavaOpener {
 /// A song's bytes through Kotlin's data sources under the core's cache key. Takes the song over from the
 /// fetch-ahead first ([`Ahead::take_over`]) so it crosses the network once.
 struct JavaBytes {
-    bridge: Bridge,
+    bridge: Arc<Bridge>,
     /// Empty for radio.
     key: String,
     ahead: Arc<Ahead>,
+}
+
+impl JavaBytes {
+    fn take_over(&self) -> &str {
+        if !self.key.is_empty() {
+            self.ahead.take_over(&self.key);
+        }
+        &self.key
+    }
 }
 
 impl ByteSource for JavaBytes {
@@ -1034,22 +1019,15 @@ impl ByteSource for JavaBytes {
     }
 
     fn open_cancellable(&self, url: &str, _key: Option<&str>, from: u64, cancel: &Cancel) -> Result<Body, OpenError> {
-        if !self.key.is_empty() {
-            self.ahead.take_over(&self.key);
-        }
-        open_java(&self.bridge, url, &self.key, from, None, cancel)
+        self.bridge.open_cancellable(url, Some(self.take_over()), from, cancel)
     }
 
     fn open_part(&self, url: &str, _key: Option<&str>, from: u64, end: u64, cancel: &Cancel) -> Result<Body, OpenError> {
-        if !self.key.is_empty() {
-            self.ahead.take_over(&self.key);
-        }
-        open_java(&self.bridge, url, &self.key, from, Some(end), cancel)
+        self.bridge.open_part(url, Some(self.take_over()), from, end, cancel)
     }
 
-    /// Under no key: Kotlin's network alone.
     fn open_plain(&self, url: &str, from: u64, cancel: &Cancel) -> Result<Body, OpenError> {
-        open_java(&self.bridge, url, "", from, None, cancel)
+        self.bridge.open_plain(url, from, cancel)
     }
 
     /// A radio stream through `RustBridge.openLive` (uncached, ICY metadata on); also returns `icy-metaint`.
@@ -1060,7 +1038,7 @@ impl ByteSource for JavaBytes {
             let url = env.new_string(url)?;
             let args = [JValue::Object(&url).as_jni(), JValue::Long(ticket).as_jni()];
             // SAFETY: RustBridge.openLive(String, long), looked up with this signature.
-            let body = unsafe { env.call_method_unchecked(self.bridge.obj(), java.open_live, ReturnType::Object, &args) }?.l()?;
+            let body = unsafe { env.call_method_unchecked(&self.bridge.obj, java.open_live, ReturnType::Object, &args) }?.l()?;
             if body.is_null() {
                 return Ok(None);
             }
@@ -1082,7 +1060,7 @@ impl ByteSource for JavaBytes {
         if self.key.is_empty() {
             return false;
         }
-        let said = cache_words(&self.bridge, &self.key, |j| j.forget).unwrap_or_else(|| "Kotlin could not be asked".into());
+        let said = self.bridge.cache_words(&self.key, |j| j.forget).unwrap_or_else(|| "Kotlin could not be asked".into());
         log(&format!("{}: the stream cache copy is fetched anew ({said})", self.key));
         true
     }
@@ -1091,24 +1069,12 @@ impl ByteSource for JavaBytes {
         if self.key.is_empty() {
             return None;
         }
-        cache_files(&self.bridge, &self.key, |j| j.streamed)
+        self.bridge.cache_files(&self.key, |j| j.streamed)
     }
 
     fn written(&self, _url: &str, _key: Option<&str>) -> Option<Written> {
-        written_file(&self.bridge, &self.key)
+        self.bridge.written_file(&self.key)
     }
-}
-
-/// The file media3 is writing `key`'s bytes to (`RustBridge.written(key)`), if any.
-fn written_file(bridge: &Bridge, key: &str) -> Option<Written> {
-    /// media3 holds up to this many bytes back (`WrittenFiles.LATE`).
-    const LATE: u64 = 20 << 10;
-    if key.is_empty() {
-        return None;
-    }
-    let said = cache_files(bridge, key, |j| j.written)?;
-    let [path, from] = said.try_into().ok()?;
-    Some(Written { path, from: from.to_str()?.parse().ok()?, late: LATE })
 }
 
 /// `RustBridge.open` from byte `from` (download, then stream cache, then network; what is read is cached
@@ -1122,7 +1088,7 @@ fn open_java(bridge: &Bridge, url: &str, key: &str, from: u64, end: Option<u64>,
         let end = end.map_or(-1, |e| e as i64);
         let args = [JValue::Object(&url).as_jni(), JValue::Object(&key).as_jni(), JValue::Long(from as i64).as_jni(), JValue::Long(end).as_jni(), JValue::Long(ticket).as_jni()];
         // SAFETY: RustBridge.open(String, String, long, long, long), looked up with this signature.
-        let body = unsafe { env.call_method_unchecked(bridge.obj(), java.open, ReturnType::Object, &args) }?.l()?;
+        let body = unsafe { env.call_method_unchecked(&bridge.obj, java.open, ReturnType::Object, &args) }?.l()?;
         if body.is_null() {
             return Ok(None);
         }
@@ -1156,60 +1122,37 @@ fn open_java(bridge: &Bridge, url: &str, key: &str, from: u64, end: Option<u64>,
 
 // ---- fetching ahead ----
 
-/// The fetch-ahead's byte source: `RustBridge.open` under the key it is given.
-struct AheadBytes(Bridge);
-
-impl ByteSource for AheadBytes {
+/// Fetch-ahead uses the supplied key. Uncached requests must explicitly use open_plain.
+impl ByteSource for Bridge {
     fn open(&self, _url: &str, _from: u64) -> Result<Body, OpenError> {
         Err("asked without its cache key".into())
     }
 
     fn open_cancellable(&self, url: &str, key: Option<&str>, from: u64, cancel: &Cancel) -> Result<Body, OpenError> {
-        match key {
-            Some(key) => open_java(&self.0, url, key, from, None, cancel),
-            None => Err("asked without its cache key".into()),
-        }
+        open_java(self, url, key.ok_or("asked without its cache key")?, from, None, cancel)
     }
 
     fn open_part(&self, url: &str, key: Option<&str>, from: u64, end: u64, cancel: &Cancel) -> Result<Body, OpenError> {
-        match key {
-            Some(key) => open_java(&self.0, url, key, from, Some(end), cancel),
-            None => Err("asked without its cache key".into()),
-        }
+        open_java(self, url, key.ok_or("asked without its cache key")?, from, Some(end), cancel)
     }
 
     fn open_plain(&self, url: &str, from: u64, cancel: &Cancel) -> Result<Body, OpenError> {
-        open_java(&self.0, url, "", from, None, cancel)
+        open_java(self, url, "", from, None, cancel)
     }
 
     fn written(&self, _url: &str, key: Option<&str>) -> Option<Written> {
-        written_file(&self.0, key?)
+        self.written_file(key?)
     }
 }
 
-/// media3's stream cache, which stores what [`AheadBytes`] reads by itself; `kept`/`busy` ask Kotlin.
-struct Media3Cache(Bridge);
-
-impl Media3Cache {
-    fn ask(&self, key: &str, method: fn(&Java) -> JMethodID) -> Option<bool> {
-        let (java, mut env) = env()?;
-        let answer = env.with_local_frame(2, |env| -> jni::errors::Result<Option<bool>> {
-            let key = env.new_string(key)?;
-            Ok(call(env, self.0.obj(), method(java), ReturnType::Primitive(Primitive::Boolean), &[JValue::Object(&key).as_jni()]).and_then(|v| v.z().ok()))
-        });
-        cleared(&mut env);
-        answer.ok().flatten()
-    }
-}
-
-impl Keeping for Media3Cache {
-    /// Unknown counts as kept: nothing is fetched on a guess.
+/// Media3 stores the bytes it reads. Unknown counts as kept or busy so we never fetch on a guess.
+impl Keeping for Bridge {
     fn kept(&self, key: &str) -> bool {
-        self.ask(key, |j| j.kept).unwrap_or(true)
+        self.cache_flag(key, |j| j.kept).unwrap_or(true)
     }
 
     fn busy(&self, key: &str) -> bool {
-        self.ask(key, |j| j.busy).unwrap_or(true)
+        self.cache_flag(key, |j| j.busy).unwrap_or(true)
     }
 
     fn entry(&self, _key: &str) -> Option<Box<dyn Entry>> {
@@ -1238,73 +1181,70 @@ impl Entry for Counted {
     }
 }
 
-/// `RustBridge.downloaded(key)` / `streamed(key)` / `cached(key)` / `written(key)`: the files that hold all of `key` in the download or
-/// stream cache, in order; None while any of it is missing.
-fn cache_files(bridge: &Bridge, key: &str, method: fn(&Java) -> JMethodID) -> Option<Vec<PathBuf>> {
-    let (java, mut env) = env()?;
-    let files = env.with_local_frame(4, |env| -> jni::errors::Result<Option<Vec<PathBuf>>> {
-        let key = env.new_string(key)?;
-        // SAFETY: RustBridge.downloaded(String) / streamed(String) / cached(String): String[], looked up with this signature.
-        let files = unsafe { env.call_method_unchecked(bridge.obj(), method(java), ReturnType::Array, &[JValue::Object(&key).as_jni()]) }?.l()?;
-        if files.is_null() {
-            return Ok(None);
-        }
-        let files = JObjectArray::from(files);
-        let mut out = Vec::new();
-        for k in 0..env.get_array_length(&files)? {
-            let file = JString::from(env.get_object_array_element(&files, k)?);
-            out.push(PathBuf::from(String::from(env.get_string(&file)?)));
-            env.delete_local_ref(file)?;
-        }
-        Ok(Some(out))
-    });
-    cleared(&mut env);
-    files.ok().flatten()
-}
+impl Bridge {
+    /// Keep a cache query's key and return value local to this call on the attached worker.
+    fn cache<T>(&self, key: &str, query: impl FnOnce(&mut JNIEnv, &Java, &[jvalue]) -> jni::errors::Result<T>) -> Option<T> {
+        let (java, mut env) = env()?;
+        let answer = env.with_local_frame(4, |env| {
+            let key = env.new_string(key)?;
+            query(env, java, &[JValue::Object(&key).as_jni()])
+        });
+        cleared(&mut env);
+        answer.ok()
+    }
 
-/// MediaStore can provide a direct descriptor, avoiding shared-storage path
-/// mediation on every read. Kotlin transfers ownership exactly once via detachFd.
-#[cfg(unix)]
-fn public_download(bridge: &Bridge, key: &str) -> Option<std::fs::File> {
-    use std::os::fd::FromRawFd;
-    let (java, mut env) = env()?;
-    let result = env.with_local_frame(2, |env| -> jni::errors::Result<Option<std::fs::File>> {
-        let key = env.new_string(key)?;
-        let fd = call_int(env, bridge.obj(), java.open_public, &[JValue::Object(&key).as_jni()]);
-        // SAFETY: openPublic returns an owned descriptor or -1 on failure.
-        Ok(fd.filter(|&fd| fd >= 0).map(|fd| unsafe { std::fs::File::from_raw_fd(fd) }))
-    });
-    cleared(&mut env);
-    result.ok().flatten()
-}
+    fn cache_flag(&self, key: &str, method: fn(&Java) -> JMethodID) -> Option<bool> {
+        self.cache(key, |env, java, args| Ok(call_bool(env, &self.obj, method(java), args))).flatten()
+    }
 
-#[cfg(not(unix))]
-fn public_download(_: &Bridge, _: &str) -> Option<std::fs::File> {
-    None
-}
+    /// All files in order, or None while any part is missing.
+    fn cache_files(&self, key: &str, method: fn(&Java) -> JMethodID) -> Option<Vec<PathBuf>> {
+        self.cache(key, |env, java, args| {
+            // SAFETY: RustBridge.downloaded, streamed, written and cached take one String and return String[].
+            let files = unsafe { env.call_method_unchecked(&self.obj, method(java), ReturnType::Array, args) }?.l()?;
+            crate::strings(env, &JObjectArray::from(files))
+        })
+    }
 
-/// `RustBridge.disk(key)` / `forget(key)`: Kotlin's description of the stream cache entry (and, for
-/// `forget`, removes it). None when Kotlin could not be asked.
-fn cache_words(bridge: &Bridge, key: &str, method: fn(&Java) -> JMethodID) -> Option<String> {
-    let (java, mut env) = env()?;
-    let words = env.with_local_frame(4, |env| -> jni::errors::Result<String> {
-        let key = env.new_string(key)?;
-        // SAFETY: RustBridge.disk(String) / forget(String): String, looked up with this signature.
-        let said = unsafe { env.call_method_unchecked(bridge.obj(), method(java), ReturnType::Object, &[JValue::Object(&key).as_jni()]) }?.l()?;
-        if said.is_null() {
-            return Ok(String::new());
+    /// The file media3 is writing `key`'s bytes to, if any.
+    fn written_file(&self, key: &str) -> Option<Written> {
+        /// media3 holds up to this many bytes back (`WrittenFiles.LATE`).
+        const LATE: u64 = 20 << 10;
+        if key.is_empty() {
+            return None;
         }
-        Ok(env.get_string(&JString::from(said))?.into())
-    });
-    cleared(&mut env);
-    words.ok()
+        let [path, from] = self.cache_files(key, |j| j.written)?.try_into().ok()?;
+        Some(Written { path, from: from.to_str()?.parse().ok()?, late: LATE })
+    }
+
+    /// MediaStore can provide a direct descriptor, avoiding shared-storage path
+    /// mediation on every read. Kotlin transfers ownership exactly once via detachFd.
+    fn public_download(&self, key: &str) -> Option<File> {
+        self.cache(key, |env, java, args| {
+            let fd = call_int(env, &self.obj, java.open_public, args).filter(|&fd| fd >= 0);
+            // SAFETY: openPublic returns an owned descriptor or -1 on failure.
+            Ok(fd.map(|fd| unsafe { File::from_raw_fd(fd) }))
+        })
+        .flatten()
+    }
+
+    fn cache_words(&self, key: &str, method: fn(&Java) -> JMethodID) -> Option<String> {
+        self.cache(key, |env, java, args| {
+            // SAFETY: RustBridge.disk and forget take one String and return a String.
+            let said = unsafe { env.call_method_unchecked(&self.obj, method(java), ReturnType::Object, args) }?.l()?;
+            if said.is_null() {
+                return Ok(String::new());
+            }
+            crate::chars(env, &JString::from(said)).map(String::from)
+        })
+    }
 }
 
 /// Forwards each engine wake's observations to the perf build's invariant checks, only while they run;
 /// songs resolve through the client in use for what the stream cache holds of them.
 struct PerfWatch {
     current: Arc<CurrentClient>,
-    bridge: Bridge,
+    bridge: Arc<Bridge>,
 }
 
 impl PerfWatch {
@@ -1315,7 +1255,7 @@ impl PerfWatch {
         if self.current.get().is_some_and(|c| target.key == c.core().download_key(&key)) {
             return format!("{id}: downloaded");
         }
-        cache_words(&self.bridge, &target.key, |j| j.disk).unwrap_or_else(|| format!("{}: Kotlin could not be asked", target.key))
+        self.bridge.cache_words(&target.key, |j| j.disk).unwrap_or_else(|| format!("{}: Kotlin could not be asked", target.key))
     }
 }
 
@@ -1367,9 +1307,7 @@ impl Read for JavaBody {
             _ => return Err(io::Error::other("the song's bytes stopped coming")),
         };
         let array = <&JByteArray>::from(self.buffer.as_obj());
-        // SAFETY: i8 and u8 have the same size and alignment, and the slice is the caller's.
-        let into = unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut i8, n) };
-        let copied = env.get_byte_array_region(array, 0, into);
+        let copied = crate::read_bytes(&env, array, &mut buf[..n]);
         cleared(&mut env);
         copied.map(|_| n).map_err(|e| io::Error::other(e.to_string()))
     }
@@ -1388,7 +1326,7 @@ impl Drop for JavaBody {
 /// Songs open at the URL and cache key the client in use resolves, radio stations at the address the
 /// queue holds for them.
 struct AndroidLibrary {
-    bridge: Bridge,
+    bridge: Arc<Bridge>,
     queue: Arc<nori_core::queue::Session>,
     current: Arc<CurrentClient>,
     analyses: Arc<Analyses>,
@@ -1396,6 +1334,11 @@ struct AndroidLibrary {
 }
 
 impl AndroidLibrary {
+    /// A song's bytes through Kotlin, cached under `key` (empty: the network alone).
+    fn bytes(&self, key: String) -> Arc<dyn ByteSource> {
+        Arc::new(JavaBytes { bridge: self.bridge.clone(), key, ahead: self.ahead.clone() })
+    }
+
     fn locate_song(&self, id: &ItemKey, client: Arc<nori_core::client::Client>, try_file: bool) -> Result<Located, String> {
         let song = self.queue.song(id);
         let duration_ms = song.as_ref().map(|s| s.duration as i64 * 1000).filter(|&d| d > 0);
@@ -1408,7 +1351,7 @@ impl AndroidLibrary {
         let (target, check) = client.resolve_playback(id).ok_or("a song of a source the profile does not have")?;
         let download = target.key == client.core().download_key(id);
         // A finished download is read from its files, not copied into memory.
-        if let Some(files) = download.then(|| cache_files(&self.bridge, &target.key, |j| j.downloaded)).flatten() {
+        if let Some(files) = download.then(|| self.bridge.cache_files(&target.key, |j| j.downloaded)).flatten() {
             log(&format!("{id} opens from its download's {} files", files.len()));
             // Private Media3 spans always end in .exo. Public tracks have the audio extension.
             let hint = (files.len() == 1).then(|| files[0].extension()).flatten()
@@ -1419,7 +1362,7 @@ impl AndroidLibrary {
                 Source::Download {
                     path: files[0].clone(),
                     open: Arc::new(move || {
-                        let file = public_download(&bridge, &key).ok_or(std::io::ErrorKind::NotFound)?;
+                        let file = bridge.public_download(&key).ok_or(std::io::ErrorKind::NotFound)?;
                         let len = file.metadata()?.len();
                         Ok(Box::new(nori_engine::pieces::Pieces::new(vec![(file, len)])))
                     }),
@@ -1437,8 +1380,8 @@ impl AndroidLibrary {
                 .or_else(|| (!downloaded).then(|| song.map(|s| s.suffix)).flatten())
                 .filter(|s| !s.is_empty())
         };
-        let files = (!download).then(|| cache_files(&self.bridge, &target.key, |j| j.streamed)).flatten();
-        let bytes = resolving(&client, Arc::new(JavaBytes { bridge: self.bridge.clone(), key: target.key.clone(), ahead: self.ahead.clone() }));
+        let files = (!download).then(|| self.bridge.cache_files(&target.key, |j| j.streamed)).flatten();
+        let bytes = resolving(&client, self.bytes(target.key.clone()));
         let bytes = checked_stream(&client, bytes, check);
         // So is a song already whole in the stream cache (fetched ahead): streamed again, it was read back
         // through JNI into memory.
@@ -1466,11 +1409,10 @@ impl Library for AndroidLibrary {
 
     fn locate(&mut self, id: &ItemKey) -> Result<Located, String> {
         if is_radio(&id.id) {
-            let bytes: Arc<dyn ByteSource> = Arc::new(JavaBytes { bridge: self.bridge.clone(), key: String::new(), ahead: self.ahead.clone() });
             let client = self.current.get().ok_or("a station with no address")?;
             let target = client.resolve_now(id).ok_or("a live stream of a source the profile does not have")?;
             log(&format!("{id} is a live stream"));
-            return Ok(Located { source: Source::Live { url: target.url, bytes: resolving(&client, bytes) }, hint: None, duration_ms: None, estimated: false, from_second: None });
+            return Ok(Located { source: Source::Live { url: target.url, bytes: resolving(&client, self.bytes(String::new())) }, hint: None, duration_ms: None, estimated: false, from_second: None });
         }
         self.locate_song(id, self.current.get().ok_or("no server to play from")?, true)
     }
@@ -1480,8 +1422,7 @@ impl Library for AndroidLibrary {
         match client.playback_source(id)? {
             nori_core::PlaybackSource::Indexed(copy) => self.locate_song(&copy, client, true).ok(),
             nori_core::PlaybackSource::Lookup { address, resolver } => {
-                let bytes = Arc::new(JavaBytes { bridge: self.bridge.clone(), key: String::new(), ahead: self.ahead.clone() });
-                Some(nori_engine::core::lookup_stream(bytes, address, resolver))
+                Some(nori_engine::core::lookup_stream(self.bytes(String::new()), address, resolver))
             }
         }
     }
@@ -1504,13 +1445,15 @@ impl Library for AndroidLibrary {
     fn ahead(&mut self, next: &ItemKey) {
         let client = self.current.get();
         let fetch = client.as_ref().map(|c| c.precache_now()).unwrap_or_default();
-        let bytes: Arc<dyn ByteSource> = Arc::new(AheadBytes(self.bridge.clone()));
-        let bytes = client.map_or(bytes.clone(), |c| resolving(&c, bytes));
-        self.ahead.ask(Arc::new(Media3Cache(self.bridge.clone())), bytes, ahead_songs(fetch, next), Some(measuring_ahead(&self.analyses, self.queue.clone())));
+        let bytes: Arc<dyn ByteSource> = match client {
+            Some(client) => resolving(&client, self.bridge.clone()),
+            None => self.bridge.clone(),
+        };
+        self.ahead.ask(self.bridge.clone(), bytes, ahead_songs(fetch, next), Some(measuring_ahead(&self.analyses, self.queue.clone())));
     }
 
     fn cancel_ahead(&mut self) {
-        self.ahead.ask(Arc::new(Media3Cache(self.bridge.clone())), Arc::new(AheadBytes(self.bridge.clone())), Vec::new(), None);
+        self.ahead.ask(self.bridge.clone(), self.bridge.clone(), Vec::new(), None);
     }
 
     fn taker(&self, id: &ItemKey, hint: Option<&str>) -> Option<Listening> {
@@ -1531,7 +1474,7 @@ impl Library for AndroidLibrary {
         if target.key == client.core().download_key(id) {
             return;
         }
-        let said = cache_words(&self.bridge, &target.key, |j| j.forget).unwrap_or_else(|| "Kotlin could not be asked".into());
+        let said = self.bridge.cache_words(&target.key, |j| j.forget).unwrap_or_else(|| "Kotlin could not be asked".into());
         log(&format!("{id} is fetched anew: its stream cache entry goes ({said})"));
     }
 
@@ -1558,54 +1501,53 @@ impl Library for AndroidLibrary {
             (held.state(id) == nori_core::transfers::HeldState::Done).then(|| nori_core::stream::download_key(&held.name(id)))
         };
         // Cached at another quality, it plays too when the stream fails.
-        key.and_then(|key| cache_files(&self.bridge, &key, |j| j.downloaded)).or_else(|| cache_files(&self.bridge, &client.core().cached_copy(id)?, |j| j.cached))
+        key.and_then(|key| self.bridge.cache_files(&key, |j| j.downloaded)).or_else(|| self.bridge.cache_files(&client.core().cached_copy(id)?, |j| j.cached))
     }
 }
 
 // ---- player ----
 
-/// (kind, index, entry, text, jumps): jumps is `Song`/`Looped`/`Position`'s `jumps`, or `Stopped`/`Bridge`'s `plays`.
-type QueuedEvent = (i32, i32, Option<u64>, String, u64);
-
 /// Engine events queued for Kotlin, which is signalled once per batch.
 struct Events {
-    bridge: Bridge,
-    queue: Mutex<VecDeque<QueuedEvent>>,
+    bridge: Arc<Bridge>,
+    queue: Mutex<VecDeque<Event>>,
     signalled: AtomicBool,
-    /// Text and jumps of the event [`event`] last returned.
-    text: Mutex<String>,
+    /// Only format the last event's text if Kotlin asks for it.
+    last: Mutex<Option<Event>>,
     jumps: AtomicI64,
 }
 
-/// Event kinds as Kotlin reads them.
-const EVENT_STATE: i32 = 0;
-const EVENT_SONG: i32 = 1;
-const EVENT_ERROR: i32 = 2;
-const EVENT_STOPPED: i32 = 4;
-const EVENT_BUFFERING: i32 = 5;
-const EVENT_LOOPED: i32 = 6;
-const EVENT_TITLE: i32 = 7;
-const EVENT_BRIDGE: i32 = 8;
-const EVENT_MIXING: i32 = 9;
-const EVENT_PLACED: i32 = 10;
-const EVENT_LANDED: i32 = 11;
-const EVENT_FOLLOWING: i32 = 12;
-const EVENT_WAITING: i32 = 13;
-const EVENT_LONG_PAUSE: i32 = 14;
-const EVENT_FOCUS: i32 = 15;
-const EVENT_MIXES: i32 = 16;
-const EVENT_OUTPUT_PLAYING: i32 = 17;
+/// The high word of RustPlayerJni.event, as RustPlayer.kt reads it.
+#[repr(i32)]
+enum EventKind {
+    State = 0,
+    Song = 1,
+    Error = 2,
+    Stopped = 4,
+    Buffering = 5,
+    Looped = 6,
+    Title = 7,
+    Bridge = 8,
+    Mixing = 9,
+    Placed = 10,
+    Landed = 11,
+    Following = 12,
+    Waiting = 13,
+    LongPause = 14,
+    Focus = 15,
+    Mixes = 16,
+    OutputPlaying = 17,
+}
 
 impl Events {
     fn push(&self, e: Event) {
-        if let Event::Awake(awake) = e {
-            self.cpu(awake);
-            return;
-        }
         match &e {
+            Event::Awake(awake) => return self.cpu(*awake),
+            Event::Left { .. } => return,
             Event::State(s) => log(&format!("{s:?}")),
             Event::Song { index, id, jumps, .. } => log(&format!("song {index} ({id}) is heard, after jump {jumps}")),
-            Event::Output { name } => log(&format!("playing to {name}")),
+            // Kotlin follows the track's routing listener.
+            Event::Output { name } => return log(&format!("playing to {name}")),
             Event::Stopped { plays } => log(&format!("stopped by itself, after play {plays}")),
             Event::Buffering(on) => log(if *on { "waits for the song's bytes" } else { "the song's bytes came" }),
             Event::Looped { index, .. } => log(&format!("song {index} again (repeat one)")),
@@ -1617,45 +1559,9 @@ impl Events {
             Event::Focus { hold, .. } => log(&format!("audio focus: {hold:?}")),
             _ => {}
         }
-        let jumps = match &e {
-            Event::Song { jumps, .. } | Event::Looped { jumps, .. } | Event::Position { jumps, .. } | Event::OutputPlaying { jumps, .. } => *jumps,
-            Event::Stopped { plays } | Event::Bridge { plays } | Event::Focus { plays, .. } => *plays,
-            _ => 0,
-        };
-        let seq = match &e {
-            Event::Song { seq, .. } | Event::Looped { seq, .. } => *seq,
-            _ => None,
-        };
-        let (kind, index, text) = match e {
-            Event::State(s) => (EVENT_STATE, state_code(s), String::new()),
-            Event::Song { index, id, .. } => (EVENT_SONG, index as i32, id.text().into_owned()),
-            Event::Looped { index, id, .. } => (EVENT_LOOPED, index as i32, id.text().into_owned()),
-            // The title, and on a second line the address of its picture, where it has one.
-            Event::Title(t) => (EVENT_TITLE, -1, t.picture.map_or(t.title.clone(), |p| format!("{}\n{p}", t.title))),
-            Event::Bridge { .. } => (EVENT_BRIDGE, -1, String::new()),
-            Event::Mixing(on) => (EVENT_MIXING, on as i32, String::new()),
-            // Kotlin reads the position from the status.
-            Event::Placed { index, .. } => (EVENT_PLACED, index as i32, String::new()),
-            Event::Error { id, message, .. } => (EVENT_ERROR, -1, match id { None => message, Some(id) => format!("{id}: {message}") }),
-            // Kotlin follows the route itself (the track's routing listener).
-            Event::Left { .. } | Event::Output { .. } => return,
-            Event::Stopped { .. } => (EVENT_STOPPED, -1, String::new()),
-            Event::Buffering(on) => (EVENT_BUFFERING, on as i32, String::new()),
-            Event::OutputPlaying { playing, credit_ms, .. } => (EVENT_OUTPUT_PLAYING, if playing { credit_ms.clamp(0, i32::MAX as i64) as i32 } else { -1 }, String::new()),
-            // A seek or jump landed (Android asks for no periodic positions).
-            Event::Position { seek, .. } => (EVENT_LANDED, seek as i32, String::new()),
-            Event::Awake(_) => return,
-            // Kotlin reads them from the status (`mix_marks`).
-            Event::Mixes { .. } => (EVENT_MIXES, -1, String::new()),
-            Event::Waiting(on) => (EVENT_WAITING, on as i32, String::new()),
-            // -1: not following; else bit 0 the music plays there, bit 1 held here.
-            Event::Following(f) => (EVENT_FOLLOWING, f.map_or(-1, |f| f.playing as i32 | (f.held as i32) << 1), String::new()),
-            Event::LongPause => (EVENT_LONG_PAUSE, -1, String::new()),
-            Event::Focus { hold, .. } => (EVENT_FOCUS, hold_code(hold), String::new()),
-        };
         let first = {
             let mut q = self.queue.lock();
-            q.push_back((kind, index, seq, text, jumps));
+            q.push_back(e);
             !self.signalled.swap(true, Ordering::AcqRel)
         };
         if first {
@@ -1666,7 +1572,7 @@ impl Events {
     /// `RustBridge.signal()`: the player drains the queue on its main thread.
     fn signal(&self) {
         if let Some((java, mut env)) = env() {
-            call_void(&mut env, self.bridge.obj(), java.signal, &[]);
+            call_void(&mut env, &self.bridge.obj, java.signal, &[]);
         }
     }
 
@@ -1674,7 +1580,7 @@ impl Events {
     /// it is for.
     fn cpu(&self, awake: bool) {
         if let Some((java, mut env)) = env() {
-            call_void(&mut env, self.bridge.obj(), java.cpu, &[JValue::Bool(awake as jboolean).as_jni()]);
+            call_void(&mut env, &self.bridge.obj, java.cpu, &[JValue::Bool(awake as jboolean).as_jni()]);
         }
     }
 }
@@ -1689,28 +1595,11 @@ fn hold_code(hold: Hold) -> i32 {
     }
 }
 
-fn hold_of(code: i32) -> Hold {
-    match code {
-        1 => Hold::Held,
-        2 => Hold::Lost,
-        _ => Hold::Free,
-    }
-}
-
-fn state_code(s: State) -> i32 {
-    match s {
-        State::Idle => 0,
-        State::Playing => 1,
-        State::Paused => 2,
-        State::Ended => 3,
-    }
-}
-
 struct Player {
     plugins: OnceLock<Arc<nori_plugins::Plugins>>,
     receiver: Mutex<Option<nori_host::receiver::Receiver>>,
     engine: Engine,
-    bridge: Bridge,
+    bridge: Arc<Bridge>,
     shared: Arc<Shared>,
     events: Arc<Events>,
     offload: Arc<OffloadEvents>,
@@ -1719,17 +1608,12 @@ struct Player {
     jumped: Mutex<Option<(i64, nori_engine::Moment)>>,
     /// Last [`look_now`], monotonic ms.
     looked_ms: AtomicI64,
-    /// Its outputs' volume factor ([`set_quiet`]).
-    quiet: Arc<Quiet>,
     ahead: Arc<Ahead>,
     analyses: Arc<Analyses>,
     /// The app's queue session, whose settings the engine plays by.
     queue: Arc<nori_core::queue::Session>,
     /// The client of the profile in use.
     current: Arc<CurrentClient>,
-    /// The API level and high quality output, for a track made again after a cast.
-    sdk: jint,
-    float: bool,
 }
 
 impl Player {
@@ -1744,10 +1628,6 @@ impl Player {
 /// Live players by Kotlin handle: a native called with a destroyed one (a late callback) finds nothing.
 static PLAYERS: Handles<Player> = Handles::new();
 
-fn player(h: jlong) -> Option<Arc<Player>> {
-    PLAYERS.get(h)
-}
-
 /// Starts an engine over the core's queue and settings, playing through `current`'s client (a
 /// `CurrentClient.uniffiCloneHandle()`, taken over) and measuring with `analyses` (`MeasureJni.analyses`).
 /// Everything the engine asks of the platform goes to `bridge`, the player's own. `sdk`: API level;
@@ -1758,28 +1638,25 @@ extern "system" fn create(env: JNIEnv, _: JClass, bridge: JObject, current: jlon
         let current: Arc<CurrentClient> = unsafe { crate::uniffi_object(current) };
         let Some(measuring) = crate::measure::measuring(analyses) else { return 0 };
         let (analyses, queue) = (measuring.analyses.clone(), measuring.session.clone());
-        if JAVA.get().is_none() {
-            return 0;
-        }
-        let Ok(bridge) = env.new_global_ref(&bridge).map(Bridge::new) else { return 0 };
+        let Some(java) = JAVA.get() else { return 0 };
+        let Ok(obj) = env.new_global_ref(&bridge) else { return 0 };
+        let bridge = Arc::new(Bridge { obj, tickets: AtomicI64::new(1), quiet: AtomicU32::new(1f32.to_bits()), sdk, float: float != 0 });
         let shared = Arc::new(Shared::default());
-        let quiet = Arc::new(Quiet::new());
-        let output = TrackOutput::new(Box::new(JavaOpener { bridge: bridge.clone(), quiet: quiet.clone(), sdk, shared: shared.clone(), narrow: false }), float != 0, shared.clone());
         let ahead = Ahead::new();
         let library = AndroidLibrary { bridge: bridge.clone(), queue: queue.clone(), current: current.clone(), analyses: analyses.clone(), ahead: ahead.clone() };
         let sound = queue.settings.current().map(|p| settings(&p, queue.settings.layer())).unwrap_or_default();
         let watch = Some(nori_engine::watch::Watcher(Arc::new(PerfWatch { current: current.clone(), bridge: bridge.clone() })));
         let config = Config { memory_mb: memory_mb.max(16) as u32, settings: sound, watch, platform: nori_player::decode::Platform { aac: crate::mediacodec::platform_aac(), later: None }, ..Config::default() };
-        let events = Arc::new(Events { bridge: bridge.clone(), queue: Mutex::default(), signalled: AtomicBool::new(false), text: Mutex::default(), jumps: AtomicI64::new(0) });
+        let events = Arc::new(Events { bridge: bridge.clone(), queue: Mutex::default(), signalled: AtomicBool::new(false), last: Mutex::default(), jumps: AtomicI64::new(0) });
         let tell = events.clone();
         let offload = Arc::new(OffloadEvents::default());
-        let can_offload = JAVA.get().is_some_and(|j| j.offload.is_some()) && sdk >= 29;
-        let offloaded: Option<Box<dyn OffloadOutput>> = can_offload.then(|| Box::new(JavaOffload::new(bridge.clone(), offload.clone(), quiet.clone())) as Box<dyn OffloadOutput>);
+        let can_offload = java.offload.is_some() && sdk >= 29;
+        let offloaded: Option<Box<dyn OffloadOutput>> = can_offload.then(|| Box::new(JavaOffload::new(bridge.clone(), offload.clone())) as Box<dyn OffloadOutput>);
         log(&format!("the engine starts: API {sdk}, {} output, {} MB of memory, offload {}", if float != 0 { "float" } else { "16-bit" }, config.memory_mb, if can_offload { "possible" } else { "not on this Android" }));
         let app = CoreApp::new(queue.clone(), analyses.clone()).bridging();
-        let engine = Engine::start(library, app, CoreQueue(queue.clone()), Box::new(output), offloaded, config, move |e| tell.push(e));
+        let engine = Engine::start(library, app, CoreQueue(queue.clone()), bridge.output(&shared), offloaded, config, move |e| tell.push(e));
         engine.ask_focus_of(Box::new(PlatformFocus(bridge.clone())));
-        PLAYERS.add(Arc::new(Player { plugins: OnceLock::new(), receiver: Mutex::default(), engine, bridge, shared, events, offload, jumped: Mutex::new(None), looked_ms: AtomicI64::new(i64::MIN / 2), quiet, ahead, analyses, queue, current, sdk, float: float != 0 }))
+        PLAYERS.add(Arc::new(Player { plugins: OnceLock::new(), receiver: Mutex::default(), engine, bridge, shared, events, offload, jumped: Mutex::new(None), looked_ms: AtomicI64::new(i64::MIN / 2), ahead, analyses, queue, current }))
     })
 }
 
@@ -1790,72 +1667,59 @@ extern "system" fn destroy(_: JNIEnv, _: JClass, h: jlong) {
         if let Some(p) = PLAYERS.remove(h) {
             p.receiver.lock().take();
             // Stop this player's own fetch-ahead (a newer player keeps its own).
-            p.ahead.ask(Arc::new(Media3Cache(p.bridge.clone())), Arc::new(AheadBytes(p.bridge.clone())), Vec::new(), None);
+            p.ahead.ask(p.bridge.clone(), p.bridge.clone(), Vec::new(), None);
             // If the thread fails to start, the closure drops `p` here instead.
             let _ = std::thread::Builder::new().name("nori-release".into()).spawn(move || drop(p));
         }
     })
 }
 
-/// A paused replacement waits for play even when the previous queue ended.
-extern "system" fn park_at(h: jlong, index: jint, ms: jlong) -> jlong {
-    nori_core::door::door_or(0, || {
-        let (Some(p), Ok(i)) = (player(h), usize::try_from(index)) else { return 0 };
-        *p.jumped.lock() = Some((ms.max(0), nori_engine::Moment::now()));
-        p.engine.park_at(i, ms.max(0)) as jlong
-    })
+/// Sends the engine to song `index` at `ms`, the position shown from now on. Returns the jump number song
+/// events carry ([`event_jumps`]); 0 when nothing was sent.
+fn jump(h: jlong, index: jint, ms: jlong, send: impl FnOnce(&Engine, usize, i64) -> u64) -> jlong {
+    let (Some(p), Ok(i)) = (PLAYERS.get(h), usize::try_from(index)) else { return 0 };
+    let ms = ms.max(0);
+    *p.jumped.lock() = Some((ms, nori_engine::Moment::now()));
+    send(&p.engine, i, ms) as jlong
 }
 
-/// A seek, skip or tap (`Engine::go_to`). Returns the jump number song events carry ([`event_jumps`]);
-/// 0 when nothing was sent.
+/// A paused replacement waits for play even when the previous queue ended.
+extern "system" fn park_at(h: jlong, index: jint, ms: jlong) -> jlong {
+    nori_core::door::door_or(0, || jump(h, index, ms, Engine::park_at))
+}
+
+/// A seek, skip or tap (`Engine::go_to`).
 extern "system" fn go_to(h: jlong, index: jint, ms: jlong, skip: jboolean) -> jlong {
-    nori_core::door::door_or(0, || {
-        let (Some(p), Ok(i)) = (player(h), usize::try_from(index)) else { return 0 };
-        log(&format!("to song {i} at {} ms, playing or not as it was", ms.max(0)));
-        *p.jumped.lock() = Some((ms.max(0), nori_engine::Moment::now()));
-        let jump = if skip != 0 { p.engine.skip_to(i, ms.max(0)) } else { p.engine.go_to(i, ms.max(0)) };
-        jump as jlong
-    })
+    nori_core::door::door_or(0, || jump(h, index, ms, |engine, i, ms| {
+        log(&format!("to song {i} at {ms} ms, playing or not as it was"));
+        if skip != 0 { engine.skip_to(i, ms) } else { engine.go_to(i, ms) }
+    }))
 }
 
 /// Sleep timer's "end of song".
 extern "system" fn pause_at_end(h: jlong, on: jboolean) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.engine.pause_at_end(on != 0);
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| p.engine.pause_at_end(on != 0)))
 }
 
 extern "system" fn play(h: jlong) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.engine.play();
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| p.engine.play()))
 }
 
 extern "system" fn pause(h: jlong) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.engine.pause();
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| p.engine.pause()))
 }
 
 /// Audio becoming noisy (headphones unplugged): pause without a fade.
 extern "system" fn pause_now(h: jlong) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            log("headphones gone: pause at once");
-            p.engine.pause_now();
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| {
+        log("headphones gone: pause at once");
+        p.engine.pause_now();
+    }))
 }
 
 /// The system's audio focus changed: 0 lost, 1 lost for a while, 2 another sound over it, 3 gained.
 extern "system" fn focus(h: jlong, change: jint) {
-    nori_core::door::door(|| {
+    nori_core::door::door(|| PLAYERS.run(h, |p| {
         let change = match change {
             0 => Focus::Lost,
             1 => Focus::LostTransient,
@@ -1863,19 +1727,17 @@ extern "system" fn focus(h: jlong, change: jint) {
             3 => Focus::Gained,
             _ => return,
         };
-        if let Some(p) = player(h) {
-            p.engine.focus(change);
-        }
-    })
+        p.engine.focus(change);
+    }))
 }
 
 /// `RustBridge.focus`: the player's AudioManager focus, asked for (true; whether granted) or given back.
-struct PlatformFocus(Bridge);
+struct PlatformFocus(Arc<Bridge>);
 
 impl PlatformFocus {
     fn call(&self, take: bool) -> bool {
         let Some((java, mut env)) = env() else { return false };
-        call_bool(&mut env, self.0.obj(), java.focus, &[JValue::Bool(take as jboolean).as_jni()]).unwrap_or(false)
+        call_bool(&mut env, &self.0.obj, java.focus, &[JValue::Bool(take as jboolean).as_jni()]).unwrap_or(false)
     }
 }
 
@@ -1891,76 +1753,48 @@ impl nori_engine::FocusRequest for PlatformFocus {
 
 /// The music moved to another device: the output goes now.
 extern "system" fn release_now(h: jlong) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.engine.release_now();
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| p.engine.release_now()))
 }
 
 extern "system" fn queue_changed(h: jlong) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.engine.queue_changed();
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| p.engine.queue_changed()))
 }
 
 extern "system" fn resume_after_refill(h: jlong, entry: jlong) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.engine.resume_after_refill(entry as u64);
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| p.engine.resume_after_refill(entry as u64)))
 }
 
 extern "system" fn set_repeat(h: jlong, mode: jint) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.engine.set_repeat(mode.clamp(0, 2) as u8);
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| p.engine.set_repeat(mode.clamp(0, 2) as u8)))
 }
 
 extern "system" fn replan(h: jlong) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.engine.replan();
-            p.queue.needs_changed();
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| {
+        p.engine.replan();
+        p.queue.needs_changed();
+    }))
 }
 
 extern "system" fn measured(h: jlong) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.engine.measured();
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| p.engine.measured()))
 }
 
 extern "system" fn gain_changed(h: jlong) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.engine.gain_changed();
-            p.queue.needs_changed();
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| {
+        p.engine.gain_changed();
+        p.queue.needs_changed();
+    }))
 }
 
 /// A sound page is being tuned (`rules::sound_tuning`) or no longer: the track is kept shallow while it is.
 extern "system" fn set_shallow(h: jlong, on: jboolean) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.engine.set_shallow(on != 0);
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| p.engine.set_shallow(on != 0)))
 }
 
 /// Whether a plugin's sound stage reads the volume now: the platform tells it then ([`set_volume`]).
 extern "system" fn apply_settings(h: jlong) -> jboolean {
     nori_core::door::door_or(0, || {
-        let Some(p) = player(h) else { return 0 };
+        let Some(p) = PLAYERS.get(h) else { return 0 };
         let Some(prefs) = p.queue.settings.current() else { return 0 };
         let s = settings(&prefs, p.queue.settings.layer());
         let reads = !s.stages.is_empty();
@@ -1971,25 +1805,21 @@ extern "system" fn apply_settings(h: jlong) -> jboolean {
 
 /// The media volume, 0 to 1, for plugins' sound stages.
 extern "system" fn set_volume(h: jlong, level: jfloat) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.engine.set_volume(level);
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| p.engine.set_volume(level)))
 }
 
 /// The sequence of the queue entry [`position_ms`] is in, which trails the player's current one as a song's
 /// ending is held for a mix; -1 when nothing plays yet or a jump is on its way.
 extern "system" fn heard_entry(h: jlong) -> jlong {
     nori_core::door::door_or(-1, || {
-        player(h).and_then(|p| p.engine.status_with(|s| s.seq.filter(|_| !s.switching))).map_or(-1, |s| s as jlong)
+        status(h, |s| s.seq.filter(|_| !s.switching)).flatten().map_or(-1, |s| s as jlong)
     })
 }
 
 /// Current playback position: the engine's reading extrapolated, or a pending jump's target.
 extern "system" fn position_ms(h: jlong) -> jlong {
     nori_core::door::door_or(0, || {
-        let Some(p) = player(h) else { return 0 };
+        let Some(p) = PLAYERS.get(h) else { return 0 };
         // Read in place: called every frame, and a status copy clones the song id.
         let (at, switching, now) = p.engine.status_with(|s| (s.at, s.switching, s.position_now()));
         p.shown_place(at, switching, now)
@@ -2000,7 +1830,7 @@ extern "system" fn position_ms(h: jlong) -> jlong {
 /// the engine to re-read its output when the reading is stale (`Status::screen_now`).
 pub(crate) extern "system" fn shown_ms(h: jlong, index: jint) -> jlong {
     nori_core::door::door_or(-1, || {
-        let Some(p) = player(h) else { return -1 };
+        let Some(p) = PLAYERS.get(h) else { return -1 };
         let (song, at, switching, (now, stale)) = p.engine.status_with(|s| (s.index, s.at, s.switching, s.screen_now()));
         if song.is_none_or(|i| i as jint != index) {
             return -1;
@@ -2014,11 +1844,7 @@ pub(crate) extern "system" fn shown_ms(h: jlong, index: jint) -> jlong {
 
 /// Screen coming back: re-read the output once.
 extern "system" fn look(h: jlong) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            look_now(&p);
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, look_now))
 }
 
 /// [`Engine::look`], at most once per `nori_player::heard::LOOK_AFTER_MS`.
@@ -2030,31 +1856,28 @@ fn look_now(p: &Player) {
     }
 }
 
+/// Read in place, without cloning the current song or holding the handle table lock.
+fn status<T>(h: jlong, read: impl FnOnce(&Status) -> T) -> Option<T> {
+    PLAYERS.get(h).map(|p| p.engine.status_with(read))
+}
+
 extern "system" fn waiting(h: jlong) -> jboolean {
-    nori_core::door::door_or(0, || {
-        player(h).is_some_and(|p| p.engine.status_with(|s| s.waiting)) as jboolean
-    })
+    nori_core::door::door_or(0, || status(h, |s| s.waiting).unwrap_or(false) as jboolean)
 }
 
 /// The device is on a network again: a song waiting for it is tried now.
 extern "system" fn network_back(h: jlong) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.engine.network_back();
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| p.engine.network_back()))
 }
 
 extern "system" fn mixing(h: jlong) -> jboolean {
-    nori_core::door::door_or(0, || {
-        player(h).is_some_and(|p| p.engine.status_with(|s| s.mixing)) as jboolean
-    })
+    nori_core::door::door_or(0, || status(h, |s| s.mixing).unwrap_or(false) as jboolean)
 }
 
 /// Outgoing queue index and song position in ms. A single status read across takeover.
 extern "system" fn mix_clock(h: jlong) -> jlong {
     nori_core::door::door_or(-1, || {
-        let clock = player(h).and_then(|p| p.engine.status_with(nori_engine::Status::mix_clock));
+        let clock = status(h, Status::mix_clock).flatten();
         clock.map_or(-1, |(index, ms)| ((index as jlong) << 32) | (ms.max(0) as u32 as jlong))
     })
 }
@@ -2063,8 +1886,8 @@ extern "system" fn mix_clock(h: jlong) -> jlong {
 /// shows another song (a switch's fade still heard).
 extern "system" fn mix_marks(h: jlong, index: jlong, duration_ms: jlong) -> jlong {
     nori_core::door::door_or(MixMarks::NONE.packed(), || {
-        let shown = |s: &nori_engine::Status| s.index.is_some_and(|i| i as jlong == index).then_some((s.mix_in_ms, s.mix_out));
-        let (mix_in, mix_out) = player(h).and_then(|p| p.engine.status_with(shown)).unwrap_or_default();
+        let shown = status(h, |s| s.index.is_some_and(|i| i as jlong == index).then_some((s.mix_in_ms, s.mix_out)));
+        let (mix_in, mix_out) = shown.flatten().unwrap_or_default();
         MixMarks::of(mix_in, mix_out, duration_ms).packed()
     })
 }
@@ -2079,9 +1902,7 @@ extern "system" fn mix_marks_of(in_ms: jlong, out_ms: jlong, duration_ms: jlong)
 
 /// The place still moves: playing and heard, or paused while the fade is still heard.
 extern "system" fn place_runs(h: jlong) -> jboolean {
-    nori_core::door::door_or(0, || {
-        player(h).is_some_and(|p| p.engine.status_with(|s| s.runs_now())) as jboolean
-    })
+    nori_core::door::door_or(0, || status(h, Status::runs_now).unwrap_or(false) as jboolean)
 }
 
 /// The engine supplies playback and Android reports volume changes separately. This must be
@@ -2090,22 +1911,18 @@ extern "system" fn remote_played(_: JNIEnv, _: JClass, h: jlong, remote: jlong) 
     nori_core::door::door(|| {
         // SAFETY: Kotlin passes `Remote.uniffiCloneHandle()`, once.
         let remote: Arc<nori_core::remote::Remote> = unsafe { crate::uniffi_object(remote) };
-        let Some(p) = player(h) else { return };
+        let Some(p) = PLAYERS.get(h) else { return };
         remote.played_read(|volume| p.engine.status_with(|s| nori_engine::core::playing(s, volume)));
     })
 }
 /// Whether the sound chain processes the samples.
 extern "system" fn chain_in(h: jlong) -> jboolean {
-    nori_core::door::door_or(0, || {
-        player(h).is_some_and(|p| p.engine.status_with(|s| s.chain())) as jboolean
-    })
+    nori_core::door::door_or(0, || status(h, Status::chain).unwrap_or(false) as jboolean)
 }
 
 /// `Status::pace`: song ms per real ms.
 extern "system" fn pace(h: jlong) -> f32 {
-    nori_core::door::door_or(1.0, || {
-        player(h).map_or(1.0, |p| p.engine.status_with(|s| s.pace))
-    })
+    nori_core::door::door_or(1.0, || status(h, |s| s.pace).unwrap_or(1.0))
 }
 
 /// Plays along with the jam whose guest `remote` is (a `Remote.uniffiCloneHandle()`, taken over) while
@@ -2114,7 +1931,7 @@ extern "system" fn follow(h: jlong, remote: jlong) {
     nori_core::door::door(|| {
         // SAFETY: Kotlin passes `Remote.uniffiCloneHandle()`, once.
         let remote: Arc<nori_core::remote::Remote> = unsafe { crate::uniffi_object(remote) };
-        let Some(p) = player(h) else { return };
+        let Some(p) = PLAYERS.get(h) else { return };
         remote.follow_with(Some(Arc::new(Along(Arc::downgrade(&p)))));
     })
 }
@@ -2128,7 +1945,7 @@ extern "system" fn sync_wakes(h: jlong, sync: jlong) {
             let sync: Arc<nori_core::sync::Syncing> = unsafe { crate::uniffi_object(sync) };
             Box::new(move || sync.woke()) as nori_engine::Woken
         });
-        if let Some(p) = player(h) {
+        if let Some(p) = PLAYERS.get(h) {
             p.engine.on_wake(woken);
         }
     })
@@ -2142,7 +1959,7 @@ extern "system" fn cast_to(h: jlong, plugins: jlong, covers: jlong) {
     nori_core::door::door(|| {
         // SAFETY: Kotlin passes `Plugins.uniffiCloneHandle()`, once.
         let plugins: Arc<nori_plugins::Plugins> = unsafe { crate::uniffi_object(plugins) };
-        let Some(p) = player(h) else { return };
+        let Some(p) = PLAYERS.get(h) else { return };
         let _ = p.plugins.set(plugins.clone());
         let player = Arc::downgrade(&p);
         plugins.set_cards(Box::new(move |to| {
@@ -2151,7 +1968,7 @@ extern "system" fn cast_to(h: jlong, plugins: jlong, covers: jlong) {
                 nori_plugins::Card::Sink(sink) => {
                     let current = p.current.clone();
                     let cover: nori_engine::core::CoverFile = Box::new(move |art, size| {
-                        let address = current.get()?.core().cover_address(art.to_string(), nori_core::covers::cover_rendition(size))?;
+                        let address = current.get()?.core().cover_address_for(art, nori_core::covers::cover_rendition(size))?;
                         let mut file = Vec::new();
                         crate::covers::kept(covers, &address, &mut file).then_some(file)
                     });
@@ -2159,7 +1976,7 @@ extern "system" fn cast_to(h: jlong, plugins: jlong, covers: jlong) {
                     let (out, offload) = nori_engine::cast::card(sink, Some(shows));
                     p.engine.set_card(out, offload, true)
                 }
-                nori_plugins::Card::Here => p.engine.set_card(Box::new(TrackOutput::new(Box::new(JavaOpener { bridge: p.bridge.clone(), quiet: p.quiet.clone(), sdk: p.sdk, shared: p.shared.clone(), narrow: false }), p.float, p.shared.clone())), None, false),
+                nori_plugins::Card::Here => p.engine.set_card(p.bridge.output(&p.shared), None, false),
                 nori_plugins::Card::Elsewhere { playing, position_ms } => p.engine.play_elsewhere(playing, position_ms.map(|ms| ms as i64)),
                 nori_plugins::Card::Back => p.engine.come_back(),
             }
@@ -2180,112 +1997,114 @@ impl nori_core::remote::Follower for Along {
 
 /// `Status::on_cpu`.
 extern "system" fn on_cpu(h: jlong) -> jboolean {
-    nori_core::door::door_or(0, || {
-        player(h).is_some_and(|p| p.engine.status_with(|s| s.on_cpu())) as jboolean
-    })
+    nori_core::door::door_or(0, || status(h, Status::on_cpu).unwrap_or(false) as jboolean)
 }
 
 /// Limiter gain reduction on the last buffer, dB.
 extern "system" fn gain_reduction_db(h: jlong) -> jfloat {
-    nori_core::door::door_or(0.0, || {
-        player(h).map_or(0.0, |p| p.engine.status_with(|s| s.gain_reduction_db))
-    })
+    nori_core::door::door_or(0.0, || status(h, |s| s.gain_reduction_db).unwrap_or(0.0))
 }
 
 /// Compressor gain reduction on the last buffer, dB.
 extern "system" fn compression_db(h: jlong) -> jfloat {
-    nori_core::door::door_or(0.0, || {
-        player(h).map_or(0.0, |p| p.engine.status_with(|s| s.compression_db))
-    })
+    nori_core::door::door_or(0.0, || status(h, |s| s.compression_db).unwrap_or(0.0))
 }
 
 /// The outputs play at `level` (0 to 1) of their own volume from their next volume or open on.
 extern "system" fn set_quiet(h: jlong, level: jfloat) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.quiet.0.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| p.bridge.quiet.store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed)))
 }
 
 extern "system" fn bytes_written(h: jlong) -> jlong {
-    nori_core::door::door_or(0, || {
-        player(h).map_or(0, |p| p.shared.bytes.load(Ordering::Relaxed) as jlong)
+    nori_core::door::door_or(0, || PLAYERS.get(h).map_or(0, |p| p.shared.bytes.load(Ordering::Relaxed) as jlong))
+}
+
+/// Kotlin sees the current position of a queue entry, or -1 if it has since gone.
+fn event_code(e: &Event, position: impl FnOnce(u64) -> Option<usize>) -> Option<(EventKind, i32, u64)> {
+    let place = |index: usize, seq: Option<u64>| match seq {
+        Some(seq) => position(seq).map_or(-1, |i| i as i32),
+        None => index as i32,
+    };
+    Some(match *e {
+        Event::State(state) => (EventKind::State, state as i32, 0),
+        Event::Song { index, seq, jumps, .. } => (EventKind::Song, place(index, seq), jumps),
+        Event::Looped { index, seq, jumps, .. } => (EventKind::Looped, place(index, seq), jumps),
+        // A seek or jump landed (Android asks for no periodic positions).
+        Event::Position { seek, jumps, .. } => (EventKind::Landed, seek.into(), jumps),
+        Event::OutputPlaying { playing, jumps, credit_ms } => (EventKind::OutputPlaying, if playing { credit_ms.clamp(0, i32::MAX as i64) as i32 } else { -1 }, jumps),
+        Event::Placed { index, .. } => (EventKind::Placed, index as i32, 0),
+        Event::Title(_) => (EventKind::Title, -1, 0),
+        Event::Error { .. } => (EventKind::Error, -1, 0),
+        Event::Stopped { plays } => (EventKind::Stopped, -1, plays),
+        Event::Bridge { plays } => (EventKind::Bridge, -1, plays),
+        Event::Focus { hold, plays } => (EventKind::Focus, hold_code(hold), plays),
+        Event::Buffering(on) => (EventKind::Buffering, on.into(), 0),
+        Event::Mixing(on) => (EventKind::Mixing, on.into(), 0),
+        Event::Mixes { .. } => (EventKind::Mixes, -1, 0),
+        Event::Waiting(on) => (EventKind::Waiting, on.into(), 0),
+        // -1: not following; else bit 0 the music plays there, bit 1 held here.
+        Event::Following(f) => (EventKind::Following, f.map_or(-1, |f| f.playing as i32 | (f.held as i32) << 1), 0),
+        Event::LongPause => (EventKind::LongPause, -1, 0),
+        Event::Awake(_) | Event::Left { .. } | Event::Output { .. } => return None,
     })
 }
 
-/// Next event as `kind << 32 | index` (state events: the state code), its text kept for [`event_text`];
-/// -1 when empty, after which the next event signals Kotlin again.
+/// Next event as `kind << 32 | index`; -1 when empty, after which the next event signals Kotlin again.
 extern "system" fn event(h: jlong) -> jlong {
     nori_core::door::door_or(-1, || {
-        let Some(p) = player(h) else { return -1 };
+        let Some(p) = PLAYERS.get(h) else { return -1 };
         let mut q = p.events.queue.lock();
-        // Drop stops and focus holds from before a play Kotlin has since asked for (`Engine::superseded`):
-        // Kotlin would show paused over music playing.
-        while let Some(&(kind, code, _, _, plays)) = q.front() {
-            let stop = match kind {
-                EVENT_STOPPED => Event::Stopped { plays },
-                EVENT_BRIDGE => Event::Bridge { plays },
-                EVENT_FOCUS => Event::Focus { hold: hold_of(code), plays },
-                _ => break,
-            };
-            if !p.engine.superseded(&stop) {
-                break;
+        while let Some(e) = q.pop_front() {
+            if p.engine.superseded(&e) {
+                log(&format!("{e:?} is from before the last play asked for: passed over"));
+                continue;
             }
-            log(&format!("{stop:?} is from before the last play asked for: passed over"));
-            q.pop_front();
+            let Some((kind, index, jumps)) = event_code(&e, |seq| p.queue.playlist(|q| q.index_of(seq))) else { continue };
+            *p.events.last.lock() = Some(e);
+            p.events.jumps.store(jumps as i64, Ordering::Relaxed);
+            return ((kind as i64) << 32) | (index as u32 as i64);
         }
-        match q.pop_front() {
-            Some((kind, index, seq, text, jumps)) => {
-                // Kotlin's queue is the core's as it is now: a song is where its entry is now (-1: gone).
-                let index = match seq {
-                    Some(s) => p.queue.playlist(|q| q.index_of(s)).map_or(-1, |i| i as i32),
-                    None => index,
-                };
-                *p.events.text.lock() = text;
-                p.events.jumps.store(jumps as i64, Ordering::Relaxed);
-                ((kind as i64) << 32) | (index as u32 as i64)
-            }
-            None => {
-                p.events.signalled.store(false, Ordering::Release);
-                -1
-            }
-        }
+        p.events.signalled.store(false, Ordering::Release);
+        -1
     })
 }
 
-/// Text of the last [`event`] (song id, error, output name). `@FastNative`: only the main thread takes
-/// this lock, and no Java is called.
+/// Text of the last [`event`]. Only Kotlin's main thread takes this lock.
 extern "system" fn event_text(env: JNIEnv, _: JClass, h: jlong) -> jstring {
     nori_core::door::door_or(std::ptr::null_mut(), || {
-        let Some(p) = player(h) else { return std::ptr::null_mut() };
-        let text = std::mem::take(&mut *p.events.text.lock());
+        let Some(p) = PLAYERS.get(h) else { return std::ptr::null_mut() };
+        let last = p.events.last.lock().take();
+        let text = match last {
+            Some(Event::Song { id, .. } | Event::Looped { id, .. }) => return java_string(&env, &id.text()),
+            Some(Event::Title(t)) => match t.picture {
+                Some(picture) => format!("{}\n{picture}", t.title),
+                None => t.title,
+            },
+            Some(Event::Error { id: Some(id), message, .. }) => format!("{id}: {message}"),
+            Some(Event::Error { message, .. }) => message,
+            _ => String::new(),
+        };
         java_string(&env, &text)
     })
 }
 
 /// Jump count of the last [`event`], so Kotlin can drop song events from before its latest jump.
 extern "system" fn event_jumps(h: jlong) -> jlong {
-    nori_core::door::door_or(0, || {
-        player(h).map_or(0, |p| p.events.jumps.load(Ordering::Relaxed))
-    })
+    nori_core::door::door_or(0, || PLAYERS.get(h).map_or(0, |p| p.events.jumps.load(Ordering::Relaxed)))
 }
 
 /// USB device attached (no offload) and bit-perfect DAC output.
 extern "system" fn set_output(h: jlong, usb: jboolean, bit_perfect: jboolean) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.shared.usb.store(usb != 0 || bit_perfect != 0, Ordering::Relaxed);
-            p.engine.set_output(OutputFacts { usb: usb != 0, bit_perfect: bit_perfect != 0 });
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| {
+        p.shared.usb.store(usb != 0 || bit_perfect != 0, Ordering::Relaxed);
+        p.engine.set_output(OutputFacts { usb: usb != 0, bit_perfect: bit_perfect != 0 });
+    }))
 }
 
 /// The offloaded track's `StreamEventCallback`: `kind` 0 `onDataRequest`, 1 `onPresentationEnded`,
 /// 2 `onTearDown`. Wakes the engine thread.
 extern "system" fn offload_event(h: jlong, kind: jint) {
-    nori_core::door::door(|| {
-        let Some(p) = player(h) else { return };
+    nori_core::door::door(|| PLAYERS.run(h, |p| {
         match kind {
             0 => {
                 p.offload.wants.store(true, Ordering::Release);
@@ -2299,53 +2118,44 @@ extern "system" fn offload_event(h: jlong, kind: jint) {
             _ => {}
         }
         p.offload.wake();
-    })
+    }))
 }
 
 extern "system" fn offloaded(h: jlong) -> jboolean {
-    nori_core::door::door_or(0, || {
-        player(h).is_some_and(|p| p.engine.status_with(|s| s.offloaded())) as jboolean
-    })
+    nori_core::door::door_or(0, || status(h, Status::offloaded).unwrap_or(false) as jboolean)
 }
 
 /// Whether settings and output allow offload.
 extern "system" fn offload_wanted(h: jlong) -> jboolean {
-    nori_core::door::door_or(0, || {
-        player(h).is_some_and(|p| p.engine.status_with(|s| s.offload_wanted)) as jboolean
-    })
+    nori_core::door::door_or(0, || status(h, |s| s.offload_wanted).unwrap_or(false) as jboolean)
 }
 
 /// `Status::pcm_why`: why playback is not offloaded; null while offloaded.
 extern "system" fn pcm_why(env: JNIEnv, _: JClass, h: jlong) -> jstring {
     nori_core::door::door_or(std::ptr::null_mut(), || {
-        match player(h).and_then(|p| p.engine.status_with(|s| s.pcm_why.clone())) {
-            Some(why) => java_string(&env, &why),
-            None => std::ptr::null_mut(),
-        }
+        status(h, |s| s.pcm_why.clone()).flatten().map_or(std::ptr::null_mut(), |why| java_string(&env, &why))
     })
 }
 
 /// Route changed: `kind` is `AudioDeviceInfo.TYPE_*`, `name` the product name.
 extern "system" fn device(env: JNIEnv, _: JClass, h: jlong, kind: jint, name: JString) {
-    nori_core::door::door(|| {
-        let Some(p) = player(h) else { return };
+    nori_core::door::door(|| PLAYERS.run(h, |p| {
         let name = crate::string(&env, &name).unwrap_or_default();
         p.shared.rerouted();
         let watch = p.shared.watch.lock();
         if let Some(watch) = &*watch {
             watch(Device { kind: nori_core::outputs::kind(kind), name });
         }
-    })
+    }))
 }
 
 /// What the engine holds in memory, for the perf report: `out` gets `[song loaders, their KB, those read
 /// from the disk, the beat model's KB]`.
 extern "system" fn memory(env: JNIEnv, _: JClass, h: jlong, out: JLongArray) {
-    nori_core::door::door(|| {
-        let Some(p) = player(h) else { return };
+    nori_core::door::door(|| PLAYERS.run(h, |p| {
         let songs = p.engine.held();
         let _ = env.set_long_array_region(&out, 0, &[songs.songs as jlong, (songs.bytes / 1024) as jlong, songs.on_disk as jlong, (p.analyses.model_bytes() / 1024) as jlong]);
-    })
+    }))
 }
 
 /// Actual file facts of the audible song when it is `(source, id)` and has opened: writes
@@ -2353,40 +2163,52 @@ extern "system" fn memory(env: JNIEnv, _: JClass, h: jlong, out: JLongArray) {
 /// `[suffix, content_type]`; null otherwise.
 extern "system" fn file_quality(mut env: JNIEnv, _: JClass, h: jlong, source: JString, id: JString, nums: JLongArray) -> jni::sys::jobjectArray {
     nori_core::door::door_or(std::ptr::null_mut(), || {
-        let Some(p) = player(h) else { return std::ptr::null_mut() };
-        let Some(id) = crate::string(&env, &id) else { return std::ptr::null_mut() };
-        let source = (!source.is_null()).then(|| crate::string(&env, &source)).flatten();
-        let key = ItemKey { source, id };
-        let Some(fq) = p.engine.file_quality_of(&key) else { return std::ptr::null_mut() };
-        if env.set_long_array_region(&nums, 0, &[fq.bit_rate as jlong, fq.size as jlong, fq.sampling_rate as jlong, fq.bit_depth as jlong, fq.channel_count as jlong]).is_err() {
-            cleared(&mut env);
-            return std::ptr::null_mut();
-        }
-        let Ok(string_class) = env.find_class("java/lang/String") else {
-            cleared(&mut env);
-            return std::ptr::null_mut();
-        };
-        let Ok(out) = env.new_object_array(2, string_class, JObject::null()) else {
-            cleared(&mut env);
-            return std::ptr::null_mut();
-        };
-        for (i, text) in [&fq.suffix, &fq.content_type].into_iter().enumerate() {
-            let Ok(s) = env.new_string(text) else {
+        let Some(p) = PLAYERS.get(h) else { return std::ptr::null_mut() };
+        let Some(fq) = crate::item_key(&env, &source, &id).and_then(|key| p.engine.file_quality_of(&key)) else { return std::ptr::null_mut() };
+        let facts = [fq.bit_rate as jlong, fq.size as jlong, fq.sampling_rate as jlong, fq.bit_depth as jlong, fq.channel_count as jlong];
+        env.set_long_array_region(&nums, 0, &facts)
+            .and_then(|_| crate::java_strings(&mut env, &[fq.suffix, fq.content_type]))
+            .unwrap_or_else(|_| {
                 cleared(&mut env);
-                return std::ptr::null_mut();
-            };
-            if env.set_object_array_element(&out, i as i32, s).is_err() {
-                cleared(&mut env);
-                return std::ptr::null_mut();
-            }
-        }
-        out.into_raw()
+                std::ptr::null_mut()
+            })
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_callback_uses_the_released_players_defaults() {
+        play(-1);
+        assert_eq!(shown_ms(-1, 0), -1);
+        assert_eq!(event(-1), -1);
+        assert_eq!(pace(-1), 1.0);
+    }
+
+    #[test]
+    fn song_events_follow_the_entry_even_when_two_ids_match() {
+        let code = |e| {
+            let (kind, index, jumps) = event_code(&e, |seq| (seq == 73).then_some(4)).unwrap();
+            (kind as i32, index, jumps)
+        };
+        // Transport.kt reads EngineState by ordinal.
+        use nori_engine::State;
+        for (i, state) in [State::Idle, State::Playing, State::Paused, State::Ended].into_iter().enumerate() {
+            assert_eq!(code(Event::State(state)), (0, i as i32, 0));
+        }
+        let song = |seq| Event::Song { seq: Some(seq), id: ItemKey::own("same"), index: 2, jumps: 9 };
+        assert_eq!(code(song(73)), (1, 4, 9));
+        assert_eq!(code(song(74)), (1, -1, 9));
+        let looped = Event::Looped { seq: None, id: ItemKey::own("same"), index: 3, jumps: 10 };
+        assert_eq!(code(looped), (6, 3, 10));
+        assert_eq!(code(Event::Focus { hold: Hold::Lost, plays: 41 }), (15, 2, 41));
+        assert_eq!(code(Event::Position { index: 2, ms: 5, jumps: 11, seek: true }), (11, 1, 11));
+        let output = |playing, credit_ms| Event::OutputPlaying { playing, jumps: 12, credit_ms };
+        assert_eq!(code(output(true, i64::MAX)), (17, i32::MAX, 12));
+        assert_eq!(code(output(false, 40)), (17, -1, 12), "stopped, not no credit");
+    }
 
     #[test]
     fn offload_support_decodes_like_media3() {

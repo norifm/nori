@@ -3,6 +3,7 @@
 //! that names a song is matched on title, artist and length, so a service that changes shows up as a
 //! miss or a failure, never as another song's words. Which to ask and whose answer wins is race.rs's.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 use nori_time::Instant;
@@ -73,13 +74,13 @@ fn enc(v: &str) -> String {
 
 /// `title_key=<cleaned title>&artist_key=<artist>`, then the album and length under their keys when the
 /// song has them and the service takes them.
-fn song_query(song: &Song, title_key: &str, artist_key: &str, album_key: Option<&str>, duration_key: Option<&str>) -> String {
+fn song_query(song: &Song, title_key: &str, artist_key: &str, album_key: Option<&str>, duration_key: &str) -> String {
     let mut q = format!("{title_key}={}&{artist_key}={}", enc(&clean(&song.title)), enc(&song.artist));
     if let Some(k) = album_key.filter(|_| !song.album.trim().is_empty()) {
         q.push_str(&format!("&{k}={}", enc(&song.album)));
     }
-    if let Some(k) = duration_key.filter(|_| song.duration > 0) {
-        q.push_str(&format!("&{k}={}", song.duration));
+    if song.duration > 0 {
+        q.push_str(&format!("&{duration_key}={}", song.duration));
     }
     q
 }
@@ -197,25 +198,17 @@ fn parse(body: &str) -> Asked<Value> {
 /// A lookup with its error sorted: a 404 is a miss, no answer in time is unreachable, anything else a
 /// failure (logged).
 fn settle(service: LyricsService, r: Asked<Lookup>) -> Lookup {
-    match r {
-        Ok(l) => l,
-        Err(Fail::Status(404)) => Lookup::Missing,
+    let (result, why) = match r {
+        Ok(l) => return l,
+        Err(Fail::Status(404)) => return Lookup::Missing,
         // A slow network uses up a service's time as a slow service does: asked again next time.
-        Err(e @ (Fail::Unreachable | Fail::Late)) => {
-            let why = if matches!(e, Fail::Late) { "out of time" } else { "unreachable" };
-            alog::info(&format!("{} lyrics failed: {why}", service.name()));
-            Lookup::Unreachable
-        }
-        Err(e) => {
-            let why = match e {
-                Fail::Status(status) => HttpStatus(status).to_string(),
-                Fail::Shape(what) => what,
-                Fail::Unreachable | Fail::Late => unreachable!("settled above"),
-            };
-            alog::info(&format!("{} lyrics failed: {why}", service.name()));
-            Lookup::Failed
-        }
-    }
+        Err(Fail::Unreachable) => (Lookup::Unreachable, Cow::Borrowed("unreachable")),
+        Err(Fail::Late) => (Lookup::Unreachable, Cow::Borrowed("out of time")),
+        Err(Fail::Status(status)) => (Lookup::Failed, Cow::Owned(HttpStatus(status).to_string())),
+        Err(Fail::Shape(what)) => (Lookup::Failed, Cow::Owned(what)),
+    };
+    alog::info(&format!("{} lyrics failed: {why}", service.name()));
+    result
 }
 
 /// Found, or a miss when there are no lines.
@@ -230,11 +223,11 @@ fn found(l: Lyrics, named: Named) -> Lookup {
 // ---- reading answers and matching them -----------------------------------------------------------------
 
 /// A field as text: a string, or a number written out; empty when missing.
-pub(crate) fn str_of<'v>(o: &'v Value, k: &str) -> std::borrow::Cow<'v, str> {
+pub(crate) fn str_of<'v>(o: &'v Value, k: &str) -> Cow<'v, str> {
     match o.get(k) {
-        Some(Value::String(v)) => std::borrow::Cow::Borrowed(v),
-        Some(Value::Number(n)) => std::borrow::Cow::Owned(n.to_string()),
-        _ => std::borrow::Cow::Borrowed(""),
+        Some(Value::String(v)) => Cow::Borrowed(v),
+        Some(Value::Number(n)) => Cow::Owned(n.to_string()),
+        _ => Cow::Borrowed(""),
     }
 }
 
@@ -245,11 +238,7 @@ pub(crate) fn text<'v>(o: &'v Value, k: &str) -> Option<&'v str> {
 
 /// A number field, as a number or a numeric string; 0 when missing.
 pub(crate) fn num(o: &Value, k: &str) -> f64 {
-    match o.get(k) {
-        Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
-        Some(Value::String(v)) => v.trim().parse().unwrap_or(0.0),
-        _ => 0.0,
-    }
+    o.get(k).and_then(answers::number).unwrap_or(0.0)
 }
 
 /// A flag field, as a bool or "true".
@@ -353,21 +342,15 @@ fn names_this(meta: &Value, song: &Song) -> bool {
     title_fits || (artist_fits && !(latin(named.unwrap_or_default()) && latin(&song.title)))
 }
 
-/// Each once, in the order first seen.
-fn distinct<T: Clone + Eq + std::hash::Hash>(v: impl IntoIterator<Item = T>) -> Vec<T> {
-    let mut seen = HashSet::new();
-    v.into_iter().filter(|x| seen.insert(x.clone())).collect()
-}
-
 // ---- the services ---------------------------------------------------------------------------------------
 
 /// Asks `service` about `song`.
 pub async fn ask(service: LyricsService, a: &Ask<'_>, song: &Song) -> Lookup {
     let keys = a.lookup;
     let r = match service {
-        LyricsService::Lrclib => return lrclib(a, song).await,
+        LyricsService::Lrclib => lrclib(a, song).await,
         LyricsService::Binilyrics => bini_lyrics(a, song).await,
-        LyricsService::BetterLyrics => better_lyrics(a, song, "/getLyrics", &keys.better_lyrics_key).await,
+        LyricsService::BetterLyrics => better_lyrics(a, song, &keys.better_lyrics_key).await,
         LyricsService::Paxsenix => paxsenix(a, song).await,
         LyricsService::PaxsenixSpotify => paxsenix_spotify(a, song, &keys.paxsenix_key).await,
         LyricsService::PaxsenixMusixmatch => paxsenix_musixmatch(a, song, &keys.paxsenix_key).await,
@@ -382,49 +365,38 @@ pub async fn ask(service: LyricsService, a: &Ask<'_>, song: &Song) -> Lookup {
 
 /// LRCLIB: the exact lookup first (LRCLIB matches the length itself), whose synced hit is the answer;
 /// otherwise a search, ranked by closeness of length as every service's is, the finest timing first.
-async fn lrclib(a: &Ask<'_>, song: &Song) -> Lookup {
+async fn lrclib(a: &Ask<'_>, song: &Song) -> Asked<Lookup> {
     let title = clean(&song.title);
-    // "Not found" is a 404: an answer, not a failure.
-    let exact = match a.fetch(&lrclib::get_url(song, &title), &[], None, REQUEST_MS).await {
-        Ok((404, _)) => None,
-        Ok((status, _)) if !(200..300).contains(&status) => return settle(LyricsService::Lrclib, Err(Fail::Status(status))),
-        Ok((_, b)) => match parse(&b) {
-            Ok(o) if o.is_object() => Some(o),
-            Ok(_) => return settle(LyricsService::Lrclib, Err(shape("not an object"))),
-            Err(e) => return settle(LyricsService::Lrclib, Err(e)),
-        },
-        Err(e) => return settle(LyricsService::Lrclib, Err(e)),
+    let exact = match a.get_json(&lrclib::get_url(song, &title), &[]).await {
+        Ok(o) if o.is_object() => lrclib::pick(&o).map_or(Lookup::Missing, |l| Lookup::Found(l, named_in(&o))),
+        Ok(_) => return Err(shape("not an object")),
+        Err(Fail::Status(404)) => Lookup::Missing,
+        Err(e) => return Err(e),
     };
-    let exact_hit = exact.and_then(|o| lrclib::pick(&o).map(|l| (l, named_in(&o))));
-    if let Some((hit, n)) = exact_hit.as_ref().filter(|h| h.0.synced) {
-        return Lookup::Found(hit.clone(), n.clone());
+    if matches!(&exact, Lookup::Found(l, _) if l.synced) {
+        return Ok(exact);
     }
+    // Search reads a list even on an error status. Plain exact lyrics survive a failed search.
     let hits = match a.fetch(&lrclib::search_url(song, &title), &[], None, REQUEST_MS).await.and_then(|(_, b)| parse(&b)) {
         Ok(Value::Array(v)) => v,
-        other => {
-            if let Some((hit, n)) = exact_hit {
-                return Lookup::Found(hit, n);
-            }
-            return settle(LyricsService::Lrclib, other.and(Err(shape("not an array"))));
-        }
+        _ if matches!(exact, Lookup::Found(..)) => return Ok(exact),
+        Ok(_) => return Err(shape("not an array")),
+        Err(e) => return Err(e),
     };
     let fitting = hits.iter().filter(|o| o.is_object() && same_length(num(o, "duration"), song)).collect();
-    let mut picked: Vec<(Lyrics, Named)> = closest_first(song, fitting, |o| num(o, "duration")).into_iter().filter_map(|o| lrclib::pick(o).map(|l| (l, named_in(o)))).collect();
-    // Stable: alike timing keeps the closest first.
-    picked.sort_by_key(|(l, _)| std::cmp::Reverse(formats::timing(l)));
-    let best = picked.into_iter().next();
-    match (best, exact_hit) {
-        (Some((b, n)), None) => Lookup::Found(b, n),
-        (Some((b, n)), Some(_)) if b.synced => Lookup::Found(b, n),
-        (_, Some((e, n))) => Lookup::Found(e, n),
-        (None, None) => Lookup::Missing,
-    }
+    let best = closest_first(song, fitting, |o| num(o, "duration")).into_iter()
+        .filter_map(|o| Some((lrclib::pick(o)?, o)))
+        .min_by_key(|(l, _)| std::cmp::Reverse(formats::timing(l)));
+    Ok(match best {
+        Some((l, o)) if l.synced || matches!(exact, Lookup::Missing) => Lookup::Found(l, named_in(o)),
+        _ => exact,
+    })
 }
 
 /// Unison: an open database (ODbL) of listener-timed lyrics; one request, matched on length by Unison.
 /// An entry is TTML (word by word), LRC or plain text.
 async fn unison(a: &Ask<'_>, song: &Song) -> Asked<Lookup> {
-    let url = format!("https://unison.boidu.dev/lyrics?{}", song_query(song, "song", "artist", Some("album"), Some("duration")));
+    let url = format!("https://unison.boidu.dev/lyrics?{}", song_query(song, "song", "artist", Some("album"), "duration"));
     let o = a.get_json(&url, &[]).await?;
     if o.get("success").is_none() {
         return Err(shape("no success flag"));
@@ -459,8 +431,8 @@ async fn netease(a: &Ask<'_>, song: &Song) -> Asked<Lookup> {
         if truthy(&l, "pureMusic") || truthy(&l, "nolyric") {
             continue;
         }
-        let part = |k: &str| l.get(k).and_then(|p| text(p, "lyric")).unwrap_or_default().to_string();
-        let words = formats::from_netease(&part("yrc"), &part("lrc"), &song.title);
+        let part = |k: &str| l.get(k).and_then(|p| text(p, "lyric")).unwrap_or_default();
+        let words = formats::from_netease(part("yrc"), part("lrc"), &song.title);
         if !words.lines.is_empty() {
             let album = hit.get("album").map(|a| str_of(a, "name").into_owned()).unwrap_or_default();
             let artist = names(hit, "artists").into_iter().next().unwrap_or_default();
@@ -506,7 +478,7 @@ async fn kugou(a: &Ask<'_>, song: &Song) -> Asked<Lookup> {
 /// the first result that fits the song.
 async fn bini_lyrics(a: &Ask<'_>, song: &Song) -> Asked<Lookup> {
     let title = clean(&song.title);
-    let url = format!("https://lyrics-api.binimum.org/?{}", song_query(song, "track", "artist", Some("album"), Some("duration")));
+    let url = format!("https://lyrics-api.binimum.org/?{}", song_query(song, "track", "artist", Some("album"), "duration"));
     let o = a.get_json(&url, &[]).await?;
     // A miss is a 404 or an empty list; no list is an unknown shape.
     let results = list(&o, "results").ok_or_else(|| shape("no results"))?;
@@ -524,12 +496,12 @@ const BETTER_LYRICS_HOSTS: [&str; 2] = ["https://api.betterlyrics.org", "https:/
 
 /// BetterLyrics: Apple Music's TTML (`/getLyrics`).
 /// A song not stored yet needs a key; without one its 401 is a miss (race.rs keys the cache on the key).
-async fn better_lyrics(a: &Ask<'_>, song: &Song, path: &str, key: &str) -> Asked<Lookup> {
-    let query = song_query(song, "s", "a", Some("al"), Some("d"));
-    let headers: Vec<(&str, &str)> = if key.is_empty() { Vec::new() } else { vec![("X-API-Key", key)] };
+async fn better_lyrics(a: &Ask<'_>, song: &Song, key: &str) -> Asked<Lookup> {
+    let query = song_query(song, "s", "a", Some("al"), "d");
+    let header = (!key.is_empty()).then_some(("X-API-Key", key));
     let mut answer = Err(Fail::Unreachable);
     for host in BETTER_LYRICS_HOSTS {
-        answer = a.get(&format!("{host}{path}?{query}"), &headers).await;
+        answer = a.get(&format!("{host}/getLyrics?{query}"), header.as_slice()).await;
         if !matches!(answer, Err(Fail::Unreachable)) {
             break;
         }
@@ -547,15 +519,16 @@ async fn paxsenix(a: &Ask<'_>, song: &Song) -> Asked<Lookup> {
     let o = a.get_json(&search, &[]).await?;
     let results = list(&o, "results").ok_or_else(|| shape("no results"))?;
     let hits = closest_first(song, results.iter().filter(|x| fits(song, &title, &str_of(x, "trackName"), &str_of(x, "artistName"), num(x, "trackTimeMillis"))).collect(), |x| num(x, "trackTimeMillis"));
-    for id in distinct(hits.iter().map(|x| num(x, "trackId") as i64).filter(|id| *id > 0)).into_iter().take(2) {
+    let mut seen = HashSet::new();
+    let tracks = hits.into_iter().map(|hit| (num(hit, "trackId") as i64, hit));
+    for (id, hit) in tracks.filter(|(id, _)| *id > 0 && seen.insert(*id)).take(2) {
         let body = match a.get(&format!("https://lyrics.paxsenix.org/apple-music/lyrics?id={id}&ttml=true"), &[]).await {
             Err(Fail::Status(404)) => continue,
             other => other?,
         };
         let words = answers::from_provider(&body, &song.title);
         if !words.lines.is_empty() {
-            let named = hits.iter().find(|x| num(x, "trackId") as i64 == id).map_or_else(Named::default, |x| named_in(x));
-            return Ok(Lookup::Found(words, named));
+            return Ok(Lookup::Found(words, named_in(hit)));
         }
     }
     Ok(Lookup::Missing)
@@ -582,11 +555,12 @@ async fn paxsenix_spotify(a: &Ask<'_>, song: &Song, key: &str) -> Asked<Lookup> 
     let title = clean(&song.title);
     let search = a.send(&format!("{PAXSENIX_API}/spotify/search?q={}", enc(&format!("{title} {}", song.artist))), &headers, None, PAXSENIX_REQUEST_MS).await?;
     let tracks = closest_first(song, answers::found_tracks(&search).into_iter().filter(|t| fits(song, &title, &t.title, &t.artist, t.duration_ms as f64)).collect(), |t| t.duration_ms as f64);
-    for id in distinct(tracks.iter().map(|t| t.id.clone())).into_iter().take(2) {
-        let body = a.send(&format!("{PAXSENIX_API}/lyrics/spotify?id={}", enc(&id)), &headers, None, PAXSENIX_REQUEST_MS).await?;
+    let mut seen = HashSet::new();
+    for t in tracks.iter().filter(|t| seen.insert(&t.id)).take(2) {
+        let body = a.send(&format!("{PAXSENIX_API}/lyrics/spotify?id={}", enc(&t.id)), &headers, None, PAXSENIX_REQUEST_MS).await?;
         let words = answers::from_provider(&body, &song.title);
         if !words.lines.is_empty() {
-            let named = tracks.iter().find(|t| t.id == id).map_or_else(Named::default, |t| Named::new(&t.title, &t.artist, "", t.duration_ms as f64 / 1000.0));
+            let named = Named::new(&t.title, &t.artist, "", t.duration_ms as f64 / 1000.0);
             return Ok(Lookup::Found(words, named));
         }
     }
@@ -599,7 +573,7 @@ async fn paxsenix_musixmatch(a: &Ask<'_>, song: &Song, key: &str) -> Asked<Looku
         return Err(shape("no key"));
     }
     let auth = bearer(key);
-    let url = format!("{PAXSENIX_API}/lyrics/musixmatch?{}", song_query(song, "t", "a", None, Some("d")));
+    let url = format!("{PAXSENIX_API}/lyrics/musixmatch?{}", song_query(song, "t", "a", None, "d"));
     let body = a.send(&url, &paxsenix_headers(&auth), None, PAXSENIX_REQUEST_MS).await?;
     Ok(found(answers::from_provider(&body, &song.title), Named::default()))
 }
@@ -617,7 +591,7 @@ const LYRICS_PLUS_HOSTS: [&str; 6] = [
 /// LyricsPlus (YouLy+'s backend): the server that answered last alone, then the others together, the
 /// first real answer winning. A miss needs two servers saying so: one server's miss can be its own trouble.
 async fn lyrics_plus(a: &Ask<'_>, song: &Song) -> Lookup {
-    let query = song_query(song, "title", "artist", Some("album"), Some("duration"));
+    let query = song_query(song, "title", "artist", Some("album"), "duration");
     let (mut misses, mut reached) = (0, false);
     let first = *a.shared.memory.lyrics_plus_host.lock();
     if let Some(host) = first {
@@ -926,6 +900,15 @@ pub(crate) mod tests {
         web.answer("https://music.163.com/api/search/get", 200, r#"{"code": -460, "message": "Cheating"}"#);
         assert_eq!(asking(&web, LyricsService::Netease), Lookup::Failed, "a refusal is not a miss");
 
+        let web = Web::default();
+        let hits = [7, 7, 8, 9].map(|id| json!({"trackId": id, "trackName": "Glass Harbour", "artistName": "The Lanterns", "trackTimeMillis": 239_000}));
+        web.answer("https://itunes.apple.com/search", 200, &json!({"results": hits}).to_string());
+        web.answer("https://lyrics.paxsenix.org/apple-music/lyrics", 404, "");
+        assert_eq!(asking(&web, LyricsService::Paxsenix), Lookup::Missing);
+        let sent = web.asked();
+        assert_eq!(sent.len(), 3, "one search and two distinct tracks");
+        assert!(sent[1].contains("id=7&") && sent[2].contains("id=8&"));
+
         // Paxsenix key is required and sent as bearer.
         let web = Web::default();
         assert_eq!(asking(&web, LyricsService::PaxsenixMusixmatch), Lookup::Failed);
@@ -965,6 +948,10 @@ pub(crate) mod tests {
         let Lookup::Found(l, _) = asking(&web, LyricsService::Lrclib) else { panic!("found") };
         assert!(l.word_timed);
         assert!(web.asked()[0].contains("track_name=Glass+Harbour&"), "the title cleaned");
+        let web = Web::default();
+        web.answer("https://lrclib.net/api/get", 200, r#"{"plainLyrics":"exact hit"}"#);
+        web.answer("https://lrclib.net/api/search", 503, "busy");
+        assert!(matches!(asking(&web, LyricsService::Lrclib), Lookup::Found(l, _) if l.lines[0].text == "exact hit"));
         let web = Web::default();
         assert_eq!(asking(&web, LyricsService::Lrclib), Lookup::Unreachable, "nothing answers");
         let web = Web::default();

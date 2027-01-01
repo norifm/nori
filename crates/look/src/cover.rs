@@ -75,7 +75,7 @@ fn dark_page(hsl: [f32; 3], chroma: f32, ok: &Oklab) -> u32 {
 }
 
 /// Binary search between a value that is `ok` and one that is not (12 steps, ~0.001): the last `ok`.
-fn bisect(mut good: f32, mut bad: f32, ok: impl Fn(f32) -> bool) -> f32 {
+pub(crate) fn bisect(mut good: f32, mut bad: f32, ok: impl Fn(f32) -> bool) -> f32 {
     for _ in 0..12 {
         let mid = (good + bad) / 2.0;
         if ok(mid) {
@@ -202,8 +202,11 @@ fn wash_of(pixels: &[u32], w: usize, h: usize, background: u32, on: u32, paper: 
     let dark = on == WHITE;
     let mut px = scale_bilinear(pixels, w, h, WASH, WASH);
     // Five passes: at three, strong central shapes still showed.
+    let mut tmp = [0; WASH * WASH];
     for _ in 0..5 {
-        blur(&mut px);
+        blur::<WASH>(&mut px, &mut tmp, |a, b, c| {
+            rgb((red(a) + red(b) + red(c)) / 3, (green(a) + green(b) + green(c)) / 3, (blue(a) + blue(b) + blue(c)) / 3)
+        });
     }
     let page_hsl = color_to_hsl(background);
     let mut mean_l = 0f32;
@@ -212,21 +215,10 @@ fn wash_of(pixels: &[u32], w: usize, h: usize, background: u32, on: u32, paper: 
     }
     mean_l /= px.len() as f32;
     // Max lightness deviation from the page (0.11 keeps white text at about 5:1 on dark pages).
-    let spread = if paper {
-        0.04
-    } else if dark {
-        0.11
-    } else {
-        0.055
-    };
-    let pull = if dark && !paper { 1.0 } else { 0.85 };
-    let max_sat = if ink_or_paper {
-        0.04
-    } else if dark {
-        0.62
-    } else {
-        0.40
-    };
+    let spread = if paper { 0.04 } else if dark { 0.11 } else { 0.055 };
+    let (pull, max_sat) = if dark { (1.0, 0.62) } else { (0.85, 0.40) };
+    // A darker band below the sleeve shows on ink pages.
+    let floor = if ink { page_hsl[2] } else { page_hsl[2] - spread };
     let mute = if ink_or_paper { 0.78 } else { MUTE };
     let on_l1 = calculate_luminance(on) + 0.05;
     for p in px.iter_mut() {
@@ -238,8 +230,6 @@ fn wash_of(pixels: &[u32], w: usize, h: usize, background: u32, on: u32, paper: 
         } else {
             hsl[1] = (hsl[1] * pull).min(max_sat);
         }
-        // On ink pages never go darker than the page (it showed as a darker band under the sleeve).
-        let floor = if ink { page_hsl[2] } else { page_hsl[2] - spread };
         hsl[2] = (page_hsl[2] + (hsl[2] - mean_l) * spread * 2.5).max(floor).min(page_hsl[2] + spread).clamp(0.0, 1.0);
         // Mostly back to the page colour so distinct hue regions read as a glow, not patches.
         *p = blend_argb(hsl_to_color(hsl), background, mute);
@@ -250,13 +240,10 @@ fn wash_of(pixels: &[u32], w: usize, h: usize, background: u32, on: u32, paper: 
     }
     let first = ((WASH as f32 * (1.0 - SAMPLE_SHARE)) as usize).min(WASH - 1);
     let (mut r, mut g, mut b) = (0f32, 0f32, 0f32);
-    for y in first..WASH {
-        for x in 0..WASH {
-            let p = px[y * WASH + x];
-            r += red(p) as f32;
-            g += green(p) as f32;
-            b += blue(p) as f32;
-        }
+    for &p in &px[first * WASH..] {
+        r += red(p) as f32;
+        g += green(p) as f32;
+        b += blue(p) as f32;
     }
     let n = ((WASH - first) * WASH * 255) as f32;
     let grid: Vec<[f32; 3]> = px.iter().map(|&p| [red(p), green(p), blue(p)].map(|v| v as f32)).collect();
@@ -336,10 +323,9 @@ pub(crate) fn smooth(grid: &[[f32; 3]]) -> Vec<u32> {
         }
     }
     let mut tmp = vec![0f32; n * n];
-    for _ in 0..2 {
-        box_blur(&mut r, &mut tmp, n);
-        box_blur(&mut g, &mut tmp, n);
-        box_blur(&mut b, &mut tmp, n);
+    for channel in [&mut r, &mut g, &mut b] {
+        box_blur(channel, &mut tmp);
+        box_blur(channel, &mut tmp);
     }
     // Fixed seed: deterministic texture per cover.
     let mut noise = JavaRandom::new(0x5EED);
@@ -353,14 +339,17 @@ pub(crate) fn smooth(grid: &[[f32; 3]]) -> Vec<u32> {
     out
 }
 
-/// Separable radius-2 box blur of an n x n channel, in place, reusing scratch `tmp`.
-fn box_blur(c: &mut [f32], tmp: &mut [f32], n: usize) {
+/// Separable radius-2 box blur of one wash channel, in place, reusing scratch `tmp`.
+fn box_blur(c: &mut [f32], tmp: &mut [f32]) {
     // Five taps, summed in one order everywhere; only the two at each end are clamped.
     #[inline(always)]
     fn five(a: f32, b: f32, m: f32, d: f32, e: f32) -> f32 {
         (a + b + m + d + e) / 5.0
     }
-    for (row, out) in c.chunks_exact(n).zip(tmp.chunks_exact_mut(n)) {
+    let rows = c.as_chunks_mut::<WASH_OUT>().0;
+    let tmp = tmp.as_chunks_mut::<WASH_OUT>().0;
+    let n = WASH_OUT;
+    for (row, out) in rows.iter().zip(tmp.iter_mut()) {
         out[0] = five(row[0], row[0], row[0], row[1], row[2]);
         out[1] = five(row[0], row[0], row[1], row[2], row[3]);
         for x in 2..n - 2 {
@@ -369,44 +358,32 @@ fn box_blur(c: &mut [f32], tmp: &mut [f32], n: usize) {
         out[n - 2] = five(row[n - 4], row[n - 3], row[n - 2], row[n - 1], row[n - 1]);
         out[n - 1] = five(row[n - 3], row[n - 2], row[n - 1], row[n - 1], row[n - 1]);
     }
-    for y in 0..n {
-        let clamp = |v: isize| v.clamp(0, n as isize - 1) as usize;
-        let line = |v: isize| {
-            let r = clamp(v);
-            &tmp[r * n..(r + 1) * n]
-        };
-        let yi = y as isize;
-        let (a, b, m, d, e) = (line(yi - 2), line(yi - 1), line(yi), line(yi + 1), line(yi + 2));
-        let out = &mut c[y * n..(y + 1) * n];
+    for (y, out) in rows.iter_mut().enumerate() {
+        let line = |dy| &tmp[y.saturating_add_signed(dy).min(n - 1)];
+        let (a, b, m, d, e) = (line(-2), line(-1), line(0), line(1), line(2));
         for x in 0..n {
             out[x] = five(a[x], b[x], m[x], d[x], e[x]);
         }
     }
 }
 
-/// Separable 3-tap box blur of the [`WASH`] grid: horizontally into a stack buffer, vertically back.
-fn blur(px: &mut [u32]) {
-    let mut out = [0u32; WASH * WASH];
-    #[inline(always)]
-    fn avg3(a: u32, b: u32, c: u32) -> u32 {
-        rgb((red(a) + red(b) + red(c)) / 3, (green(a) + green(b) + green(c)) / 3, (blue(a) + blue(b) + blue(c)) / 3)
-    }
-    for y in 0..WASH {
-        let row = &px[y * WASH..(y + 1) * WASH];
-        let dst = &mut out[y * WASH..(y + 1) * WASH];
-        dst[0] = avg3(row[0], row[0], row[1]);
-        for x in 1..WASH - 1 {
-            dst[x] = avg3(row[x - 1], row[x], row[x + 1]);
+/// One separable three-tap pass on a square grid, clamping the first and last samples.
+fn blur<const N: usize>(px: &mut [u32], tmp: &mut [u32], sample: impl Fn(u32, u32, u32) -> u32) {
+    let rows = px.as_chunks_mut::<N>().0;
+    let tmp = tmp.as_chunks_mut::<N>().0;
+    for (row, dst) in rows.iter().zip(tmp.iter_mut()) {
+        dst[0] = sample(row[0], row[0], row[1]);
+        for x in 1..N - 1 {
+            dst[x] = sample(row[x - 1], row[x], row[x + 1]);
         }
-        dst[WASH - 1] = avg3(row[WASH - 2], row[WASH - 1], row[WASH - 1]);
+        dst[N - 1] = sample(row[N - 2], row[N - 1], row[N - 1]);
     }
-    for y in 0..WASH {
-        let r0 = &out[y.saturating_sub(1) * WASH..][..WASH];
-        let r1 = &out[y * WASH..][..WASH];
-        let r2 = &out[(y + 1).min(WASH - 1) * WASH..][..WASH];
-        let dst = &mut px[y * WASH..(y + 1) * WASH];
-        for x in 0..WASH {
-            dst[x] = avg3(r0[x], r1[x], r2[x]);
+    for (y, dst) in rows.iter_mut().enumerate() {
+        let r0 = &tmp[y.saturating_sub(1)];
+        let r1 = &tmp[y];
+        let r2 = &tmp[(y + 1).min(N - 1)];
+        for x in 0..N {
+            dst[x] = sample(r0[x], r1[x], r2[x]);
         }
     }
 }
@@ -443,115 +420,110 @@ fn dominant(pixels: &[u32], w: usize, h: usize, fallback: u32, ok: &Oklab) -> u3
     }
     let (cols, rows) = (w.min(CELLS), h.min(CELLS));
     let mut weight = [0f32; HUES + 2];
-    let (mut paper, mut ink, mut total) = (0f32, 0f32, 0f32);
-    // Unweighted coloured-cell counts per hue, comparable with the paper and ink counts.
+    let (mut paper, mut ink) = (0f32, 0f32);
+    // Unweighted vivid-cell counts per hue, comparable with the paper and ink counts.
     let mut coloured = [0f32; HUES];
-    // Hue bucket per cell (-1: none), to tell solid fields from lines.
-    let mut grid = [-1i8; CELLS * CELLS];
+    let mut grid = [-1i8; CELLS * CELLS]; // Only vivid cells have a hue here.
     for gy in 0..rows {
         let (y0, y1) = (gy * h / rows, (gy + 1) * h / rows);
         for gx in 0..cols {
             let (x0, x1) = (gx * w / cols, (gx + 1) * w / cols);
-            let px = mean_rgb_rect(pixels, w, x0, x1, y0, y1);
-            let Vote { bucket, black, white, colour } = vote(px, ok);
-            total += 1.0;
-            if black {
-                ink += 1.0;
-            }
-            if white {
-                paper += 1.0;
-            }
-            if !black && !white && colour >= VIVID {
-                coloured[bucket] += 1.0;
-                grid[gy * cols + gx] = bucket as i8;
-            }
-            let wt = match bucket {
+            let v = vote(mean_rgb_rect(pixels, w, x0, x1, y0, y1), ok);
+            weight[v.bucket()] += match v {
                 // Full weight so JPEG specks cannot outvote a white or black field.
-                DARK => 1.0,
-                NEUTRAL => {
-                    if white {
-                        1.0
-                    } else {
-                        0.35
+                Vote::Ink => {
+                    ink += 1.0;
+                    1.0
+                }
+                Vote::Paper => {
+                    paper += 1.0;
+                    1.0
+                }
+                Vote::Grey => 0.35,
+                Vote::Hue(i, colour) => {
+                    if colour >= VIVID {
+                        coloured[i] += 1.0;
+                        grid[gy * cols + gx] = i as i8;
                     }
+                    0.25 + 0.75 * (colour / HUED).min(1.0)
                 }
-                _ => 0.25 + 0.75 * (colour / HUED).min(1.0),
             };
-            weight[bucket] += wt;
         }
     }
-    // A hue scores with its two neighbours (one perceived colour spans several buckets); neutral and dark
-    // score alone.
-    let mut score = [0f32; HUES + 2];
-    for i in 0..HUES {
-        score[i] = weight[i] + weight[(i + HUES - 1) % HUES] + weight[(i + 1) % HUES];
-    }
-    score[NEUTRAL] = weight[NEUTRAL];
-    score[DARK] = weight[DARK];
-    let mut best = (0..score.len()).fold(0, |best, i| if score[i] > score[best] { i } else { best });
-    // Majority paper or ink wins unless a colour family is the subject: >= 30 % of the cover and mostly
-    // solid blocks (Amnesiac: 48 % black, 52 % red book).
-    if total > 0.0 {
-        let (mut family, mut family_share) = (0usize, 0f32);
-        for i in 0..HUES {
-            let share = (coloured[i] + coloured[(i + HUES - 1) % HUES] + coloured[(i + 1) % HUES]) / total;
-            if share > family_share {
-                family_share = share;
-                family = i;
-            }
-        }
-        // Solid cells: all eight neighbours in the family (lettering and rings do not count).
-        let in_family = |v: i8| v >= 0 && {
-            let d = (v as i32 - family as i32).unsigned_abs() as usize;
-            d.min(HUES - d) <= 1
-        };
-        let mut solid = 0;
-        for gy in 1..rows.saturating_sub(1) {
-            for gx in 1..cols.saturating_sub(1) {
-                if !in_family(grid[gy * cols + gx]) {
-                    continue;
-                }
-                let mut around = (gy - 1..=gy + 1).flat_map(|y| (gx - 1..=gx + 1).map(move |x| y * cols + x));
-                if around.all(|at| in_family(grid[at])) {
-                    solid += 1;
-                }
-            }
-        }
-        let subject = family_share >= 0.30 && solid as f32 / total >= 0.18;
-        // Paper yields to a subject only if the subject already won the score (Villains stays paper);
-        // ink always yields to a subject.
-        if paper / total >= 0.45 {
-            best = if subject && paper / total < 0.60 && best != NEUTRAL { family } else { NEUTRAL };
-        }
-        if ink / total >= 0.45 {
-            best = if subject && ink / total < 0.60 { family } else { DARK };
-        }
+    let mut best = strongest(&weight).0;
+    let total = (cols * rows) as f32;
+    let (paper, ink) = (paper / total, ink / total);
+    // Ink wins a tie with paper. Only a broad solid subject can displace a field of either,
+    // and on paper it must also have won the score (Villains stays paper).
+    let (share, field) = if ink >= 0.45 { (ink, DARK) } else { (paper, NEUTRAL) };
+    if share >= 0.45 {
+        let (family, size) = strongest(&coloured);
+        let subject = share < 0.60 && (field == DARK || best != NEUTRAL) && size / total >= 0.30
+            && solid_cells(&grid, cols, rows, family) as f32 / total >= 0.18;
+        best = if subject { family } else { field };
     }
     let run: &[usize] = if best < HUES { &[(best + HUES - 1) % HUES, best, (best + 1) % HUES] } else { std::slice::from_ref(&best) };
-    // Stripes finer than a cell vote for their mix, which no pixel has: then the commonest colour at all.
-    cluster(pixels, w, h, |c| run.contains(&vote(c, ok).bucket)).or_else(|| cluster(pixels, w, h, |_| true)).unwrap_or(fallback)
+    cluster(pixels, w, h, |c| run.contains(&vote(c, ok).bucket())).unwrap_or(fallback)
 }
 
-/// A colour's bucket in [`dominant`], whether it is ink or paper, and its Oklab chroma.
-struct Vote {
-    bucket: usize,
-    black: bool,
-    white: bool,
-    colour: f32,
+/// A hue scores with its two neighbours. Neutral and dark score alone. First wins ties.
+fn strongest(votes: &[f32]) -> (usize, f32) {
+    let mut best = (0, 0.0);
+    for (i, &v) in votes.iter().enumerate() {
+        let score = if i < HUES { v + votes[(i + HUES - 1) % HUES] + votes[(i + 1) % HUES] } else { v };
+        if score > best.1 {
+            best = (i, score);
+        }
+    }
+    best
+}
+
+/// Solid cells have all eight neighbours in the family. Lettering and rings do not count.
+fn solid_cells(grid: &[i8], cols: usize, rows: usize, family: usize) -> usize {
+    let in_family = |&v: &i8| v >= 0 && {
+        let d = (v as usize).abs_diff(family);
+        d.min(HUES - d) <= 1
+    };
+    let mut solid = 0;
+    for y in 1..rows.saturating_sub(1) {
+        for x in 1..cols.saturating_sub(1) {
+            let mut around = (y - 1..=y + 1).map(|row| row * cols + x);
+            if in_family(&grid[y * cols + x]) && around.all(|i| grid[i - 1..=i + 1].iter().all(in_family)) {
+                solid += 1;
+            }
+        }
+    }
+    solid
+}
+
+enum Vote {
+    Ink,
+    Paper,
+    Grey,
+    Hue(usize, f32),
+}
+
+impl Vote {
+    fn bucket(&self) -> usize {
+        match *self {
+            Self::Ink => DARK,
+            Self::Paper | Self::Grey => NEUTRAL,
+            Self::Hue(i, _) => i,
+        }
+    }
 }
 
 fn vote(px: u32, ok: &Oklab) -> Vote {
     let (light, colour) = ok.lightness_chroma(px);
-    let black = light < INK_LIGHT || (light < DIM && colour < GREY);
-    let white = light >= PAPER_LIGHT && colour <= PAPER_CHROMA;
-    let bucket = if black {
-        DARK
-    } else if white || colour < GREY {
-        NEUTRAL
+    if light < INK_LIGHT || (light < DIM && colour < GREY) {
+        Vote::Ink
+    } else if light >= PAPER_LIGHT && colour <= PAPER_CHROMA {
+        Vote::Paper
+    } else if colour < GREY {
+        Vote::Grey
     } else {
-        ((color_to_hsl(px)[0] / (360.0 / HUES as f32)) as usize).min(HUES - 1)
-    };
-    Vote { bucket, black, white, colour }
+        Vote::Hue(((color_to_hsl(px)[0] / (360.0 / HUES as f32)) as usize).min(HUES - 1), colour)
+    }
 }
 
 /// Point samples per side for [`cluster`].
@@ -582,23 +554,16 @@ fn cluster(pixels: &[u32], w: usize, h: usize, wanted: impl Fn(u32) -> bool) -> 
     }
     let mean = |b: &[u32; 4]| rgb((b[1] / b[0]) as i32, (b[2] / b[0]) as i32, (b[3] / b[0]) as i32);
     let mut keep = [0u64; 64];
-    let mut kept_ids = Vec::new();
-    for (wi, &bits) in present.iter().enumerate() {
-        let mut mask = bits;
-        let base = wi << 6;
-        while mask != 0 {
-            let i = base + mask.trailing_zeros() as usize;
-            if wanted(mean(&bins[i])) {
-                keep[wi] |= 1u64 << (i & 63);
-                kept_ids.push(i as u16);
-            }
-            mask &= mask - 1;
+    for i in palette::occupied(&present) {
+        if wanted(mean(&bins[i])) {
+            keep[i >> 6] |= 1u64 << (i & 63);
         }
     }
+    // Stripes finer than a cell can vote for a mix no pixel has. Then use all occupied bins.
+    let keep = if keep == [0; 64] { &present } else { &keep };
     // A bin with the kept bins around it (one colour straddles bin edges).
     let mut best: Option<[u32; 4]> = None;
-    for &id in &kept_ids {
-        let i = id as usize;
+    for i in palette::occupied(keep) {
         let (r0, g0, b0) = (i >> 8, (i >> 4) & 15, i & 15);
         let mut acc = [0u32; 4];
         for r in r0.saturating_sub(1)..=(r0 + 1).min(15) {
@@ -706,7 +671,6 @@ impl Seam {
 
 /// The [`GRID`] as the player's blurred copy shows it: two passes of a [1 2 1] filter.
 fn soften(px: &[u32; GRID * GRID]) -> [u32; GRID * GRID] {
-    let n = GRID;
     let mut a = *px;
     let mut b = [0u32; GRID * GRID];
     #[inline(always)]
@@ -718,24 +682,7 @@ fn soften(px: &[u32; GRID * GRID]) -> [u32; GRID * GRID] {
         )
     }
     for _ in 0..2 {
-        for y in 0..n {
-            let row = &a[y * n..(y + 1) * n];
-            let dst = &mut b[y * n..(y + 1) * n];
-            dst[0] = filt(row[0], row[0], row[1]);
-            for x in 1..n - 1 {
-                dst[x] = filt(row[x - 1], row[x], row[x + 1]);
-            }
-            dst[n - 1] = filt(row[n - 2], row[n - 1], row[n - 1]);
-        }
-        for y in 0..n {
-            let r0 = &b[y.saturating_sub(1) * n..][..n];
-            let r1 = &b[y * n..][..n];
-            let r2 = &b[(y + 1).min(n - 1) * n..][..n];
-            let dst = &mut a[y * n..(y + 1) * n];
-            for x in 0..n {
-                dst[x] = filt(r0[x], r1[x], r2[x]);
-            }
-        }
+        blur::<GRID>(&mut a, &mut b, filt);
     }
     a
 }
@@ -848,24 +795,13 @@ fn heaviest(px: &[u32]) -> u32 {
     let mut g = Vec::with_capacity(order.len());
     let mut b = Vec::with_capacity(order.len());
     let mut w = Vec::with_capacity(order.len());
-    let mut last = Vec::with_capacity(order.len());
-    let mut i = 0;
-    while i < order.len() {
-        let c = order[i].0;
-        let mut count = 1u32;
-        let mut last_idx = order[i].1;
-        i += 1;
-        while i < order.len() && order[i].0 == c {
-            count += 1;
-            last_idx = order[i].1;
-            i += 1;
-        }
-        colors.push(c);
+    for group in order.chunk_by(|a, b| a.0 == b.0) {
+        let &(c, last) = group.last().expect("a color group");
+        colors.push((c, last));
         r.push(red(c));
         g.push(green(c));
         b.push(blue(c));
-        w.push(count);
-        last.push(last_idx);
+        w.push(group.len() as u32);
     }
     let u = colors.len();
     let mut counts = w.clone();
@@ -882,11 +818,11 @@ fn heaviest(px: &[u32]) -> u32 {
         }
         counts[a] = acc;
     }
-    let best_u = (0..u).max_by_key(|&k| (counts[k], last[k])).expect("at least one colour");
-    let best = colors[best_u];
+    let best_u = (0..u).max_by_key(|&k| (counts[k], colors[k].1)).expect("at least one colour");
+    let best = colors[best_u].0;
     let (mut sr, mut sg, mut sb, mut total) = (0i64, 0i64, 0i64, 0i64);
     for k in 0..u {
-        if near(colors[k], best) {
+        if near(colors[k].0, best) {
             let wk = w[k] as i64;
             sr += r[k] as i64 * wk;
             sg += g[k] as i64 * wk;

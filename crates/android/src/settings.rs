@@ -4,7 +4,7 @@
 use jni::objects::{JClass, JFloatArray};
 use jni::sys::{jfloat, jint, jlong};
 use jni::JNIEnv;
-use nori_core::settings::{BandMark, EqLevel};
+use nori_core::settings::EqLevel;
 use nori_core::settings_store::Settings;
 
 use crate::{native, Class};
@@ -21,16 +21,7 @@ pub(crate) static SOUND_EDIT: Class = Class {
 
 /// `settings::band_mark` as its `BandMark` ordinal.
 extern "system" fn band_mark(kind: jint, channel: jint) -> jint {
-    nori_core::door::door_or(0, || {
-        match nori_core::settings::band_mark(kind, channel) {
-            BandMark::None => 0,
-            BandMark::Left => 1,
-            BandMark::Right => 2,
-            BandMark::LowShelf => 3,
-            BandMark::HighShelf => 4,
-            BandMark::NoGain => 5,
-        }
-    })
+    nori_core::door::door_or(0, || nori_core::settings::band_mark(kind, channel) as jint)
 }
 
 /// `dsp::band_position`.
@@ -96,6 +87,7 @@ extern "system" fn set_graphic(s: jlong, index: jint, value: jfloat) -> jlong {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nori_core::settings::BandMark;
 
     /// A band's mark as Kotlin reads it: `BandMark.entries[ordinal]`.
     #[test]

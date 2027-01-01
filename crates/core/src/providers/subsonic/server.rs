@@ -12,7 +12,7 @@ use crate::db::items::{album_changes, compared, AlbumChange, Kept};
 use crate::client::{blank, pairs, Client, NetResult, Starrable, Unsent, Write};
 use crate::transport::{self, FailureKind, NetError, Outcome, Transport};
 use crate::providers::local::{SyncProgress, SyncUnit};
-use crate::providers::{LibraryState, SYNCED_AT};
+use crate::providers::{jellyfin, LibraryState, SYNCED_AT};
 use crate::{api, browse, settings, Core, IngestStats, Result, ServerConfig, ServerInfo};
 
 /// Ping timeout for the first address before falling back to the second.
@@ -68,53 +68,35 @@ impl ServerConfig {
 /// A queued Subsonic star or unstar identifies the kind by the parameter name alone.
 const STAR_PARAMS: [(Starrable, &str); 3] = [(Starrable::Song, "id"), (Starrable::Album, "albumId"), (Starrable::Artist, "artistId")];
 
-fn queued_star_kind(endpoint: &str, params: &[(String, String)]) -> Option<Starrable> {
-    match (endpoint, params) {
-        ("star" | "unstar", [(key, _)]) => STAR_PARAMS.into_iter().find_map(|(kind, name)| (name == key.as_str()).then_some(kind)),
-        _ => crate::providers::jellyfin::queued_star_kind(endpoint, params),
-    }
-}
-
 /// The endpoint and parameters of a write; None for a saved playlist, which Subsonic doesn't keep (its
 /// playlists are the account's own or shared).
 pub(super) fn request(w: Write) -> Option<(&'static str, Vec<(String, String)>)> {
-    let one = |k: &str, v: String| vec![(k.to_string(), v)];
-    let many = |k: &str, ids: Vec<String>| ids.into_iter().map(|v| (k.to_string(), v)).collect::<Vec<_>>();
+    let playlist = |key: &str, value: String, song_key: &str, songs: Vec<String>| {
+        std::iter::once((key.into(), value)).chain(songs.into_iter().map(|song| (song_key.into(), song))).collect::<Vec<_>>()
+    };
     Some(match w {
         Write::Star { kind, id, on } => {
             let param = STAR_PARAMS.into_iter().find_map(|(item, key)| (item == kind).then_some(key))?;
-            (if on { "star" } else { "unstar" }, one(param, id))
+            (if on { "star" } else { "unstar" }, vec![(param.into(), id)])
         }
-        Write::CreatePlaylist { name, song_ids } => {
-            let mut p = one("name", name);
-            p.extend(many("songId", song_ids));
-            ("createPlaylist", p)
-        }
-        Write::AddToPlaylist { id, song_ids } => {
-            let mut p = one("playlistId", id);
-            p.extend(many("songIdToAdd", song_ids));
-            ("updatePlaylist", p)
-        }
-        Write::RemoveFromPlaylist { id, index } => ("updatePlaylist", pairs(&[("playlistId", id), ("songIndexToRemove", index.to_string())])),
-        Write::RenamePlaylist { id, name } => ("updatePlaylist", pairs(&[("playlistId", id), ("name", name)])),
+        Write::CreatePlaylist { name, song_ids } => ("createPlaylist", playlist("name", name, "songId", song_ids)),
+        Write::AddToPlaylist { id, song_ids } => ("updatePlaylist", playlist("playlistId", id, "songIdToAdd", song_ids)),
+        Write::RemoveFromPlaylist { id, index } => ("updatePlaylist", vec![("playlistId".into(), id), ("songIndexToRemove".into(), index.to_string())]),
+        Write::RenamePlaylist { id, name } => ("updatePlaylist", vec![("playlistId".into(), id), ("name".into(), name)]),
         // `createPlaylist` with a playlist's id replaces its songs.
-        Write::ReplacePlaylist { id, song_ids } => {
-            let mut p = one("playlistId", id);
-            p.extend(many("songId", song_ids));
-            ("createPlaylist", p)
-        }
-        Write::DeletePlaylist { id } => (DELETE_PLAYLIST, one("id", id)),
-        Write::CreateRadio { name, stream_url } => ("createInternetRadioStation", pairs(&[("name", name), ("streamUrl", stream_url)])),
-        Write::DeleteRadio { id } => ("deleteInternetRadioStation", one("id", id)),
+        Write::ReplacePlaylist { id, song_ids } => ("createPlaylist", playlist("playlistId", id, "songId", song_ids)),
+        Write::DeletePlaylist { id } => (DELETE_PLAYLIST, vec![("id".into(), id)]),
+        Write::CreateRadio { name, stream_url } => ("createInternetRadioStation", vec![("name".into(), name), ("streamUrl".into(), stream_url)]),
+        Write::DeleteRadio { id } => ("deleteInternetRadioStation", vec![("id".into(), id)]),
         Write::Scrobble { id, submission, time_ms } => {
-            let mut p = pairs(&[("id", id), ("submission", submission.to_string())]);
+            let mut p = vec![("id".into(), id), ("submission".into(), submission.to_string())];
             if let Some(t) = time_ms {
                 p.push(("time".into(), t.to_string()));
             }
             ("scrobble", p)
         }
         Write::SaveQueue { ids, current, position_ms } => {
-            let mut p = many("id", ids);
+            let mut p: Vec<_> = ids.into_iter().map(|id| ("id".into(), id)).collect();
             if let Some(c) = current {
                 p.push(("current".into(), c));
             }
@@ -367,8 +349,17 @@ pub(crate) fn own_cover_url(profile: &crate::settings::SavedServer, id: &str, si
 pub(crate) struct PendingCall {
     pub row_id: i64,
     pub endpoint: String,
-    json: String,
+    params: PendingParams,
+    /// The parameters as stored, which tell this write from a later one of the same row number.
+    packed: Vec<u8>,
     queued_ms: i64,
+}
+
+/// Store the operation itself when a request depends on the current session or playlist order.
+pub enum PendingParams {
+    Form(Vec<(String, String)>),
+    Row { playlist: String, edit: nori_model::RowEdit },
+    Jellyfin(Write),
 }
 
 impl PendingCall {
@@ -377,15 +368,27 @@ impl PendingCall {
         Ok(())
     }
 
-    fn params(&self) -> Vec<(String, String)> {
-        serde_json::from_str(&self.json).unwrap_or_default()
+    fn deleted_playlist(&self) -> Option<&str> {
+        let PendingParams::Form(params) = &self.params else { return None };
+        deleted_playlist_id(&self.endpoint, params)
+    }
+
+    fn star_kind(&self) -> Option<Starrable> {
+        match &self.params {
+            PendingParams::Jellyfin(Write::Star { kind, .. }) => Some(*kind),
+            PendingParams::Form(params) if matches!(self.endpoint.as_str(), "star" | "unstar") => {
+                let [(key, _)] = params.as_slice() else { return None };
+                STAR_PARAMS.into_iter().find_map(|(kind, name)| (name == key).then_some(kind))
+            }
+            _ => None,
+        }
     }
 
     /// Another client may have finished this write and reused its row number while we waited.
     /// Compare the original stored parameters in the transaction applying the reply.
     fn still_pending(&self, c: &rusqlite::Connection) -> Result<bool> {
         Ok(c.prepare_cached("SELECT 1 FROM pending WHERE server=sid() AND rowid=?1 AND endpoint=?2 AND params=?3 AND queued_ms=?4")?
-            .exists(params![self.row_id, self.endpoint, self.json, self.queued_ms])?)
+            .exists(params![self.row_id, self.endpoint, self.packed, self.queued_ms])?)
     }
 }
 
@@ -414,11 +417,11 @@ impl Drop for PlaylistDelete<'_> {
 }
 
 /// The exact pair stored by pending_add for this playlist.
-pub(crate) fn delete_playlist_params(id: &str) -> String {
-    serde_json::to_string(&[("id", id)]).expect("a string pair")
+pub(crate) fn delete_playlist_params(id: &str) -> Vec<u8> {
+    crate::db::pack(&[("id", id)]).expect("a string pair")
 }
 
-fn deleted_playlist_id<'a>(endpoint: &str, params: &'a [(String, String)]) -> Option<&'a str> {
+pub(in crate::providers) fn deleted_playlist_id<'a>(endpoint: &str, params: &'a [(String, String)]) -> Option<&'a str> {
     match params {
         [(key, id)] if endpoint == DELETE_PLAYLIST && key == "id" => Some(id),
         _ => None,
@@ -539,12 +542,23 @@ impl Core {
         Ok((IngestStats { artists: f.artists.len() as u32, albums: f.albums.len() as u32, songs: f.songs.len() as u32, ..Default::default() }, rows))
     }
 
-    /// Queues a write; its row. Each saved play queue is the whole of it, so one takes the place of those
-    /// still waiting.
     pub(crate) fn pending_add(&self, endpoint: &str, params: &[(String, String)]) -> Result<i64> {
+        self.pending_store(endpoint, None, params)
+    }
+
+    pub(crate) fn pending_row(&self, playlist: &str, edit: &nori_model::RowEdit) -> Result<i64> {
+        self.pending_store(rows::ROW, Some(playlist), edit)
+    }
+
+    pub(in crate::providers) fn pending_jellyfin(&self, write: &Write) -> Result<i64> {
+        self.pending_store(jellyfin::CHANGE, None, write)
+    }
+
+    /// Each saved play queue is complete and replaces those still waiting.
+    fn pending_store(&self, endpoint: &str, playlist: Option<&str>, params: &(impl serde::Serialize + ?Sized)) -> Result<i64> {
         let mut c = self.db.lock();
         let tx = c.transaction()?;
-        let row = Self::pending_insert(&tx, endpoint, params)?;
+        let row = Self::pending_insert(&tx, endpoint, playlist, params)?;
         if endpoint == SAVE_QUEUE {
             // Only once the new row has its number: a replay may be sending the old one, and takes out the row
             // of that number when it is done.
@@ -554,9 +568,8 @@ impl Core {
         Ok(row)
     }
 
-    fn pending_insert(c: &rusqlite::Connection, endpoint: &str, params: &[(String, String)]) -> Result<i64> {
-        let json = serde_json::to_string(params).unwrap_or_default();
-        c.execute("INSERT INTO pending(server, endpoint, params, queued_ms) VALUES(sid(), ?1, ?2, ?3)", params![endpoint, json, crate::db::now_ms()])?;
+    fn pending_insert(c: &rusqlite::Connection, endpoint: &str, playlist: Option<&str>, params: &(impl serde::Serialize + ?Sized)) -> Result<i64> {
+        c.execute("INSERT INTO pending(server, endpoint, params, playlist, queued_ms) VALUES(sid(), ?1, ?2, ?3, ?4)", params![endpoint, crate::db::pack(params)?, playlist, crate::db::now_ms()])?;
         let row_id = c.last_insert_rowid();
         // An older version may have left a retry marker when this row number was last used.
         PendingCall::clear_uncertainty(c, row_id)?;
@@ -580,11 +593,11 @@ impl Core {
     }
 
     fn pending_count(&self) -> Result<u32> {
-        Ok(self.db.lock().query_row("SELECT count(*) FROM pending WHERE server=sid()", [], |r| r.get(0))?)
+        Ok(self.db.lock().query_row("SELECT count(*) FROM pending WHERE server=sid() AND typeof(params)='blob'", [], |r| r.get(0))?)
     }
 
     pub(crate) fn pending_any(&self) -> Result<bool> {
-        Ok(self.db.lock().query_row("SELECT EXISTS(SELECT 1 FROM pending WHERE server=sid())", [], |r| r.get(0))?)
+        Ok(self.db.lock().query_row("SELECT EXISTS(SELECT 1 FROM pending WHERE server=sid() AND typeof(params)='blob')", [], |r| r.get(0))?)
     }
 
     #[cfg(test)]
@@ -596,11 +609,19 @@ impl Core {
     fn pending_for(&self, account: Option<&str>) -> Result<Vec<PendingCall>> {
         let c = self.db.lock();
         let mut st = c.prepare_cached(
-            "SELECT rowid, endpoint, params, queued_ms FROM pending WHERE server=sid()
+            "SELECT rowid, endpoint, params, playlist, queued_ms FROM pending WHERE server=sid() AND typeof(params)='blob'
              AND (SELECT value FROM kv WHERE server=sid() AND key='server') IS ?1 ORDER BY rowid LIMIT 200",
         )?;
-        let rows = st.query_map([account], |r| Ok(PendingCall { row_id: r.get(0)?, endpoint: r.get(1)?, json: r.get(2)?, queued_ms: r.get(3)? }))?;
-        Ok(rows.filter_map(|r| r.ok()).collect())
+        let rows = st.query_map([account], |r| {
+            let endpoint: String = r.get(1)?;
+            let params = match endpoint.as_str() {
+                rows::ROW => PendingParams::Row { playlist: r.get(3)?, edit: crate::db::unpack(r, 2)? },
+                jellyfin::CHANGE => PendingParams::Jellyfin(crate::db::unpack(r, 2)?),
+                _ => PendingParams::Form(crate::db::unpack(r, 2)?),
+            };
+            Ok(PendingCall { row_id: r.get(0)?, endpoint, params, packed: r.get(2)?, queued_ms: r.get(4)? })
+        })?;
+        Ok(crate::db::decoded(rows, "queued writes")?)
     }
 
     fn pending_done(c: &rusqlite::Connection, p: &PendingCall, deleted: Option<&PlaylistDelete<'_>>) -> Result<bool> {
@@ -647,15 +668,15 @@ impl Client {
         let mut offset = 0;
         loop {
             let o = offset.to_string();
-            let p = pairs(&[
-                ("query", String::new()),
-                ("songCount", n.clone()),
-                ("songOffset", o.clone()),
-                ("albumCount", n.clone()),
-                ("albumOffset", o.clone()),
-                ("artistCount", n.clone()),
-                ("artistOffset", o),
-            ]);
+            let p = vec![
+                ("query".into(), String::new()),
+                ("songCount".into(), n.clone()),
+                ("songOffset".into(), o.clone()),
+                ("albumCount".into(), n.clone()),
+                ("albumOffset".into(), o.clone()),
+                ("artistCount".into(), n.clone()),
+                ("artistOffset".into(), o),
+            ];
             let page_body = self.fetch_page("search3", p, offset > 0, &mut PAGE_WAITS.into_iter()).await?;
             // sync_source will restart at page zero. Never prune from two different libraries.
             if revision != self.folder_revision.load(Ordering::Acquire) {
@@ -704,7 +725,7 @@ impl Client {
         let (mut changed, mut played) = (std::collections::BTreeSet::new(), Vec::new());
         for offset in (0..).step_by(page) {
             let (n, o) = (page.to_string(), offset.to_string());
-            let p = pairs(&[("query", String::new()), ("songCount", "0".into()), ("songOffset", "0".into()), ("albumCount", n.clone()), ("albumOffset", o.clone()), ("artistCount", n), ("artistOffset", o)]);
+            let p = vec![("query".into(), String::new()), ("songCount".into(), "0".into()), ("songOffset".into(), "0".into()), ("albumCount".into(), n.clone()), ("albumOffset".into(), o.clone()), ("artistCount".into(), n), ("artistOffset".into(), o)];
             let Some(found) = wire::navidrome_found(&self.fetch_page("search3", p, true, &mut waits).await?)? else { return Ok(false) };
             let last = found.artists.len() < page && found.albums.len() < page;
             let db = self.core.db.lock();
@@ -745,7 +766,7 @@ impl Client {
         played.truncate(most - changed.len());
         let (mut albums, mut found) = (Vec::new(), Vec::new());
         for id in changed.into_iter().chain(played) {
-            let body = self.fetch_page("getAlbum", pairs(&[("id", id.clone())]), true, &mut waits).await?;
+            let body = self.fetch_page("getAlbum", vec![("id".into(), id.clone())], true, &mut waits).await?;
             let Some((album, songs)) = wire::album_songs(&body)?.filter(|(a, _)| a.id == id) else { return Ok(false) };
             albums.push(album);
             found.extend(songs);
@@ -1082,33 +1103,37 @@ impl Client {
     /// One request, retried once through the other address on an I/O failure (not a metered refusal:
     /// the other address is the same server under the same rule).
     pub(crate) async fn fetch(&self, endpoint: &str, params: Vec<(String, String)>) -> NetResult<Vec<u8>> {
-        self.send(endpoint, params, true, 0).await
+        self.send(endpoint, &self.scoped(endpoint, params), true, 0).await
     }
 
     /// [`Client::fetch`] limited to `timeout_ms` ([`Transport::get`]); one not `repeatable` is retried
     /// only when nothing of it was sent.
-    pub(super) async fn send(&self, endpoint: &str, params: Vec<(String, String)>, repeatable: bool, timeout_ms: u32) -> NetResult<Vec<u8>> {
+    pub(super) async fn send(&self, endpoint: &str, params: &[(String, String)], repeatable: bool, timeout_ms: u32) -> NetResult<Vec<u8>> {
         // Jam cleanup deletes its temporary playlist directly, outside subsonic_write.
         let account = if endpoint == DELETE_PLAYLIST { self.core.server_account()? } else { None };
         self.send_for(endpoint, params, repeatable, timeout_ms, account.as_deref()).await
     }
 
-    async fn send_for(&self, endpoint: &str, params: Vec<(String, String)>, repeatable: bool, timeout_ms: u32, delete_account: Option<&str>) -> NetResult<Vec<u8>> {
-        let mut p = self.scoped(endpoint, params);
+    async fn send_for(&self, endpoint: &str, params: &[(String, String)], repeatable: bool, timeout_ms: u32, delete_account: Option<&str>) -> NetResult<Vec<u8>> {
         // Navidrome defaults to submission=true. Keep the explicit flag in
         // queued writes and on other servers, including provider proxies.
-        if endpoint == "scrobble" && self.core.server_said.lock().server_type.eq_ignore_ascii_case("navidrome")
-            && !p.iter().any(|(k, v)| k == "id" && v.starts_with("ext-")) {
-            p.retain(|(k, v)| k != "submission" || v != "true");
-        }
+        let by_default = endpoint == "scrobble" && self.core.server_said.lock().server_type.eq_ignore_ascii_case("navidrome")
+            && !params.iter().any(|(k, v)| k == "id" && v.starts_with("ext-"));
+        let shorter: Vec<_>;
+        let params = if by_default {
+            shorter = params.iter().filter(|(k, v)| k != "submission" || v != "true").cloned().collect();
+            shorter.as_slice()
+        } else {
+            params
+        };
         self.address_chosen().await;
-        match self.get(endpoint, &p, timeout_ms, delete_account).await {
+        match self.get(endpoint, params, timeout_ms, delete_account).await {
             Err(e) if e.outcome() != Outcome::Refused && (repeatable || e.nothing_sent()) && !matches!(e, NetError::Transport { kind: FailureKind::Metered, .. }) => {
                 // Never retry the old account's delete through the new account's address.
                 if self.core.delete_account_changed(endpoint, delete_account)? || !self.choose_address().await {
                     return Err(e);
                 }
-                self.get(endpoint, &p, timeout_ms, delete_account).await
+                self.get(endpoint, params, timeout_ms, delete_account).await
             }
             r => r,
         }
@@ -1121,18 +1146,18 @@ impl Client {
         let repeatable = w.repeatable();
         let Some((endpoint, params)) = request(w) else { return Err(crate::providers::nowhere("place for a saved playlist")) };
         if self.core.pending_any()? {
-            return self.queue_behind(endpoint, &params).await;
+            return self.queue_behind(|| self.core.pending_add(endpoint, &params)).await;
         }
         let deleted = deleted_playlist_id(endpoint, &params);
         let (account, deletion) = self.core.begin_playlist_delete(deleted)?;
         let account = account.as_deref();
-        let sent = self.send_for(endpoint, params.clone(), repeatable, 0, account).await;
+        let sent = self.send_for(endpoint, &params, repeatable, 0, account).await;
         if let Err(e) = self.write_status(endpoint, &params, sent) {
             if !e.nothing_sent() && !(repeatable && self.outcome_of(&e).await != Outcome::Refused) {
                 return Err(e);
             }
             if deleted.is_some() {
-                self.core.apply_reply(account, |c| Core::pending_insert(c, endpoint, &params))?;
+                self.core.apply_reply(account, |c| Core::pending_insert(c, endpoint, None, &params))?;
             } else {
                 self.core.pending_add(endpoint, &params)?;
             }
@@ -1140,6 +1165,10 @@ impl Client {
             self.core.apply_reply(account, |c| delete.confirmed(c))?;
         }
         Ok(())
+    }
+
+    pub(super) async fn send_write(&self, endpoint: &str, params: &[(String, String)], repeatable: bool) -> NetResult<()> {
+        self.write_status(endpoint, params, self.send(endpoint, params, repeatable, 0).await)
     }
 
     /// What `e`, a write's failure, says of it ([`NetError::outcome`]). A refusal that does not speak Subsonic
@@ -1162,39 +1191,41 @@ impl Client {
     }
 
     /// Queues a change behind those waiting and sends them all; how the server refused this one, if it did.
-    pub(crate) async fn queue_behind(&self, endpoint: &str, params: &[(String, String)]) -> NetResult<()> {
+    pub(crate) async fn queue_behind(&self, enqueue: impl FnOnce() -> Result<i64>) -> NetResult<()> {
         let row = {
             let _replaying = self.replaying.lock();
-            self.core.pending_add(endpoint, params)?
+            enqueue()?
         };
         self.replay(Some(row)).await?.map_or(Ok(()), Err)
     }
 
     /// Sends queued change `p`. One the server would make twice is first looked for there when an earlier
     /// try got no answer.
-    async fn send_queued(&self, p: &mut PendingCall, params: &mut Vec<(String, String)>, account: Option<&str>) -> NetResult<()> {
+    async fn send_queued(&self, p: &mut PendingCall, account: Option<&str>) -> NetResult<()> {
         let provider = self.core.provider();
-        if p.endpoint == rows::ROW || !provider.subsonic_api() {
-            let sent = if provider.subsonic_api() {
-                self.row_sent(params).await
-            } else {
-                provider.send_pending(self, &p.endpoint, params).await
-            };
-            if p.endpoint == rows::ROW && sent.is_err() {
-                let json = serde_json::to_string(params).expect("plain pairs");
-                if json == p.json {
-                    return sent;
-                }
-                self.core.apply_reply(account, |c| {
-                    if p.still_pending(c)? {
-                        c.execute("UPDATE pending SET params=?1 WHERE server=sid() AND rowid=?2", params![json, p.row_id])?;
-                        p.json = json;
+        let own = provider.subsonic_api();
+        let params = match &mut p.params {
+            PendingParams::Form(params) if own => &*params,
+            params => {
+                let sent = match params {
+                    PendingParams::Row { playlist, edit } if own => self.row_sent(playlist, edit).await,
+                    params => provider.send_pending(self, &p.endpoint, params).await,
+                };
+                if let (Err(_), PendingParams::Row { edit, .. }) = (&sent, &p.params) {
+                    let packed = crate::db::pack(edit)?;
+                    if packed != p.packed {
+                        self.core.apply_reply(account, |c| {
+                            if p.still_pending(c)? {
+                                c.execute("UPDATE pending SET params=?1 WHERE server=sid() AND rowid=?2", params![packed, p.row_id])?;
+                                p.packed = packed;
+                            }
+                            Ok(())
+                        })?;
                     }
-                    Ok(())
-                })?;
+                }
+                return sent;
             }
-            return sent;
-        }
+        };
         let twice = rows::made_twice(&p.endpoint, params);
         if twice && self.core.kv_get(UNSURE) == Some(p.row_id.to_string()) && self.already_taken(&p.endpoint, params).await? {
             return Ok(());
@@ -1226,7 +1257,7 @@ impl Client {
     }
 
     /// A refusal to change an existing playlist is final for that write.
-    pub(super) fn write_status(&self, endpoint: &str, params: &[(String, String)], response: NetResult<Vec<u8>>) -> NetResult<()> {
+    fn write_status(&self, endpoint: &str, params: &[(String, String)], response: NetResult<Vec<u8>>) -> NetResult<()> {
         let result = response.and_then(|body| self.core.parse_status(body).map(drop).map_err(NetError::from));
         match result {
             Err(NetError::Api { code: 50, .. } | NetError::Http { status: 403 })
@@ -1373,9 +1404,7 @@ impl Client {
                 if self.core.server_account()? != account {
                     return Ok(refused);
                 }
-                let mut params = p.params();
-                let delete_id = deleted_playlist_id(&p.endpoint, &params);
-                let deletion = if let Some(id) = delete_id {
+                let deletion = if let Some(id) = p.deleted_playlist() {
                     // A second client may have finished this delete while we were
                     // sending an earlier row. Never start a new delete for an old batch.
                     let Some((pending, marker)) = self.core.apply_reply(account.as_deref(), |c| {
@@ -1393,7 +1422,7 @@ impl Client {
                 } else {
                     None
                 };
-                let sent = self.send_queued(&mut p, &mut params, account.as_deref()).await;
+                let sent = self.send_queued(&mut p, account.as_deref()).await;
                 let refusal = match sent {
                     Ok(()) => None,
                     Err(e) => match self.outcome_of(&e).await {
@@ -1429,7 +1458,7 @@ impl Client {
                 } else if !caller && applied == Some(true) {
                     // A refresh while the write waited could have cached the old favorites again.
                     // The caller's own write goes through Client::write_change on return.
-                    if let Some(kind) = queued_star_kind(&p.endpoint, &params) {
+                    if let Some(kind) = p.star_kind() {
                         self.star_moved(kind, None)?;
                     }
                 }
@@ -2139,8 +2168,8 @@ mod tests {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
         let save = |at: &str| c.core.pending_add(SAVE_QUEUE, &pairs(&[("id", "a".into()), ("position", at.into())]));
         let waiting = || c.core.pending_list().unwrap().into_iter().map(|p| {
-            let last = p.params().pop().map(|(_, v)| v).unwrap_or_default();
-            (p.endpoint, last)
+            let PendingParams::Form(mut params) = p.params else { panic!("expected a form") };
+            (p.endpoint, params.pop().unwrap().1)
         }).collect::<Vec<_>>();
         let row = |endpoint: &str, last: &str| (endpoint.to_string(), last.to_string());
         let sql = |sql: &str| c.core.db.lock().execute_batch(sql).unwrap();

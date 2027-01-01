@@ -23,22 +23,20 @@ pub(crate) enum Record {
 impl Record {
     /// The record of item `id` of `kind` that `page` shows.
     pub(crate) fn in_page(page: &mut Page, kind: Starrable, id: &str) -> Option<Record> {
-        let (songs, albums, artists) = records(page);
-        match kind {
-            Starrable::Song => songs.into_iter().find(|s| s.id == id).map(|s| Record::Song(Box::new(s.clone()))),
-            Starrable::Album => albums.into_iter().find(|a| a.id == id).map(|a| Record::Album(Box::new(a.clone()))),
-            Starrable::Artist => artists.into_iter().find(|a| a.id == id).map(|a| Record::Artist(a.clone())),
+        records(page).find_map(|(songs, albums, artists)| match kind {
+            Starrable::Song => songs.iter().find(|s| s.id == id).map(|s| Record::Song(Box::new(s.clone()))),
+            Starrable::Album => albums.iter().find(|a| a.id == id).map(|a| Record::Album(Box::new(a.clone()))),
+            Starrable::Artist => artists.iter().find(|a| a.id == id).map(|a| Record::Artist(a.clone())),
             Starrable::Playlist => None,
-        }
+        })
     }
 
-    fn json(&self) -> String {
+    fn seal(&self, id: String, ms: i64) -> rusqlite::Result<Favorite> {
         match self {
-            Record::Song(s) => serde_json::to_string(s),
-            Record::Album(a) => serde_json::to_string(a),
-            Record::Artist(a) => serde_json::to_string(a),
+            Record::Song(s) => Favorite::new(Starrable::Song, id, s, ms),
+            Record::Album(a) => Favorite::new(Starrable::Album, id, a, ms),
+            Record::Artist(a) => Favorite::new(Starrable::Artist, id, a, ms),
         }
-        .expect("records serialize")
     }
 }
 
@@ -56,10 +54,18 @@ impl Core {
     /// Reads which items the profile keeps here, when its provider keeps any, and which of its own
     /// playlists are sealed here.
     pub(crate) fn load_favorites_here(&self) -> Result<()> {
-        let rows = favorites::favorites(&self.db.lock())?;
-        *self.playlists_here.lock() = rows.iter().filter(|f| f.kind == Starrable::Playlist).map(|f| (f.id.clone(), f.sealed_ms)).collect();
-        let kept = if self.provider().favorites_here() { kept_items(rows) } else { Starred::default() };
-        *self.here.lock() = Ids::of(&kept);
+        let mut playlists = std::collections::HashMap::new();
+        let mut kept = Ids::default();
+        let here = self.provider().favorites_here();
+        favorites::seals(&self.db.lock(), |kind, id, ms| {
+            if kind == Starrable::Playlist {
+                playlists.insert(id.to_owned(), ms);
+            } else if here {
+                kept.set(kind, id, true);
+            }
+        })?;
+        *self.playlists_here.lock() = playlists;
+        *self.here.lock() = kept;
         Ok(())
     }
 
@@ -98,9 +104,9 @@ fn kept_items(rows: Vec<Favorite>) -> Starred {
     let mut kept = Starred::default();
     for f in rows {
         match f.kind {
-            Starrable::Song => kept.songs.extend(serde_json::from_str(&f.record).ok().map(|s| Song { starred: true, starred_at: Some(f.sealed_ms), ..s })),
-            Starrable::Album => kept.albums.extend(serde_json::from_str(&f.record).ok().map(|a| Album { starred: true, starred_at: Some(f.sealed_ms), ..a })),
-            Starrable::Artist => kept.artists.extend(serde_json::from_str(&f.record).ok().map(|a| Artist { starred: true, starred_at: Some(f.sealed_ms), ..a })),
+            Starrable::Song => kept.songs.extend(f.record().map(|s| Song { starred: true, starred_at: Some(f.sealed_ms), ..s })),
+            Starrable::Album => kept.albums.extend(f.record().map(|a| Album { starred: true, starred_at: Some(f.sealed_ms), ..a })),
+            Starrable::Artist => kept.artists.extend(f.record().map(|a| Artist { starred: true, starred_at: Some(f.sealed_ms), ..a })),
             Starrable::Playlist => {}
         }
     }
@@ -120,7 +126,7 @@ impl Client {
             return Ok(());
         }
         let Some(record) = self.record_of(kind, id).await? else { return Err(NetError::Http { status: 404 }) };
-        let kept = Favorite { kind, id: id.to_string(), record: record.json(), sealed_ms: crate::db::now_ms() };
+        let kept = record.seal(id.to_string(), crate::db::now_ms())?;
         favorites::keep(&self.core.db.lock(), &kept)?;
         self.core.here.lock().set(kind, id, true);
         Ok(())
@@ -134,7 +140,7 @@ impl Client {
             let db = self.core.db.lock();
             if on {
                 let sealed_ms = crate::db::now_ms();
-                favorites::keep(&db, &Favorite { kind: Starrable::Playlist, id: id.to_string(), record: "null".into(), sealed_ms })?;
+                favorites::keep(&db, &Favorite::playlist(id.to_string(), sealed_ms))?;
                 self.core.playlists_here.lock().insert(id.to_string(), sealed_ms);
             } else {
                 favorites::drop(&db, Starrable::Playlist, id)?;

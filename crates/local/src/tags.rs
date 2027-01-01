@@ -137,6 +137,7 @@ pub fn read(source: Box<dyn MediaSource>, extension: &str) -> Result<Read, Left>
         take(&mut tags, revision, opus);
     }
     tags.year = tags.display_year();
+    tags.genre = tags.genres.first().cloned();
     tags.picture |= reader.attachments().iter().any(|a| image_of(a).is_some());
     // The fingerprint's packets, and with no length stated, every packet's length added up.
     let (mut hashed, mut ticks) = (0, 0u64);
@@ -183,9 +184,21 @@ fn image_of(a: &Attachment) -> Option<&[u8]> {
     }
 }
 
+/// Keep the spelling and position of the first occurrence across tags and songs.
+pub(super) fn extend_unique<'a>(list: &mut Vec<String>, values: impl Iterator<Item = &'a str>) {
+    for value in values {
+        if !list.iter().any(|s| s.eq_ignore_ascii_case(value)) {
+            list.push(value.to_owned());
+        }
+    }
+}
+
 /// `tags` with what `revision` says; a later revision's tag stands over an earlier one's.
 fn take(tags: &mut Tags, revision: &MetadataRevision, opus: bool) {
     let text = |s: &str| Some(s.trim().to_string()).filter(|s| !s.is_empty());
+    let add = |list: &mut Vec<String>, s: &str, separators: &[char]| {
+        extend_unique(list, s.split(separators).map(str::trim).filter(|s| !s.is_empty()));
+    };
     let mut artists = Vec::new();
     let (mut r128_track, mut r128_album) = (None, None);
     for tag in &revision.media.tags {
@@ -225,35 +238,10 @@ fn take(tags: &mut Tags, revision: &MetadataRevision, opus: bool) {
                     take_date(&mut tags.original_release_date, d);
                 }
             }
-            StandardTag::Genre(s) => {
-                for part in s.split(';') {
-                    if let Some(g) = text(part) {
-                        if !tags.genres.iter().any(|x| x.eq_ignore_ascii_case(&g)) {
-                            tags.genres.push(g);
-                        }
-                    }
-                }
-                tags.genre = tags.genres.first().cloned();
-            }
+            StandardTag::Genre(s) => add(&mut tags.genres, s, &[';']),
             StandardTag::Grouping(s) => tags.grouping = tags.grouping.take().or_else(|| text(s)),
-            StandardTag::Mood(s) => {
-                for part in s.split([';', ',']) {
-                    if let Some(m) = text(part) {
-                        if !tags.moods.iter().any(|x| x.eq_ignore_ascii_case(&m)) {
-                            tags.moods.push(m);
-                        }
-                    }
-                }
-            }
-            StandardTag::MusicBrainzReleaseType(s) => {
-                for part in s.split([';', '/']) {
-                    if let Some(r) = text(part) {
-                        if !tags.release_types.iter().any(|x| x.eq_ignore_ascii_case(&r)) {
-                            tags.release_types.push(r);
-                        }
-                    }
-                }
-            }
+            StandardTag::Mood(s) => add(&mut tags.moods, s, &[';', ',']),
+            StandardTag::MusicBrainzReleaseType(s) => add(&mut tags.release_types, s, &[';', '/']),
             StandardTag::CompilationFlag(on) => tags.compilation = *on,
             StandardTag::ReplayGainTrackGain(s) => gain(tags).track_gain = decibels(s),
             StandardTag::ReplayGainTrackPeak(s) => gain(tags).track_peak = decibels(s),
@@ -321,27 +309,21 @@ fn take_date(slot: &mut Option<ReleaseDate>, next: ReleaseDate) {
 
 /// Parses an ISO-like tagged date ("1997-05-21", "1997-05", "1997", "1997-05-21T12:00:00Z").
 fn date_of(s: &str) -> Option<ReleaseDate> {
-    let s = s.trim();
-    let digits = |t: &str| t.chars().take_while(char::is_ascii_digit).collect::<String>();
-    let y = digits(s);
-    let year: u32 = (y.len() == 4).then(|| y.parse().ok()).flatten().filter(|&y| y > 0)?;
-    let rest = &s[4..];
-    let (month, day) = match rest.as_bytes().first() {
-        Some(b'-' | b'/') => {
-            let after_y = &rest[1..];
-            let m_str = digits(after_y);
-            let month = (1..=2).contains(&m_str.len()).then(|| m_str.parse::<u8>().ok()).flatten().filter(|&m| (1..=12).contains(&m));
-            let day = month.and_then(|_| {
-                let after_m = &after_y[m_str.len()..];
-                matches!(after_m.as_bytes().first(), Some(b'-' | b'/')).then(|| {
-                    let d_str = digits(&after_m[1..]);
-                    (1..=2).contains(&d_str.len()).then(|| d_str.parse::<u8>().ok()).flatten().filter(|&d| (1..=31).contains(&d))
-                })?
-            });
-            (month, day)
-        }
-        _ => (None, None),
+    fn digits(s: &str) -> (&str, &str) {
+        s.split_at(s.bytes().take_while(u8::is_ascii_digit).count())
+    }
+    let (y, mut rest) = digits(s.trim());
+    if y.len() != 4 {
+        return None;
+    }
+    let year = y.parse().ok().filter(|&y| y > 0)?;
+    let mut part = |max| {
+        let (n, tail) = digits(rest.strip_prefix(['-', '/'])?);
+        rest = tail;
+        n.parse().ok().filter(|value| n.len() <= 2 && (1..=max).contains(value))
     };
+    let month = part(12);
+    let day = month.and_then(|_| part(31));
     Some(ReleaseDate { year, month, day })
 }
 

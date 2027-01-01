@@ -159,7 +159,7 @@ if (installs("fm.nori.playback")) {
   await wait(800);
   /** How much of the song passes in 3 s of the clock, and the pace the session says. */
   const paced = async () => {
-    const now = async () => JSON.parse(await ask("now"));
+    const now = () => page.evaluate(() => window.now());
     const a = await now();
     await wait(3000);
     const b = await now();
@@ -190,7 +190,7 @@ if (installs("fm.nori.playback")) {
   const code = { cores: {}, js: `export function instantiate(_, imports) {
     return { lifecycle: { start() {}, changed(row, value) { imports["nori:plugin/settings"].override([["playback.speed", value]]); } } };
   }` };
-  const paceIs = (pace) => page.waitForFunction(async (v) => Math.abs(JSON.parse(await window.ask("now")).pace - v) < 0.01,
+  const paceIs = (pace) => page.waitForFunction(async (v) => Math.abs((await window.now()).pace - v) < 0.01,
     { timeout: 5000, polling: 100 }, pace).then(() => true, () => false);
   await page.evaluate((pack) => window.plugins.install(pack), { plugin, code });
   await page.evaluate((id, row) => window.plugins.setRow(id, row, 1.5), id, row);

@@ -2,8 +2,6 @@ import Foundation
 
 /// Additional words for the iPhone app, extending `Say.swift`.
 extension Say {
-    static var copyM3u: String { L("Copy M3U") }
-
     /// Who waits for an answer in a jam: "Ana wants to join", "Ana asked for “Song”".
     static func jamCall(_ c: JamCall) -> String { c.member == nil ? LF("%1$@ asked for “%2$@”", c.name, c.title) : jamKnocking(c.name) }
 
@@ -116,7 +114,7 @@ extension Say {
     }
 
     /// The kinds a new profile can be of.
-    static var kinds: [String] { (takenJSON(nori_ios_providers()) as? [[String: Any]] ?? []).compactMap { $0["kind"] as? String } }
+    static var kinds: [String] { (takenValue(nori_ios_providers()) as? [[String: Any]] ?? []).compactMap { $0["kind"] as? String } }
 
     static func glyph(_ kind: String) -> [GlyphPart] {
         switch kind {

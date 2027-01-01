@@ -217,11 +217,10 @@ impl Provider for Local {
     }
 
     async fn check(&self, _: Arc<dyn Transport>, profile: SavedServer) -> NetResult<SavedServer> {
-        let folders = match (self.files.place(), profile.folders.is_empty()) {
-            (MusicPlace::Folders, true) => self.files.default_folders(),
-            _ => profile.folders.clone(),
-        };
-        Ok(SavedServer { folders, ..profile })
+        if matches!(self.files.place(), MusicPlace::Folders) && profile.folders.is_empty() {
+            return Ok(SavedServer { folders: self.files.default_folders(), ..profile });
+        }
+        Ok(profile)
     }
 
     fn rules(&self, _: &SavedServer, _: bool) -> ProfileRules {
@@ -244,7 +243,7 @@ impl Provider for Local {
     }
 
     async fn read(&self, client: &Client, read: Read) -> NetResult<Option<Answer>> {
-        let folders = self.folders.read().clone();
+        let folders = if matches!(read, Read::FolderIndex) { self.folders.read().clone() } else { Vec::new() };
         Ok(reads::page(&client.core, read, &folders)?.map(|p| Answer::Page(Box::new(p))))
     }
 
@@ -480,7 +479,7 @@ mod tests {
         block(c.write(Write::RenamePlaylist { id: file.id.clone(), name: "Road".into() })).unwrap();
         block(c.clone().playlist_create("Trip".into(), vec![song(&c, "Up")])).unwrap();
         let key = format!("local_list/{}", file.id);
-        let edit = c.core.kv_get(&key).unwrap();
+        let edit: Vec<u8> = c.core.db.lock().query_row("SELECT value FROM kv WHERE server=sid() AND key=?1", [&key], |r| r.get(0)).unwrap();
         let damage = |c: &Client, key: &str| {
             assert_eq!(c.core.db.lock().execute("UPDATE kv SET value=x'ff' WHERE server=sid() AND key=?1", [key]).unwrap(), 1);
         };
@@ -494,7 +493,7 @@ mod tests {
         let Page::Found { v } = read(&c, Read::Search { query: "Trip".into(), songs: 5, albums: 0, artists: 0 }) else { panic!() };
         assert_eq!(v.playlists[0].name, "Trip");
 
-        c.core.kv_put(&key, &edit);
+        crate::db::kv_put(&c.core.db.lock(), &key, &edit).unwrap();
         damage(&c, scan::PLAYLISTS);
         let Page::Playlists { v } = read(&c, Read::PlaylistList) else { panic!() };
         let mut names: Vec<_> = v.iter().map(|p| p.name.as_str()).collect();
@@ -726,10 +725,13 @@ mod tests {
     fn a_deleted_files_id_is_not_given_again() {
         let play: fn(&Client, &crate::Song) = |c, s| crate::history::tests::listen(&c.core, &crate::Song { duration: 200, ..s.clone() }, crate::history::tests::NOW - 1000);
         type Use = fn(&Client, &crate::Song);
-        let named: [(bool, &str, Use); 7] = [
+        let named: [(bool, &str, Use); 8] = [
             (false, "a play", play),
             (true, "a play", play),
             (true, "a saved queue", |c, s| c.core.save_queue(crate::PlayQueue { songs: vec![s.clone()], ..Default::default() }).unwrap()),
+            (true, "a mixed playlist", |c, s| {
+                c.core.mixed_playlist_create("Mix".into(), vec![s.clone()]).unwrap();
+            }),
             (true, "an analysis", |c, s| crate::automix::store::put(&c.core.db.lock(), &crate::TrackAnalysis { song_id: s.id.clone(), ..Default::default() }).unwrap()),
             (true, "a vocal curve", |c, s| {
                 c.core.db.lock().execute("INSERT INTO vocal_curve(server, song_id, curve) VALUES(sid(), ?1, x'00')", [&s.id]).unwrap();
@@ -924,8 +926,9 @@ mod tests {
         let files = Device.list(&[]).unwrap();
         {
             let db = c.core.db.lock();
+            let tags = crate::db::pack(&nori_local::tags::Tags::default()).unwrap();
             for f in &files {
-                db.execute("INSERT INTO local_files(server, path, size, modified, fingerprint, added, tags) VALUES(sid(), ?1, 1, 1, 1, 1, '{}')", [&f.path]).unwrap();
+                db.execute("INSERT INTO local_files(server, path, size, modified, fingerprint, added, tags) VALUES(sid(), ?1, 1, 1, 1, 1, ?2)", rusqlite::params![f.path, tags]).unwrap();
             }
         }
         // Build the index from saved tags, then trace only the unchanged rescan.

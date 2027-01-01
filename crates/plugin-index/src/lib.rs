@@ -155,6 +155,10 @@ fn interface(import: &str) -> Option<&str> {
 /// Each reason a plugin cannot run in a browser, given its extension points, hosts and
 /// imported interfaces. With `proxied`, the page's server carries requests to those hosts.
 pub fn web_blocks<'a>(points: &[String], net: &[String], imports: impl Iterator<Item = &'a str>, proxied: bool) -> Vec<WebBlock> {
+    blocks(points, net, imports, proxied)
+}
+
+fn blocks<'a>(points: &[impl AsRef<str>], net: &[String], imports: impl Iterator<Item = &'a str>, proxied: bool) -> Vec<WebBlock> {
     use WebBlock::*;
     let mut blocks = Vec::new();
     let mut add = |b: WebBlock| {
@@ -163,7 +167,7 @@ pub fn web_blocks<'a>(points: &[String], net: &[String], imports: impl Iterator<
         }
     };
     for point in points {
-        match point.as_str() {
+        match point.as_ref() {
             "device-control" => add(DeviceControl),
             "provider" | "receiver" => add(Provider),
             p if !WEB_POINTS.contains(&p) => add(NotYet),
@@ -274,35 +278,34 @@ pub struct WebShelf {
 }
 
 /// The browser generator lists the imports its bindings call, omitting type-only imports.
-fn web_plugin(section: &Section, imports: &[String], strings: &str, proxied: bool) -> WebPlugin {
+fn web_plugin(section: Section, imports: &[String], strings: &str, proxied: bool) -> WebPlugin {
     let words = section::strings(strings);
     let said = |k: &str| words.get(k).cloned();
     let points = section.points();
-    let named: Vec<String> = points.iter().map(|p| p.to_string()).collect();
     WebPlugin {
-        id: section.id.clone(),
-        version: section.version.clone(),
         name: said("name").unwrap_or_else(|| section.id.clone()),
+        id: section.id,
+        version: section.version,
         about: said("about"),
         stage: section.stage != 0,
-        net: section.net.clone(),
-        overrides: section.overrides.clone(),
+        blocks: blocks(&points, &section.net, imports.iter().filter_map(|i| interface(i)), proxied),
+        net: section.net,
+        overrides: section.overrides,
         permissions: section.later.iter().flat_map(|l| &l.permissions).filter_map(|b| section::PERMISSIONS.get(*b as usize).copied()).collect(),
-        blocks: web_blocks(&named, &section.net, imports.iter().filter_map(|i| interface(i)), proxied),
         points,
-        shelves: section.shelves.iter().map(|id| WebShelf { id: id.clone(), title: said(id).unwrap_or_else(|| id.clone()) }).collect(),
+        shelves: section.shelves.into_iter().map(|id| WebShelf { title: said(&id).unwrap_or_else(|| id.clone()), id }).collect(),
         search: section.search,
         rows: section
             .rows
-            .iter()
+            .into_iter()
             .map(|r| {
                 let kind = section::ROW_KINDS.get(r.kind as usize).copied().unwrap_or("Note");
                 WebRow {
-                    id: r.id.clone(),
+                    label: said(&r.id).unwrap_or_else(|| r.id.clone()),
+                    id: r.id,
                     kind,
                     numeric: matches!(kind, "Switch" | "Choice" | "Level" | "Segments"),
-                    label: said(&r.id).unwrap_or_else(|| r.id.clone()),
-                    options: r.options.iter().map(|o| said(o).unwrap_or_else(|| o.clone())).collect(),
+                    options: r.options.into_iter().map(|o| said(&o).unwrap_or(o)).collect(),
                     min: r.min,
                     max: r.max,
                     step: r.step,
@@ -310,8 +313,8 @@ fn web_plugin(section: &Section, imports: &[String], strings: &str, proxied: boo
                     hint: r.hint.as_deref().and_then(said),
                     unit: r.unit.as_deref().and_then(said),
                     decimals: r.decimals,
-                    url: r.url.clone(),
-                    page: r.page.clone(),
+                    url: r.url,
+                    page: r.page,
                 }
             })
             .collect(),
@@ -325,7 +328,7 @@ pub fn read_web_plugin(wasm: &[u8], strings: &str, proxied: bool, imports: &[Str
     if !section::runs(section.api) {
         return Err(format!("built for plugin API {}", section.api));
     }
-    Ok(web_plugin(&section, imports, strings, proxied))
+    Ok(web_plugin(section, imports, strings, proxied))
 }
 
 #[cfg(test)]
@@ -428,7 +431,7 @@ mod tests {
 
     #[test]
     fn a_plugin_reads_for_a_browser_in_its_words() {
-        let section = Section {
+        let section = || Section {
             id: "fm.nori.orbit".into(),
             version: "0.2.0".into(),
             api: section::API,
@@ -455,9 +458,9 @@ mod tests {
             shelves: vec![],
             search: false,
         };
-        assert_eq!(web_plugin(&section, &all(&["nori:plugin/session"]), "", true).blocks, [NotYet]);
-        assert_eq!(web_plugin(&section, &all(&["nori:plugin/sockets@10.0.0"]), "", true).blocks, [Sockets]);
-        let p = web_plugin(&section, &all(&["wasi:cli/stdout", "nori:plugin/log"]), "name = \"Orbit\"\nround = \"Round\"\nshape_hint = \"How\"\n", false);
+        assert_eq!(web_plugin(section(), &all(&["nori:plugin/session"]), "", true).blocks, [NotYet]);
+        assert_eq!(web_plugin(section(), &all(&["nori:plugin/sockets@10.0.0"]), "", true).blocks, [Sockets]);
+        let p = web_plugin(section(), &all(&["wasi:cli/stdout", "nori:plugin/log"]), "name = \"Orbit\"\nround = \"Round\"\nshape_hint = \"How\"\n", false);
         assert!(p.blocks.is_empty());
         assert_eq!((p.name.as_str(), p.about), ("Orbit", None));
         let row = |i: usize| &p.rows[i];
@@ -467,8 +470,8 @@ mod tests {
         assert!(!row(2).numeric);
         assert!(p.shelves.is_empty() && !p.search);
 
-        let companion = Section { shelves: all(&["fresh", "untitled"]), search: true, ..section };
-        let p = web_plugin(&companion, &[], "fresh = \"Fresh picks\"\n", false);
+        let companion = Section { shelves: all(&["fresh", "untitled"]), search: true, ..section() };
+        let p = web_plugin(companion, &[], "fresh = \"Fresh picks\"\n", false);
         assert!(p.search);
         assert_eq!(p.shelves.iter().map(|s| (s.id.as_str(), s.title.as_str())).collect::<Vec<_>>(), [("fresh", "Fresh picks"), ("untitled", "untitled")]);
     }

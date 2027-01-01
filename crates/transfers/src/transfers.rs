@@ -231,9 +231,7 @@ struct Batch {
     expected_sized: i64,
     failed_ids: HashSet<ItemKey>,
     labels: HashMap<ItemKey, String>,
-    total: i32,
     done: i32,
-    failed: i32,
     /// Total size and count of sized finished songs, for guessing the rest.
     done_bytes: i64,
     done_sized: i64,
@@ -241,7 +239,11 @@ struct Batch {
 
 impl Batch {
     fn finished(&self) -> i32 {
-        self.done + self.failed
+        self.done + self.failed_ids.len() as i32
+    }
+
+    fn total(&self) -> i32 {
+        self.finished() + self.open.len() as i32
     }
 
     /// A song queued, `expected` bytes (0 unknown); true when it starts a new batch. A failed song queued again
@@ -254,11 +256,7 @@ impl Batch {
         if fresh {
             *self = Batch::default();
         }
-        if self.failed_ids.remove(id) {
-            self.failed -= 1;
-        } else {
-            self.total += 1;
-        }
+        self.failed_ids.remove(id);
         self.open.insert(id.clone(), 0);
         self.expects(id, expected);
         if !label.trim().is_empty() {
@@ -275,39 +273,34 @@ impl Batch {
         self.expected_sized += (bytes > 0) as i64 - (before > 0) as i64;
     }
 
-    /// Song `id` is open no more; whether it was.
-    fn closed(&mut self, id: &ItemKey) -> bool {
-        self.expects(id, 0);
-        self.open.remove(id).is_some()
+    /// Take a song out of the open set and retire its size estimate.
+    fn closed(&mut self, id: &ItemKey) -> Option<ItemKey> {
+        let (key, bytes) = self.open.remove_entry(id)?;
+        self.expected_bytes -= bytes;
+        self.expected_sized -= (bytes > 0) as i64;
+        Some(key)
     }
 
-    fn completed(&mut self, id: &ItemKey) {
-        if self.closed(id) {
-            self.done += 1;
-        }
+    fn completed(&mut self, id: &ItemKey) -> bool {
+        let closed = self.closed(id).is_some();
+        self.done += closed as i32;
+        closed
     }
 
-    fn failed(&mut self, id: &ItemKey) {
-        if self.closed(id) {
-            self.failed += 1;
-            self.failed_ids.insert(id.clone());
-        }
+    fn failed(&mut self, id: &ItemKey) -> bool {
+        self.closed(id).is_some_and(|key| self.failed_ids.insert(key))
     }
 
-    /// Cancelled or a failure given up on: no longer counted.
-    fn removed(&mut self, id: &ItemKey) {
-        if self.closed(id) {
-            self.total -= 1;
-        } else if self.failed_ids.remove(id) {
-            self.failed -= 1;
-            self.total -= 1;
-        }
+    /// Cancelled or a failure given up on. Only an open song can drain the batch.
+    fn removed(&mut self, id: &ItemKey) -> bool {
         self.labels.remove(id);
+        self.failed_ids.remove(id);
+        self.closed(id).is_some()
     }
 
     /// The album every song of the batch shares, if any.
     fn label(&self) -> Option<&str> {
-        if (self.labels.len() as i32) < self.total {
+        if (self.labels.len() as i32) < self.total() {
             return None;
         }
         let mut names = self.labels.values();
@@ -317,10 +310,11 @@ impl Batch {
 
     /// Progress 0..1: finished songs plus in-flight fractions.
     fn fraction(&self, in_flight: f64) -> f32 {
-        if self.total <= 0 {
+        let total = self.total();
+        if total <= 0 {
             return 0.0;
         }
-        (((self.finished() as f64 + in_flight) / self.total as f64) as f32).clamp(0.0, 1.0)
+        (((self.finished() as f64 + in_flight) / total as f64) as f32).clamp(0.0, 1.0)
     }
 }
 
@@ -416,8 +410,8 @@ struct Pace {
 /// The `app_kv` key of this device's learned [`Pace`]s, kept across runs: `took_ms done` per [`Work`].
 const PACES_KEY: &str = "work_paces";
 
-fn paces_text(paces: &[Pace; 3]) -> String {
-    paces.iter().map(|p| format!("{} {}", p.took_ms, p.done)).collect::<Vec<_>>().join(" ")
+fn paces_text([lyrics, analysis, beats]: &[Pace; 3]) -> String {
+    format!("{} {} {} {} {} {}", lyrics.took_ms, lyrics.done, analysis.took_ms, analysis.done, beats.took_ms, beats.done)
 }
 
 /// Unreadable text is no learning: the guesses stand.
@@ -435,10 +429,10 @@ impl Pace {
     }
 }
 
-/// One lane: the running step (song, work, start) and when the lane last moved.
+/// When this lane started its current step, or became idle.
 #[derive(Debug, Default)]
 struct Lane {
-    step: Option<(ItemKey, Work, i64)>,
+    step: Option<(ItemKey, Work)>,
     since: i64,
 }
 
@@ -514,9 +508,7 @@ fn time_left(download_s: Option<f64>, a: &After) -> f64 {
             queue += (a.waiting[i] + a.to_come[i]) * a.per[i];
             last += a.to_come[i].min(1.0) * a.per[i];
         }
-        if queue > 0.0 {
-            end = end.max(if last > 0.0 { queue.max(dl + last) } else { queue });
-        }
+        end = end.max(queue).max(dl + last);
     }
     if a.tail {
         end = end.max(dl + ANALYSIS_TAIL_S);
@@ -702,14 +694,19 @@ impl Tracker {
     /// What [`Tracker::know`] was told about `id`, else what the database says when it is free: callers
     /// include the main thread and `@CriticalNative` doors, which must not wait. None while it is busy.
     fn info(&mut self, id: &ItemKey) -> Option<&Info> {
-        if !self.info.contains_key(id) {
-            let c = self.db.as_ref()?.try_lock()?;
-            let sql = format!(concat!("SELECT {} FROM downloads i WHERE ", nori_db::of_key!()), nori_db::items::SONG);
-            let song = c.prepare_cached(&sql).and_then(|mut st| st.query_row(nori_db::key_params(id), |r| nori_db::items::song(r, 0))).ok();
-            drop(c);
-            self.keep_info(id, song.as_ref());
-        }
+        self.load_info(id);
         self.info.get(id)
+    }
+
+    fn load_info(&mut self, id: &ItemKey) {
+        if self.info.contains_key(id) {
+            return;
+        }
+        let Some(c) = self.db.as_ref().and_then(|db| db.try_lock()) else { return };
+        let sql = format!(concat!("SELECT {} FROM downloads i WHERE ", nori_db::of_key!()), nori_db::items::SONG);
+        let song = c.prepare_cached(&sql).and_then(|mut st| st.query_row(nori_db::key_params(id), |r| nori_db::items::song(r, 0))).ok();
+        drop(c);
+        self.keep_info(id, song.as_ref());
     }
 
     fn keep_info(&mut self, id: &ItemKey, found: Option<&Song>) {
@@ -724,19 +721,13 @@ impl Tracker {
         self.info.insert(id.clone(), info);
     }
 
-    fn slot_of(&self, id: &ItemKey) -> Option<usize> {
-        self.slots.iter().position(|s| s.as_ref().is_some_and(|s| s.id == *id))
-    }
-
     /// The downloads transferring.
     fn open_slots(&self) -> impl Iterator<Item = &Slot> {
         self.slots.iter().flatten()
     }
 
-    fn close(&mut self, id: &ItemKey) {
-        if let Some(i) = self.slot_of(id) {
-            self.slots[i] = None;
-        }
+    fn close(&mut self, id: &ItemKey) -> Option<Slot> {
+        self.slots.iter_mut().find(|s| s.as_ref().is_some_and(|s| s.id == *id))?.take()
     }
 
     fn mark(&mut self, id: &ItemKey, phase: Phase, now: i64) -> bool {
@@ -753,22 +744,21 @@ impl Tracker {
     }
 
     fn unmark(&mut self, id: &ItemKey) -> bool {
-        let had = self.marks.remove(id).is_some();
-        if had {
-            self.changed.insert(id.clone());
-            self.wake = true;
-        }
-        had
+        let Some((key, _)) = self.marks.remove_entry(id) else { return false };
+        self.changed.insert(key);
+        self.wake = true;
+        true
     }
 
-    /// Drops finished marks beyond the latest [`RECENT`].
+    /// One mark just finished, so at most one falls out of the latest [`RECENT`].
     fn recent_only(&mut self) {
-        let mut done: Vec<(i64, ItemKey)> = self.marks.iter().filter(|(_, m)| m.0 == Phase::Done).map(|(id, m)| (m.1, id.clone())).collect();
-        if done.len() > RECENT {
-            done.sort();
-            for (_, id) in &done[..done.len() - RECENT] {
-                self.unmark(id);
-            }
+        let mut count = 0;
+        let oldest = self.marks.iter().filter(|(_, m)| m.0 == Phase::Done).map(|(id, m)| {
+            count += 1;
+            (m.1, id)
+        }).min();
+        if let Some((_, id)) = oldest.filter(|_| count > RECENT) {
+            self.unmark(&id.clone());
         }
     }
 
@@ -799,12 +789,17 @@ impl Tracker {
     /// Saved songs waiting for each [`Work`].
     fn processing(&self) -> [i32; 3] {
         let mut n = [0; 3];
-        for m in self.marks.values() {
-            for w in Work::ALL {
-                n[w as usize] += m.0.waits(w) as i32;
+        for (phase, _) in self.marks.values() {
+            let Phase::Processing(pending) = phase else { continue };
+            for (count, &waiting) in n.iter_mut().zip(pending) {
+                *count += waiting as i32;
             }
         }
         n
+    }
+
+    fn has_work(&self) -> bool {
+        self.marks.values().any(|(phase, _)| matches!(phase, Phase::Processing(_)))
     }
 
     /// The work left after the bytes: the saved songs', plus `to_come` songs needing lyrics (and an
@@ -813,7 +808,7 @@ impl Tracker {
     fn after(&self, to_come: i32, beats_to_come: i32, tail: bool) -> After {
         let n = self.processing();
         // Songs analysed while downloading only wait for a short tail, not a full analysis.
-        let arriving = self.marks.iter().filter(|(id, m)| m.0.waits(Work::Analysis) && self.analysing.contains(*id)).count() as f64;
+        let arriving = self.analysing.iter().filter(|id| self.waits(id, Work::Analysis)).count() as f64;
         let share = (self.from_disk as f64 + FROM_DISK_GUESS) / (self.saved as f64 + 1.0);
         After {
             waiting: [n[0] as f64, (n[1] as f64 - arriving).max(0.0), n[2] as f64],
@@ -886,18 +881,21 @@ impl Tracker {
 
     fn follow(&mut self, id: &ItemKey, state: i32, now: i64, reason: Option<DownloadFailure>) -> i32 {
         self.saw(now);
-        let was_open = self.batch.open.contains_key(id);
         let mut flags = 0;
-        match state {
+        let phase = match state {
             QUEUED | DOWNLOADING | RESTARTING | STOPPED => {
-                let (label, expected) = self.info(id).map(|i| (i.album.clone(), i.estimate)).unwrap_or_default();
-                if self.batch.queued(id, &label, expected) {
-                    flags |= NEW_BATCH;
+                self.load_info(id);
+                let (label, expected) = self.info.get(id).map(|i| (i.album.as_str(), i.estimate)).unwrap_or_default();
+                if self.batch.queued(id, label, expected) {
+                    flags = NEW_BATCH;
                 }
+                (state == DOWNLOADING).then_some(Phase::Downloading)
             }
             COMPLETED => {
-                // Its size, for estimating the rest.
-                if let (true, Some(s)) = (was_open, self.slot_of(id).and_then(|i| self.slots[i].as_ref())) {
+                let closed = self.batch.completed(id);
+                flags = self.drained_if(closed);
+                // Only a song in this batch teaches us how large the others will be.
+                if let Some(s) = self.close(id).filter(|_| closed) {
                     let size = if s.length > 0 { s.length } else { s.bytes };
                     if size > 0 {
                         self.batch.done_bytes += size;
@@ -908,24 +906,19 @@ impl Tracker {
                         }
                     }
                 }
-                self.batch.completed(id)
+                // Lyrics start now. Other needs come later through plan.
+                let pending = [true, self.analysing.contains(id), false];
+                self.entered(pending, mono_ms());
+                Some(Phase::Processing(pending))
             }
-            FAILED => self.batch.failed(id),
-            _ => {}
-        }
-        let phase = match state {
-            DOWNLOADING => Some(Phase::Downloading),
-            // Its lyrics are looked up; other needs come later through `plan`.
-            COMPLETED => Some(Phase::processing([true, self.analysing.contains(id), false])),
-            FAILED => Some(Phase::Failed(reason)),
+            FAILED => {
+                self.close(id);
+                let closed = self.batch.failed(id);
+                flags = self.drained_if(closed);
+                Some(Phase::Failed(reason))
+            }
             _ => None,
         };
-        if matches!(state, COMPLETED | FAILED) {
-            self.close(id);
-        }
-        if let Some(p) = phase {
-            self.entered(p.pending(), mono_ms());
-        }
         let moved = match phase {
             Some(p) => self.mark(id, p, now),
             None => self.unmark(id),
@@ -938,7 +931,7 @@ impl Tracker {
                 _ => {}
             }
         }
-        flags | self.drained_if(was_open)
+        flags
     }
 
     /// [`DRAINED`] when the batch's last open song (`was_open`) settled; speed and time left reset then,
@@ -969,7 +962,7 @@ impl Tracker {
             let after = self.after(0, 0, false);
             let fresh = time_left(Some(0.0), &after);
             // The longest step running could be about to end: the count may go that far below the estimate.
-            let running = self.lanes.iter().filter_map(|l| l.step.as_ref().map(|(_, w, _)| after.per[*w as usize])).fold(None, |m: Option<f64>, p| Some(m.map_or(p, |m| m.max(p))));
+            let running = self.lanes.iter().filter_map(|l| l.step.as_ref().map(|(_, w)| after.per[*w as usize])).reduce(f64::max);
             self.speed_bps = 0;
             self.eta_s = self.countdown.holding(fresh, running.map(|p| (fresh - p).max(0.0)), now);
         }
@@ -1004,7 +997,7 @@ impl Tracker {
     }
 
     fn working_at(&mut self, id: &ItemKey, work: Work, now: i64) {
-        self.lanes[work.lane()] = Lane { step: Some((id.clone(), work, now)), since: now };
+        self.lanes[work.lane()] = Lane { step: Some((id.clone(), work)), since: now };
     }
 
     /// Stores the paces when the database is free; a later step stores what this one missed.
@@ -1034,13 +1027,8 @@ impl Tracker {
 
     fn work_done_at(&mut self, id: &ItemKey, work: Work, now: i64) -> bool {
         let lane = &mut self.lanes[work.lane()];
-        let timed = match &lane.step {
-            Some((s, w, at)) if s == id && *w == work => Some(now - at),
-            _ => None,
-        };
-        if timed.is_some() {
-            *lane = Lane { step: None, since: now };
-        }
+        let timed = lane.step.take_if(|(s, w)| s == id && *w == work)
+            .map(|_| now - std::mem::replace(&mut lane.since, now));
         let Some(&(phase, at)) = self.marks.get(id).filter(|m| m.0.waits(work)) else { return false };
         self.processed += 1;
         // A lyrics lookup ended without a step took 0 ms; an unneeded analysis or model run is not timed.
@@ -1085,25 +1073,26 @@ impl Tracker {
         let mut next: Option<i64> = None;
         for lane in 0..2 {
             let works = Work::ALL.into_iter().filter(|w| w.lane() == lane);
-            let waiting: Vec<(ItemKey, Work)> = self.marks.iter().flat_map(|(id, m)| works.clone().filter(|w| m.0.waits(*w)).map(|w| (id.clone(), w))).collect();
-            if waiting.is_empty() {
+            let mut waiting = self.marks.iter().flat_map(|(id, m)| works.clone().filter(move |w| m.0.waits(*w)).map(move |w| (id, w))).peekable();
+            if waiting.peek().is_none() {
                 self.lanes[lane].step = None;
                 continue;
             }
-            let step = self.lanes[lane].step.clone();
-            let limit = step.as_ref().map_or(LANE_IDLE_MS, |s| s.1.limit_ms());
+            let step = self.lanes[lane].step.as_ref();
+            let limit = step.map_or(LANE_IDLE_MS, |s| s.1.limit_ms());
             let deadline = self.lanes[lane].since + limit;
             let wait = if now < deadline {
                 deadline - now
             } else {
-                match step.filter(|(id, w, _)| self.waits(id, *w)) {
-                    Some((id, w, _)) => {
+                match step.filter(|(id, w)| self.waits(id, *w)).cloned() {
+                    Some((id, w)) => {
                         alog::info(&format!("{w:?} of {id} took over {} s: given up", limit / 1000));
                         self.work_done_at(&id, w, now);
-                        self.lanes[lane].step = Some((id, w, now));
+                        self.lanes[lane].step = Some((id, w));
                     }
                     // Idle for its whole spell: the worker is gone; release everything waiting.
                     None => {
+                        let waiting: Vec<_> = waiting.map(|(id, w)| (id.clone(), w)).collect();
                         alog::info(&format!("{} songs left waiting with nothing working on them: let go", waiting.len()));
                         for (id, w) in waiting {
                             if let Some(&(phase, at)) = self.marks.get(&id) {
@@ -1118,7 +1107,7 @@ impl Tracker {
             };
             next = Some(next.map_or(wait, |n| n.min(wait)));
         }
-        if self.processing() == [0; 3] { -1 } else { next.unwrap_or(0) }
+        if self.has_work() { next.unwrap_or(0) } else { -1 }
     }
 
     /// [`Tracker::expire`] at the platform's `now`.
@@ -1143,15 +1132,11 @@ impl Tracker {
 
     /// The marks changed since the last call, with their phase now.
     pub fn marks_changed(&mut self) -> DownloadMarks {
-        let mut m = DownloadMarks { ids: Vec::new(), phases: Vec::new(), failures: Vec::new(), at: Vec::new() };
-        for id in self.changed.drain() {
-            let (p, at) = self.marks.get(&id).map_or((None, 0), |(p, at)| (Some(*p), *at));
-            m.failures.push(p.and_then(Phase::failure));
-            m.ids.push(id);
-            m.phases.push(p.map(Phase::shown));
-            m.at.push(at);
-        }
-        m
+        let (ids, phases, failures, at) = self.changed.drain().map(|id| {
+            let (phase, at) = self.marks.get(&id).map_or((None, 0), |(p, at)| (Some(*p), *at));
+            (id, phase.map(Phase::shown), phase.and_then(Phase::failure), at)
+        }).collect();
+        DownloadMarks { ids, phases, failures, at }
     }
 
     /// Whether the beat model reads the songs downloading now once saved, for the time left.
@@ -1171,8 +1156,7 @@ impl Tracker {
 
     /// `id` left the queue for good. Returns flags as [`Tracker::followed`].
     pub fn removed(&mut self, id: &ItemKey) -> i32 {
-        let was_open = self.batch.open.contains_key(id);
-        self.batch.removed(id);
+        let was_open = self.batch.removed(id);
         self.info.remove(id);
         self.forget(id) | self.drained_if(was_open)
     }
@@ -1198,16 +1182,12 @@ impl Tracker {
         }
         let estimate = self.info(id).map_or(0, |i| i.estimate);
         let slot = Slot { id: id.clone(), estimate, length: 0, bytes: 0, started_at: now, gate_value: f32::NAN, gate_at: 0, speed_bytes: 0, speed_at: now, rate: 0.0 };
-        match self.slots.iter().position(Option::is_none) {
-            Some(i) => {
-                self.slots[i] = Some(slot);
-                i as i32
-            }
-            None => {
-                self.slots.push(Some(slot));
-                self.slots.len() as i32 - 1
-            }
-        }
+        let index = self.slots.iter().position(Option::is_none).unwrap_or_else(|| {
+            self.slots.push(None);
+            self.slots.len() - 1
+        });
+        self.slots[index] = Some(slot);
+        index as i32
     }
 
     /// A chunk arrived on `slot`: `bytes` so far of `length` (0 unknown). Returns the progress to show, or
@@ -1278,15 +1258,17 @@ impl Tracker {
     /// Updates the notification facts for `listed` downloads the platform knows (`waiting`: no network).
     /// Called every second; allocates only when the title or album changes.
     pub fn notice(&mut self, listed: i32, waiting: bool, now: i64) -> NoticeChange {
-        let total = self.batch.total.max(self.batch.finished() + listed);
+        let total = self.batch.total().max(self.batch.finished() + listed);
         if total == 0 {
             return NoticeChange::BatchOver;
         }
-        let (mut in_flight, mut current) = (0f64, None::<usize>);
-        for (i, s) in self.slots.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|s| (i, s))) {
-            in_flight += fraction(s.length, s.bytes, s.estimate).max(0.0) as f64;
-            if current.is_none_or(|c| self.slots[c].as_ref().is_some_and(|c| s.started_at < c.started_at)) {
-                current = Some(i);
+        self.saw(now);
+        let mut in_flight = 0.0;
+        let mut current: Option<&Slot> = None;
+        for slot in self.slots.iter().flatten() {
+            in_flight += fraction(slot.length, slot.bytes, slot.estimate).max(0.0) as f64;
+            if current.is_none_or(|c| slot.started_at < c.started_at) {
+                current = Some(slot);
             }
         }
         // Batch speed from all bytes received (not the sum of per-song rates, which dip between songs).
@@ -1301,18 +1283,18 @@ impl Tracker {
         self.speed_bps = if idle { 0 } else { rate as i64 };
         let permille = (self.batch.fraction(in_flight) * 1000.0) as i32;
         let position = (self.batch.finished() + 1).min(total.max(1));
-        let ToCome { bytes: remaining, lyrics, beats, analysing } = self.to_come(total, listed);
-        let after = self.after(lyrics, beats, analysing);
-        self.saw(now);
-        let download_s = if remaining < 1.0 {
-            Some(0.0)
+        let (download_s, eta) = if waiting {
+            (-1.0, -1.0)
         } else {
-            (rate > 0.0 && self.rate.settled()).then_some(remaining / rate)
+            let ToCome { bytes, lyrics, beats, analysing } = self.to_come(total, listed);
+            let seconds = if bytes < 1.0 { Some(0.0) } else { (rate > 0.0 && self.rate.settled()).then_some(bytes / rate) };
+            let eta = seconds.map_or(-1.0, |s| time_left(Some(s), &self.after(lyrics, beats, analysing)));
+            (seconds.unwrap_or(-1.0), eta)
         };
-        self.eta_s = self.countdown.next(if waiting { -1.0 } else { time_left(download_s, &after) }, now);
+        self.eta_s = self.countdown.next(eta, now);
         // The notification says how long the bytes take; the lyrics and analysis after them have their own.
-        let download_eta = self.download_countdown.next(if waiting { -1.0 } else { download_s.unwrap_or(-1.0) }, now);
-        let song = current.and_then(|i| self.slots[i].as_ref()).and_then(|s| self.info.get(&s.id));
+        let download_eta = self.download_countdown.next(download_s, now);
+        let song = current.and_then(|s| self.info.get(&s.id));
         let (current, artist, cover) = song.map_or(("", "", ""), |i| (i.title.as_str(), i.artist.as_str(), i.cover.as_str()));
         let kind = match (waiting, total) {
             (true, _) => NoticeKind::Waiting,
@@ -1357,7 +1339,7 @@ impl Tracker {
     /// the batch's bytes while any song of it is open, then the work on the saved songs; None once all is done.
     /// While the batch waits, the work on the songs already saved comes first.
     pub fn progress(&mut self, waiting: bool, now: i64) -> Option<Progress> {
-        if !self.batch.open.is_empty() && !(waiting && self.processing() != [0; 3]) {
+        if self.fetching() && !(waiting && self.has_work()) {
             // The engine reports every queued song. Unfinished rows on disk also include past failures.
             self.notice(self.batch.open.len() as i32, waiting, now);
             self.fetched = true;
@@ -1372,22 +1354,19 @@ impl Tracker {
 
     /// How the batch's downloads went; None when nothing finished.
     pub fn summary(&self) -> Option<Summary> {
-        let (done, failed) = (self.batch.done, self.batch.failed);
+        let (done, failed) = (self.batch.done, self.batch.failed_ids.len() as i32);
         if done == 0 && failed == 0 {
             return None;
         }
-        let album = self.batch.label().filter(|_| done > 1 && failed == 0);
-        let title = match (failed > 0, album) {
-            (true, _) => SummaryTitle::Failed,
-            (false, Some(_)) => SummaryTitle::Album,
-            (false, None) => SummaryTitle::Downloaded,
+        let (title, text, label) = if failed > 0 {
+            let text = if done > 0 { SummaryText::SomeFailed } else { SummaryText::TryAgain };
+            (SummaryTitle::Failed, text, "")
+        } else if let Some(album) = (done > 1).then(|| self.batch.label()).flatten() {
+            (SummaryTitle::Album, SummaryText::None, album)
+        } else {
+            (SummaryTitle::Downloaded, SummaryText::None, "")
         };
-        let text = match (failed > 0, done > 0) {
-            (true, true) => SummaryText::SomeFailed,
-            (true, false) => SummaryText::TryAgain,
-            (false, _) => SummaryText::None,
-        };
-        Some(Summary { title, text, done, failed, label: album.unwrap_or("").to_string() })
+        Some(Summary { title, text, done, failed, label: label.to_string() })
     }
 
     /// A downloads screen row: the song's artist (empty when unknown; never blocks on the database) and
@@ -1397,10 +1376,6 @@ impl Tracker {
         (self.info(id).map_or("", |i| i.artist.as_str()), facts)
     }
 
-    /// The downloads screen's lists: `pending` (newest first) split into active, queued and failed in queue
-    /// order (oldest first), and this session's finished songs newest first, found in `pending` or `done`
-    /// so a just-finished song shows before the index catches up. Each song is listed once, by its key, in
-    /// the first list that has it: one saved as `pending` was read may be in `done` too.
     /// How many of `waiting` downloads not finished are still to come, and how many failed, `held` telling a
     /// marked song's row: only the marks are gone through, however many wait.
     pub fn queue_counts(&self, waiting: u32, held: impl Fn(&ItemKey) -> HeldState) -> DownloadQueueCounts {
@@ -1422,6 +1397,10 @@ impl Tracker {
         !matches!(self.marks.get(id), Some((Phase::Failed(_) | Phase::Done, _)))
     }
 
+    /// The downloads screen's lists: `pending` (newest first) split into active, queued and failed in queue
+    /// order (oldest first), and this session's finished songs newest first, found in `pending` or `done`
+    /// so a just-finished song shows before the index catches up. Each song is listed once, by its key, in
+    /// the first list that has it: one saved as `pending` was read may be in `done` too.
     pub fn sections<T: Clone>(&self, pending: &[T], done: &[T], id: impl Fn(&T) -> ItemKey) -> [Vec<T>; 4] {
         sections(pending, done, &self.marks, id)
     }
@@ -1437,23 +1416,36 @@ fn row_facts(slots: &[Option<Slot>], id: &ItemKey) -> Option<RowFacts> {
 }
 
 fn sections<T: Clone>(pending: &[T], done: &[T], marks: &HashMap<ItemKey, (Phase, i64)>, id: impl Fn(&T) -> ItemKey) -> [Vec<T>; 4] {
-    let phase = |song: &T| marks.get(&id(song)).copied();
+    let mut seen = HashSet::new();
+    let mut finished = Vec::new();
     // Saved songs still processing come first.
-    let mut active: Vec<T> = done.iter().filter(|s| matches!(phase(s), Some((Phase::Processing(_), _)))).cloned().collect();
+    let mut active: Vec<T> = done.iter().filter(|song| {
+        let key = id(song);
+        matches!(marks.get(&key), Some((Phase::Processing(_), _))) && seen.insert(key)
+    }).cloned().collect();
     let (mut queued, mut failed) = (Vec::new(), Vec::new());
     for song in pending.iter().rev() {
-        match phase(song).map(|m| m.0) {
-            Some(Phase::Downloading | Phase::Processing(_)) => active.push(song.clone()),
-            Some(Phase::Failed(_)) => failed.push(song.clone()),
-            Some(Phase::Done) => {}
-            None => queued.push(song.clone()),
+        let key = id(song);
+        let phase = marks.get(&key);
+        if let Some((Phase::Done, at)) = phase {
+            finished.push((*at, song));
+        } else if seen.insert(key) {
+            match phase {
+                Some((Phase::Failed(_), _)) => failed.push(song.clone()),
+                Some(_) => active.push(song.clone()),
+                None => queued.push(song.clone()),
+            }
         }
     }
-    let mut finished: Vec<(i64, &T)> = pending.iter().chain(done).filter_map(|s| phase(s).filter(|m| m.0 == Phase::Done).map(|m| (m.1, s))).collect();
+    // A tie keeps the pending row first, in its original order.
+    finished.reverse();
+    finished.extend(done.iter().filter_map(|s| match marks.get(&id(s)) {
+        Some((Phase::Done, at)) => Some((*at, s)),
+        _ => None,
+    }));
     finished.sort_by_key(|f| std::cmp::Reverse(f.0));
-    let finished = finished.into_iter().map(|(_, s)| s.clone()).collect();
-    let mut seen = HashSet::new();
-    [active, queued, failed, finished].map(|list| list.into_iter().filter(|s| seen.insert(id(s))).collect())
+    let finished = finished.into_iter().filter(|(_, s)| seen.insert(id(s))).map(|(_, s)| s.clone()).collect();
+    [active, queued, failed, finished]
 }
 
 /// How a download's file is named in the platform's store.
@@ -1490,14 +1482,14 @@ pub fn stored_name(id: &str, owner: &str, stored: Option<i64>) -> String {
 /// The name of song `id`'s download in the rows of profile `owner`, where it is [`Named::Owner`]: the
 /// song's key as a group has it ([`ItemKey::text`]), so what a group saved before keeps its name.
 pub fn download_name(id: &str, owner: &str) -> String {
-    ItemKey { source: Some(owner.to_string()), id: id.to_string() }.text().into_owned()
+    ItemKey::text_for(id, Some(owner)).into_owned()
 }
 
 /// The profile whose rows hold the download saved as `name` ([`download_name`]): its requests go through
 /// that profile's connections alone. None for a name from before 1.3, a song's id, which names no profile.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn download_owner(name: &str) -> Option<String> {
-    ItemKey::from_text(name).source
+    ItemKey::parts(name).1.map(str::to_owned)
 }
 
 /// Files to remove or mark for deletion before forgetting this profile's rows.
@@ -1692,11 +1684,11 @@ impl Held {
         let mut st = c.prepare("SELECT id, done, named, probed, dl_quality, suffix, bit_rate, size FROM downloads WHERE server=coalesce(?1, sid())")?;
         let rows = st.query_map([source], |r| {
             let probed = r.get::<_, Option<bool>>(3)?.unwrap_or(false);
-            let dl_quality: Option<String> = r.get(4)?;
-            let suffix = r.get::<_, Option<String>>(5)?.unwrap_or_default();
+            let dl_quality = r.get_ref(4)?.as_str_or_null()?;
+            let suffix = r.get_ref(5)?.as_str_or_null()?.unwrap_or_default();
             let bit_rate = r.get::<_, Option<u32>>(6)?.unwrap_or(0);
             let size = r.get::<_, Option<i64>>(7)?.unwrap_or(0).max(0) as u64;
-            let quality = DownloadQuality::from_row(dl_quality.as_deref(), probed, &suffix, bit_rate, size);
+            let quality = DownloadQuality::from_row(dl_quality, probed, suffix, bit_rate, size);
             Ok((
                 ItemKey { source: source.map(str::to_string), id: r.get(0)? },
                 Row { done: r.get(1)?, named: Named::of_stored(r.get(2)?), probed, quality: quality.into() },
@@ -1839,10 +1831,8 @@ impl Held {
                 Some(Named::Owner)
             } else if has(id.id.clone()) {
                 Some(Named::Song)
-            } else if r.done {
-                None
             } else {
-                Some(Named::Owner)
+                (!r.done).then_some(Named::Owner)
             };
             (id.clone(), named)
         })
@@ -2091,14 +2081,11 @@ pub fn recovery(pending: &[ItemKey], known: &[DownloadKnown]) -> (DownloadRecove
     let mut r = DownloadRecovery::default();
     let mut failed = Vec::new();
     for id in pending {
-        match by_id.get(id) {
-            None => r.lost.push(id.clone()),
-            Some(k) => match k.state {
-                REMOVING => r.lost.push(id.clone()),
-                COMPLETED => r.finished.push(id.clone()),
-                FAILED => failed.push((id.clone(), k.length, k.bytes)),
-                _ => r.unfinished = true,
-            },
+        match by_id.get(id).copied() {
+            None | Some(DownloadKnown { state: REMOVING, .. }) => r.lost.push(id.clone()),
+            Some(DownloadKnown { state: COMPLETED, .. }) => r.finished.push(id.clone()),
+            Some(DownloadKnown { state: FAILED, length, bytes, .. }) => failed.push((id.clone(), *length, *bytes)),
+            _ => r.unfinished = true,
         }
     }
     (r, failed)
@@ -2119,7 +2106,7 @@ mod tests {
         let running = busy.key();
         let mut t = Tracker { db: Some(db.clone()), ..Tracker::default() };
         t.follow_pending(&ids, |id| *id != running, 1);
-        assert_eq!(t.batch.total, 2);
+        assert_eq!(t.batch.total(), 2);
         assert_eq!(t.batch.expected_bytes, 8000);
         assert_eq!(t.batch.labels[&own.key()], "Own");
         assert_eq!(t.batch.labels[&member.key()], "Member");
@@ -2132,7 +2119,7 @@ mod tests {
         t.followed(&member.key(), FAILED, 4);
         t.follow_quality(192);
         t.follow_pending(&ids, |id| *id != running, 5);
-        assert_eq!((t.batch.total, t.batch.failed), (2, 0));
+        assert_eq!((t.batch.total(), t.batch.failed_ids.len()), (2, 0));
         assert_eq!(t.batch.expected_bytes, 4_800_000, "two 100-second songs at 192 kbps");
     }
 
@@ -2200,18 +2187,18 @@ mod tests {
         b.failed(&ItemKey::own("b"));
         assert!((b.fraction(1.0) - 0.75).abs() < 1e-6);
         b.queued(&ItemKey::own("b"), "Blue", 0);
-        assert_eq!((b.total, b.done, b.failed), (4, 1, 0), "a retry is the same song");
+        assert_eq!((b.total(), b.done, b.failed_ids.len()), (4, 1, 0), "a retry is the same song");
         b.failed(&ItemKey::own("b"));
         b.removed(&ItemKey::own("b"));
         b.removed(&ItemKey::own("c"));
         b.removed(&ItemKey::own("x"));
-        assert_eq!((b.total, b.failed), (2, 0), "cancelled songs leave the count");
+        assert_eq!((b.total(), b.failed_ids.len()), (2, 0), "cancelled songs leave the count");
         b.queued(&ItemKey::own("e"), "", 0);
         assert_eq!(b.label(), None, "a song without an album name");
         b.completed(&ItemKey::own("d"));
         b.completed(&ItemKey::own("e"));
         assert!(b.queued(&ItemKey::own("f"), "Red", 0), "a drained batch starts over");
-        assert_eq!((b.total, b.done, b.label()), (1, 0, Some("Red")));
+        assert_eq!((b.total(), b.done, b.label()), (1, 0, Some("Red")));
     }
     /// What is to come, counted as songs come and go, is what walking every open song counts.
     #[test]

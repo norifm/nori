@@ -17,6 +17,7 @@ on:
       - '!crates/uniffi-bindgen/**'
       - '!crates/uniffi-jni-runtime/**'
       - '!crates/windows-res/**'
+      - '!crates/words/**'
       - vendor/**
       - Cargo.toml
       - Cargo.lock

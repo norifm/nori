@@ -10,10 +10,8 @@ enum Network {
 
     static func start() {
         monitor.pathUpdateHandler = { path in
-            let kind = path.status != .satisfied ? "offline" : path.isExpensive || path.isConstrained ? "metered" : "unmetered"
-            Ask.network(kind).send()
-            if path.status == .satisfied { nori_ios_network_back() }
             let up = path.status == .satisfied
+            nori_ios_network_changed(up, path.isExpensive || path.isConstrained)
             DispatchQueue.main.async { Nori.shared.networkChanged(up: up) }
         }
         monitor.start(queue: DispatchQueue(label: "nori.network", qos: .utility))
@@ -320,9 +318,9 @@ extension UIApplication {
         let name = url.lastPathComponent
         off({ () -> [[String: Any]] in
             guard let data = try? Data(contentsOf: url) else { return [] }
-            return data.withUnsafeBytes { takenJSON(nori_ios_import_file(name, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)) as? [[String: Any]] ?? [] }
+            return data.withUnsafeBytes { takenValue(nori_ios_import_file(name, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)) as? [[String: Any]] ?? [] }
         }) { lists in
-            if lists.isEmpty { return Nori.shared.say(Say.importFileEmpty) }
+            if lists.isEmpty { return Nori.shared.say(L("No playlists in this file")) }
             read(lists)
         }
     }

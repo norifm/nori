@@ -1,6 +1,6 @@
 //! The player build: the session every client shares (`nori_host::session`) over the worker's `fetch`,
 //! its engine driven by the worker (no threads), its sound pulled by the AudioWorklet through the page's
-//! messages, its reports handed to the page as JSON.
+//! messages, its reports handed to the page as MessagePack.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -10,7 +10,6 @@ use nori_core::automix::beats::{Cut, MixEnd};
 use nori_core::look::clock_on;
 use nori_core::lyrics_follow::LyricsNow;
 use nori_core::pages::HeroPress;
-use nori_core::race::LyricsPick;
 use nori_core::remote::JamError;
 use nori_core::rules::QueueMoment;
 use nori_core::settings::SavedServer;
@@ -23,11 +22,13 @@ use nori_look::lyrics::LyricClock;
 use nori_player::queue::PlaybackError;
 use nori_tasks::{Local, OneThread};
 use parking_lot::Mutex;
+use serde::Serialize;
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
 
 use crate::fetch::Fetch;
-use crate::{error, error_value, net_error, net_failure, Nori};
+use crate::pages::SongRow;
+use crate::{error, error_value, net_error, net_failure, packed, unpack, Nori};
 
 /// How far ahead of the ear the worklet is kept fed, ms. It asks for more twice in that time, so a worker
 /// held up for half a second is not heard, and a change is heard at once: what the worklet holds is dropped
@@ -35,6 +36,8 @@ use crate::{error, error_value, net_error, net_failure, Nori};
 const AHEAD_MS: u64 = 1000;
 
 /// What the worklet is told to do, in order ([`Nori::orders`]).
+#[derive(Serialize)]
+#[serde(tag = "do", rename_all = "camelCase")]
 enum Order {
     /// Stop where it is, keeping what it holds.
     Pause,
@@ -44,16 +47,18 @@ enum Order {
     /// Drop what it holds, answered with the frames dropped ([`Nori::flushed`]).
     Flush,
     /// Fade to `to` over `ms`, from `from` or where it is.
-    Ramp { from: Option<f32>, to: f32, ms: i64 },
+    Ramp { from: Option<f64>, to: f64, ms: i64 },
     /// The listener's volume, 0 to 1, laid over everything the engine does (the desktop's sound card
     /// level).
-    Volume { level: f32 },
+    Volume { level: f64 },
 }
 
 /// The AudioWorklet's side: what the worker pulls for it, and what it holds.
 #[derive(Default)]
 struct Card {
     feed: Option<Feed>,
+    /// Reused across pulls. Only samples actually read cross into the worker's transfer buffer.
+    samples: Vec<f32>,
     playing: bool,
     /// The AudioContext's rate.
     rate: u32,
@@ -89,15 +94,16 @@ fn time_ms() -> f64 {
 }
 
 impl Card {
-    /// The feed and how many frames the worklet can take, counting only playback it has reported.
-    fn ready(&mut self) -> Option<(&mut Feed, usize)> {
+    /// The feed, the samples it fills and how many frames the worklet can take, counting only playback it
+    /// has reported.
+    fn ready(&mut self) -> Option<(&mut Feed, &mut Vec<f32>, usize)> {
         if !self.playing || self.flushing > 0 {
             return None;
         }
         let feed = self.feed.as_mut()?;
         let room = (self.rate as u64 * AHEAD_MS / 1000).saturating_sub(self.sent.saturating_sub(self.played)) as usize;
         let frames = room.min(feed.available());
-        (frames > 0).then_some((feed, frames))
+        (frames > 0).then_some((feed, &mut self.samples, frames))
     }
 
     /// The AudioContext's frame heard now.
@@ -188,7 +194,7 @@ impl AudioOutput for Output {
     }
 
     fn ramp(&mut self, from: Option<f32>, target: f32, ms: i64) {
-        self.0.lock().orders.push(Order::Ramp { from, to: target, ms });
+        self.0.lock().orders.push(Order::Ramp { from: from.map(f64::from), to: target.into(), ms });
     }
 
     fn holding(&self) -> bool {
@@ -215,7 +221,7 @@ impl Js {
     }
 
     fn say(&self, v: &Value) {
-        let _ = self.0.call1(&JsValue::NULL, &JsValue::from_str(&v.to_string()));
+        crate::send_bytes(&self.0, &packed(v));
     }
 
     /// The worker echoes the request key with each end, even after the song was replaced.
@@ -241,7 +247,7 @@ impl Js {
     fn hand_song(&self, song: u32, part: ForWords) {
         let fields: Vec<(&str, JsValue)> = match part {
             ForWords::Samples { rate, x } => vec![("rate", rate.into()), ("x", js_sys::Float32Array::from(&x[..]).into())],
-            ForWords::Place { lyrics } => vec![("lyrics", lyrics.into())],
+            ForWords::Place { lyrics } => vec![("lyrics", js_sys::Uint8Array::from(&lyrics[..]).into())],
             ForWords::Dropped => vec![("dropped", true.into())],
         };
         let given = js_sys::Object::new();
@@ -287,6 +293,38 @@ struct DisplayedQueue {
     sent: Option<(u32, QueueShown)>,
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum QueueUpdate<'a> {
+    All(Rows<'a>),
+    Changed { start: usize, end: usize, rows: Rows<'a>, order: &'a [u32] },
+    Moved { places: Vec<u32> },
+}
+
+/// Write each song straight into the report, without keeping a second copy of the queue.
+struct Rows<'a> {
+    core: &'a nori_core::Core,
+    shown: &'a QueueShown,
+    order: &'a [u32],
+}
+
+impl Serialize for Rows<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Row<'a> {
+            index: u32,
+            #[serde(flatten)]
+            song: Option<SongRow<'a>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            by: Option<&'a String>,
+        }
+        serializer.collect_seq(self.order.iter().map(|&index| {
+            let song = self.shown.songs.get(index as usize).filter(|s| !s.id.is_empty());
+            Row { index, song: song.map(|s| SongRow(self.core, s)), by: self.shown.by.get(&index) }
+        }))
+    }
+}
+
 impl DisplayedQueue {
     fn read(h: &Session, before: Option<Self>) -> Self {
         let shown = h.queue_shown(before.as_ref().map(|q| &q.shown));
@@ -308,38 +346,32 @@ impl DisplayedQueue {
     /// among those it holds, when only their order changed and the page reads that (`moves`); or from those it
     /// holds how many it keeps at the start and at the end, the rows between and each row's list index:
     /// `{ start, end, rows, order }`.
-    fn rows_for(&self, core: &nori_core::Core, held: Option<u32>, moves: bool) -> Value {
-        let all = self.shown.rows.order.len();
+    fn rows_for<'a>(&'a self, core: &'a nori_core::Core, held: Option<u32>, moves: bool) -> QueueUpdate<'a> {
         let sent = self.sent.as_ref().filter(|(at, _)| held.is_some_and(|held| held >= *at)).map(|(_, sent)| sent);
         if let Some(places) = sent.filter(|_| moves).and_then(|sent| self.shown.rows_moved(sent)) {
-            return json!({ "places": places });
+            return QueueUpdate::Moved { places };
         }
         let (start, end) = sent.map_or((0, 0), |sent| self.shown.rows_shared(sent));
-        let rows = self.rows(core, start..all - end);
+        let order = &self.shown.rows.order;
+        let rows = Rows { core, shown: &self.shown, order: &order[start..order.len() - end] };
         if start + end == 0 {
-            return rows;
+            QueueUpdate::All(rows)
+        } else {
+            QueueUpdate::Changed { start, end, rows, order }
         }
-        json!({ "start": start, "end": end, "rows": rows, "order": self.shown.rows.order })
     }
+}
 
-    fn rows(&self, core: &nori_core::Core, places: std::ops::Range<usize>) -> Value {
-        let shown = &self.shown;
-        Value::Array(
-            shown.rows.order[places]
-                .iter()
-                .map(|&i| {
-                    let mut v = match shown.songs.get(i as usize).filter(|s| !s.id.is_empty()) {
-                        Some(s) => crate::pages::song(core, s),
-                        None => json!({}),
-                    };
-                    v["index"] = json!(i);
-                    if let Some(by) = shown.by.get(&i) {
-                        v["by"] = json!(by);
-                    }
-                    v
-                })
-                .collect(),
-        )
+/// The clock owns the word times. The page needs only the lines and how far to light them.
+struct ShownLyrics {
+    song: String,
+    clock: LyricClock,
+    timed: Vec<bool>,
+}
+
+impl ShownLyrics {
+    fn swept(&self, active: i32) -> bool {
+        usize::try_from(active).ok().and_then(|i| self.timed.get(i)).copied().unwrap_or(false)
     }
 }
 
@@ -359,8 +391,7 @@ pub struct Live {
     hidden: Cell<bool>,
     /// This browser cannot place words.
     wordless: Cell<bool>,
-    /// The lyrics shown: the song, the pick and its clock.
-    lyrics: RefCell<Option<(nori_core::ItemKey, LyricsPick, LyricClock)>>,
+    lyrics: RefCell<Option<ShownLyrics>>,
 }
 
 impl Live {
@@ -398,7 +429,7 @@ impl Nori {
                 nori_host::Level::new(
                     initial,
                     Some(Box::new(move |level| {
-                        card.lock().orders.push(Order::Volume { level });
+                        card.lock().orders.push(Order::Volume { level: level.into() });
                         wake.call();
                         if std::mem::replace(&mut *saved.lock(), level) != level {
                             settings.keep_app_value(VOLUME, level.to_string());
@@ -439,11 +470,17 @@ impl Nori {
     /// `{ kind: "lyrics", song, state: "looking" | "failed" | "shown", lyrics, readingMs, origin, timing }`.
     fn show_lyrics(&self, now: LyricsNow) {
         let (song, state) = match now {
-            LyricsNow::Shown { song, pick } => {
-                let at = self.position_now();
-                self.live.tell.say(&json!({ "kind": "lyrics", "song": song.text(), "state": "shown", "lyrics": pick.lyrics, "readingMs": nori_look::lyrics::READING_MS, "origin": format!("{:?}", pick.origin), "timing": timing(pick.lyrics.timing) }));
-                let clock = clock_on(&pick.lyrics, at);
-                *self.live.lyrics.borrow_mut() = Some((song, pick, clock));
+            LyricsNow::Shown { song, mut pick } => {
+                let song = song.text().into_owned();
+                let clock = clock_on(&pick.lyrics, self.position_now());
+                let mut timed = Vec::with_capacity(pick.lyrics.lines.len());
+                for line in &mut pick.lyrics.lines {
+                    timed.push(!line.words.is_empty());
+                    line.words.clear();
+                    line.backing_words.clear();
+                }
+                self.live.tell.say(&json!({ "kind": "lyrics", "song": song, "state": "shown", "lyrics": pick.lyrics, "readingMs": nori_look::lyrics::READING_MS, "origin": format!("{:?}", pick.origin), "timing": timing(pick.lyrics.timing) }));
+                *self.live.lyrics.borrow_mut() = Some(ShownLyrics { song, clock, timed });
                 return;
             }
             LyricsNow::Looking { song } => (Some(song.text().into_owned()), "looking"),
@@ -515,12 +552,16 @@ impl Nori {
         self.live.open.borrow().as_ref().map(|o| f(&o.host))
     }
 
+    fn remote(&self) -> Option<Arc<nori_core::remote::Remote>> {
+        self.with(|h| h.remote()).flatten()
+    }
+
     fn pending_play(&self) -> Result<nori_host::session::PendingPlay, JsValue> {
         self.with(|h| h.pending_play()).ok_or_else(|| error("not signed in"))
     }
 
     async fn queue_fetch(&self, what: nori_host::Fetch, next: bool) -> Result<usize, JsValue> {
-        let client = self.client().ok_or_else(|| error("not signed in"))?;
+        let client = self.require_client()?;
         let songs = what.songs(&client).await.map_err(net_error)?;
         let n = songs.len();
         if n > 0 {
@@ -578,31 +619,31 @@ impl Nori {
         }
     }
 
-    /// Plays `songs` (JSON, as a page read them) from `start`, shuffled with `shuffle`; `kind`, `id` and
+    /// Plays `songs` as a page read them from `start`, shuffled with `shuffle`; `kind`, `id` and
     /// `source` name the page they are the list of (an album, a playlist), or are empty.
-    pub fn play(&self, songs: String, start: usize, shuffle: bool, kind: String, id: String, source: Option<String>) -> Result<(), JsValue> {
-        let songs: Vec<Song> = serde_json::from_str(&songs).map_err(error)?;
+    pub fn play(&self, songs: &[u8], start: usize, shuffle: bool, kind: String, id: String, source: Option<String>) -> Result<(), JsValue> {
+        let songs: Vec<Song> = unpack(songs)?;
         self.with(|h| h.play(songs, start, shuffle, page_of(kind, id, source))).ok_or_else(|| error("not signed in"))
     }
 
     /// The Play of the page `kind`, `id` and `source` name, as it stands (`Session::page_buttons`):
     /// `{ pausing, toggles }`: it reads Pause; a press pauses or resumes the page's queue rather than starting its songs.
-    pub fn page_play(&self, kind: String, id: String, source: Option<String>) -> String {
+    pub fn page_play(&self, kind: String, id: String, source: Option<String>) -> Vec<u8> {
         let stands = page_of(kind, id, source).and_then(|page| {
             self.with(|h| {
                 let now = h.now();
                 h.page_buttons(&page, now.playing, now.buffering)
             })
         });
-        json!({ "pausing": stands.as_ref().is_some_and(|b| b.pausing), "toggles": stands.is_some_and(|b| b.play_press == HeroPress::Toggle) }).to_string()
+        packed(&json!({ "pausing": stands.as_ref().is_some_and(|b| b.pausing), "toggles": stands.is_some_and(|b| b.play_press == HeroPress::Toggle) }))
     }
 
-    /// Adds `songs` (JSON) after the current one (`next`) or at the end.
-    pub fn enqueue(&self, songs: String, next: bool, profile: Option<String>) -> Result<(), JsValue> {
+    /// Adds `songs` after the current one (`next`) or at the end, unless `profile` is given and no longer open.
+    pub fn enqueue(&self, songs: &[u8], next: bool, profile: Option<String>) -> Result<(), JsValue> {
         if profile.is_some_and(|id| self.app.settings.prefs(|p| p.active_server_id != id)) {
             return Ok(());
         }
-        let songs: Vec<Song> = serde_json::from_str(&songs).map_err(error)?;
+        let songs: Vec<Song> = unpack(songs)?;
         self.with(|h| h.enqueue(songs, next)).ok_or_else(|| error("not signed in"))
     }
 
@@ -620,12 +661,12 @@ impl Nori {
         self.with(|h| h.halt());
     }
 
-    /// The sleep timer's choices (JSON): `[{minutes, end, songs}]`, all zeros for "Off" (first, while one
+    /// The sleep timer's choices: `[{minutes, end, songs}]`, all zeros for "Off" (first, while one
     /// runs).
-    pub fn sleep_choices(&self) -> String {
+    pub fn sleep_choices(&self) -> Vec<u8> {
         let (running, elsewhere) = self.with(|h| (h.sleep() != nori_core::sleep::Sleep::Off, h.elsewhere().is_some())).unwrap_or_default();
         let rows: Vec<Value> = nori_core::menus::sleep_choices(running, elsewhere).iter().map(|c| json!({ "minutes": c.minutes, "end": c.end_of_track, "songs": c.songs })).collect();
-        Value::from(rows).to_string()
+        packed(&rows)
     }
 
     /// Sets the sleep timer to one of its choices (all zeros: off).
@@ -695,12 +736,12 @@ impl Nori {
     }
 
     /// Append a playlist still filling in the order chosen when Add to queue was pressed.
-    pub async fn queue_playlist(&self, playlist: String, name: String, reversed: bool, profile: String) -> Result<Option<usize>, JsValue> {
+    pub async fn queue_playlist(&self, playlist: &[u8], name: String, reversed: bool, profile: String) -> Result<Option<usize>, JsValue> {
         use nori_core::browse::{PlaylistSongOrder, PlaylistSongSort};
         if self.app.settings.prefs(|p| p.active_server_id != profile) {
             return Ok(None);
         }
-        let playlist: nori_core::Playlist = serde_json::from_str(&playlist).map_err(error)?;
+        let playlist: nori_core::Playlist = unpack(playlist)?;
         let sort = PlaylistSongSort::of_name(&name).ok_or_else(|| error(format!("no playlist order {name}")))?;
         let what = nori_host::Fetch::filling_playlist(&playlist, PlaylistSongOrder { sort, reversed });
         self.queue_fetch(what, false).await.map(Some)
@@ -715,13 +756,13 @@ impl Nori {
     /// The Library's Shuffle: random albums, each whole, or with `listed` (`{ favorites, filter }`, as the
     /// songs list was asked for) random songs of those it keeps (`Client::shuffle_listed`).
     /// Returns the number of songs found.
-    pub async fn shuffle_library(&self, listed: Option<String>) -> Result<usize, JsValue> {
+    pub async fn shuffle_library(&self, listed: Option<Vec<u8>>) -> Result<usize, JsValue> {
         #[derive(serde::Deserialize)]
         struct Listed {
             favorites: bool,
             filter: nori_core::browse::LibraryFilter,
         }
-        let listed = listed.map(|value| serde_json::from_str::<Listed>(&value)).transpose().map_err(error)?;
+        let listed = listed.map(|l| unpack::<Listed>(&l)).transpose()?;
         self.pending_play()?.shuffle(listed.map(|l| (l.favorites, l.filter))).await.map_err(net_error)
     }
 
@@ -817,7 +858,7 @@ impl Nori {
     }
 
     /// The settings the queue offers, as the device playing it has them (`Handle::queue_modes`).
-    pub fn queue_settings(&self) -> String {
+    pub fn queue_settings(&self) -> Vec<u8> {
         crate::queue_settings(self.with(|h| h.queue_modes()).unwrap_or_else(|| Some(self.app.settings.prefs(nori_core::settings_model::queue_modes))))
     }
 
@@ -834,8 +875,8 @@ impl Nori {
     }
 
     /// What the plugins on override: `[[key, value]]`, as text.
-    pub fn plugin_overrides(&self, overrides: String) -> Result<(), JsValue> {
-        let overrides: Vec<(String, String)> = serde_json::from_str(&overrides).map_err(error)?;
+    pub fn plugin_overrides(&self, overrides: &[u8]) -> Result<(), JsValue> {
+        let overrides: Vec<(String, String)> = unpack(overrides)?;
         match self.with(|h| h.lay_overrides(overrides.clone())) {
             Some(()) => {}
             None => {
@@ -862,40 +903,53 @@ impl Nori {
     /// `backing` of its backing vocals, in UTF-16 units; `held`: the lines before it still sung with it, each
     /// `[line, sung, backing]`, `sung` -1 for one lit whole; `wait`: ms until it next changes, a display frame
     /// being `frame_ms`; 0 never), or null without lyrics.
-    pub fn lyrics_now(&self, frame_ms: u32) -> String {
+    pub fn lyrics_now(&self, frame_ms: u32) -> Vec<u8> {
         let lyrics = self.live.lyrics.borrow();
-        let Some((song, pick, clock)) = lyrics.as_ref() else { return "null".into() };
+        let Some(shown) = lyrics.as_ref() else { return packed(&()) };
+        let clock = &shown.clock;
         let sweep = self.app.settings.in_effect(|p| p.lyrics_sweep);
         let step = clock.advance(self.position_now(), sweep, true, true);
         let wait = clock.wait_ms(&step, sweep, frame_ms as u64).unwrap_or(0);
-        let active = step.frame.active;
-        let held: Vec<(i32, f32, f32)> = (active - nori_look::lyrics::MOST_HELD as i32..active)
-            .filter(|line| nori_look::lyrics::is_held(clock.held(), *line, active))
+        #[derive(Serialize)]
+        struct Frame<'a> {
+            song: &'a str,
+            active: i32,
+            held: Vec<(i32, f64, f64)>,
+            glide: i32,
+            swept: bool,
+            sung: f64,
+            backing: f64,
+            wait: u64,
+        }
+        let frame = step.frame;
+        let active = frame.active;
+        let held = (active - nori_look::lyrics::MOST_HELD as i32..active)
+            .filter(|&line| nori_look::lyrics::is_held(clock.held(), line, active))
             .map(|line| {
                 let (sung, backing) = clock.sung_of(line as usize);
-                (line, if sweep && swept(pick, line) { sung } else { -1.0 }, backing)
+                (line, if sweep && shown.swept(line) { f64::from(sung) } else { -1.0 }, f64::from(backing))
             })
             .collect();
-        json!({ "song": song.text(), "active": active, "held": held, "glide": step.frame.glide_ms, "swept": sweep && swept(pick, active), "sung": step.frame.sung, "backing": clock.backing_sung(), "wait": wait }).to_string()
+        packed(&Frame { song: &shown.song, active, held, glide: frame.glide_ms, swept: sweep && shown.swept(active), sung: frame.sung.into(), backing: clock.backing_sung().into(), wait })
     }
 
     /// A tap on lyric line `line`: shows it at once and plays from where it is sung, the lyrics' timing
     /// applied. `{ active, swept, ms }`: the line lit (`swept` as in `lyrics_now`) and the place sought;
     /// null without synced lyrics, or for a
     /// jam guest who may not seek for everyone (its taps reach nothing, as on Android).
-    pub fn lyrics_tap(&self, line: usize) -> String {
-        let jam = self.with(|h| h.remote().and_then(|r| r.jam_controls())).flatten();
+    pub fn lyrics_tap(&self, line: usize) -> Vec<u8> {
+        let jam = self.remote().and_then(|r| r.jam_controls());
         if self.guest() && jam.is_none_or(|j| j.controls.seek == nori_core::remote::Reach::Nowhere) {
-            return "null".into();
+            return packed(&());
         }
         let lyrics = self.live.lyrics.borrow();
-        let Some((_, pick, clock)) = lyrics.as_ref().filter(|(_, pick, _)| pick.lyrics.synced) else { return "null".into() };
-        let ms = clock.tap(line);
-        let active = clock.shown().active;
-        let swept = self.app.settings.in_effect(|p| p.lyrics_sweep) && swept(pick, active);
+        let Some(shown) = lyrics.as_ref().filter(|l| l.clock.timing().synced()) else { return packed(&()) };
+        let ms = shown.clock.tap(line);
+        let active = shown.clock.shown().active;
+        let swept = self.app.settings.in_effect(|p| p.lyrics_sweep) && shown.swept(active);
         drop(lyrics);
         self.seek(ms as f64);
-        json!({ "active": active, "swept": swept, "ms": ms }).to_string()
+        packed(&json!({ "active": active, "swept": swept, "ms": ms }))
     }
 
     /// The lyrics shown a step sooner (`dir` > 0) or later (< 0), or back to the sync check's timing
@@ -916,7 +970,14 @@ impl Nori {
     /// The page numbers its requests in order. `queue` is null when `held` received those same rows, and
     /// only what changed when it received the ones before (`DisplayedQueue::rows_for`). `moves`: the page reads
     /// a new order of its rows. One loaded before an update may be older than this module, and does not say so.
-    pub fn now(&self, request: Option<u32>, held: Option<u32>, moves: Option<bool>) -> String {
+    pub fn now(&self, request: Option<u32>, held: Option<u32>, moves: Option<bool>) -> Result<Vec<u8>, JsValue> {
+        #[derive(Serialize)]
+        struct Report<'a> {
+            #[serde(flatten)]
+            playback: Value,
+            song: Option<SongRow<'a>>,
+            queue: Option<QueueUpdate<'a>>,
+        }
         self.live.open.borrow().as_ref().map(|o| {
             let h = &o.host;
             let n = h.now();
@@ -929,11 +990,11 @@ impl Nori {
             let status = here.then(|| h.engine.status());
             let there = h.elsewhere().map(|e| e.mirror);
             let marks = n.mix_marks();
-            let mut report = json!({
+            let playback = json!({
                 "state": format!("{:?}", n.state),
                 "playing": n.playing,
                 "index": n.index,
-                "id": n.song.as_ref().map(|s| nori_core::Keyed::key(s).text().into_owned()),
+                "id": n.song.as_ref().map(|s| nori_core::ItemKey::text_for(&s.id, s.source.as_deref())),
                 "page": h.page_playing(),
                 "positionMs": n.position_now(),
                 "fadingMs": n.fading_ms(),
@@ -941,7 +1002,6 @@ impl Nori {
                 "mixing": n.mixing,
                 "mixMarks": [marks.into, marks.out],
                 "buffering": n.buffering,
-                "song": n.song.as_ref().map(|s| crate::pages::song(core, s)),
                 "current": shown.rows.now,
                 "from": shown.rows.from,
                 "nextSongs": shown.rows.next_songs,
@@ -964,16 +1024,13 @@ impl Nori {
                 "underruns": status.as_ref().map_or(0, |s| s.underruns),
                 "transition": status.as_ref().and_then(|s| core.session.transition_notes(s.index, s.id.as_ref()?, false).0).map(|t| json!({ "kind": format!("{:?}", t.kind), "into": t.incoming_id.text(), "reason": t.reason })),
             });
-            report["queue"] = match (held, queue.since) {
-                (Some(held), Some(since)) if held >= since => Value::Null,
-                _ => {
-                    queue.since = queue.since.or(request);
-                    queue.rows_for(core, held, moves == Some(true))
-                }
-            };
-            report.to_string()
+            let already_sent = matches!((held, queue.since), (Some(held), Some(since)) if held >= since);
+            let rows = (!already_sent).then(|| queue.rows_for(core, held, moves == Some(true)));
+            let report = rmp_serde::to_vec_named(&Report { playback, song: n.song.as_ref().map(|s| SongRow(core, s)), queue: rows }).map_err(error)?;
+            queue.since = queue.since.or(request);
+            Ok(report)
         })
-        .unwrap_or_else(|| "null".into())
+        .unwrap_or_else(|| Ok(crate::packed(&())))
     }
 
     /// Runs the engine and hands on what was said: ms until it wants to run again, -1 for when the page
@@ -987,10 +1044,10 @@ impl Nori {
         }
     }
 
-    /// What the rhythm model read of an end handed to `hear`: a `beats::EndRead` as JSON, empty where it broke on it.
-    pub fn end_read(&self, key: &str, intro: bool, read: &str) {
+    /// What the rhythm model read of an end handed to `hear`: a `beats::EndRead` as MessagePack, empty where it broke on it.
+    pub fn end_read(&self, key: &str, intro: bool, read: &[u8]) {
         let Ok(request) = key.parse() else { return };
-        let read = if read.is_empty() { Ok(Default::default()) } else { serde_json::from_str(read) };
+        let read = if read.is_empty() { Ok(Default::default()) } else { rmp_serde::from_slice(read) };
         let Ok(read) = read else { return };
         if let Some(o) = self.live.open.borrow().as_ref() {
             o.driven.borrow().end_read(request, if intro { MixEnd::Intro } else { MixEnd::Outro }, read);
@@ -1008,10 +1065,10 @@ impl Nori {
 
     /// The lyrics handed to `spell` for `song` with their words placed, empty when they are not what is sung; undefined where
     /// it broke.
-    pub fn words_placed(&self, song: u32, placed: Option<String>) {
+    pub fn words_placed(&self, song: u32, placed: Option<Vec<u8>>) {
         if let Some(o) = self.live.open.borrow().as_ref() {
             if let Some(words) = o.driven.borrow().words() {
-                words.answered(song, placed.as_deref());
+                words.answered(song, placed);
             }
         }
     }
@@ -1049,36 +1106,40 @@ impl Nori {
     /// Fills `out` with interleaved samples for the worklet, as many as the engine has made up to
     /// [`AHEAD_MS`] ahead of what it played; returns the frames written. Nothing while paused or while a
     /// flush is unanswered.
-    pub fn pull(&self, out: &mut [f32]) -> usize {
+    pub fn pull(&self, out: &js_sys::Float32Array) -> usize {
         let mut card = self.live.card.lock();
-        let Some((feed, frames)) = card.ready() else { return 0 };
+        let Some((feed, samples, frames)) = card.ready() else { return 0 };
         let ch = feed.format().channels.max(1);
-        let n = (out.len() / ch).min(frames);
+        let len = out.length() as usize;
+        let n = (len / ch).min(frames);
         if n == 0 {
             return 0;
         }
-        let got = feed.pull(&mut out[..n * ch]);
+        // A &mut [f32] argument would copy the whole buffer both ways, even on an empty pull.
+        if samples.len() < len {
+            samples.resize(len, 0.0);
+        }
+        let got = feed.pull(&mut samples[..n * ch]);
+        let filled = &samples[..got * ch];
+        if filled.len() == len {
+            out.copy_from(filled);
+        } else {
+            out.subarray(0, filled.len() as u32).copy_from(filled);
+        }
         card.sent += got as u64;
         got
     }
 
-    /// What the worklet is to do, in order: a JSON list of its messages, empty for none.
-    pub fn orders(&self) -> String {
-        let orders = std::mem::take(&mut self.live.card.lock().orders);
+    /// What the worklet is to do, in order. Most turns have nothing to send.
+    pub fn orders(&self) -> Option<Vec<u8>> {
+        let mut card = self.live.card.lock();
+        let orders = &mut card.orders;
         if orders.is_empty() {
-            return String::new();
+            return None;
         }
-        let told: Vec<Value> = orders
-            .into_iter()
-            .map(|o| match o {
-                Order::Pause => json!({ "do": "pause" }),
-                Order::Resume { at } => json!({ "do": "resume", "at": at }),
-                Order::Flush => json!({ "do": "flush" }),
-                Order::Ramp { from, to, ms } => json!({ "do": "ramp", "from": from, "to": to, "ms": ms }),
-                Order::Volume { level } => json!({ "do": "volume", "level": level }),
-            })
-            .collect();
-        Value::Array(told).to_string()
+        let told = packed(orders);
+        orders.clear();
+        Some(told)
     }
 
     /// The worklet's report: `played` frames in all.
@@ -1100,7 +1161,7 @@ impl Nori {
     /// Other devices play in step with this one, or it with another: when each sample is heard matters,
     /// and the sound card's clock runs at its own pace.
     pub fn in_step(&self) -> bool {
-        self.with(|h| h.remote().is_some_and(|r| r.in_step())).unwrap_or(false)
+        self.remote().is_some_and(|r| r.in_step())
     }
 
     /// The worklet answered `flushes` flushes, dropping `dropped` frames it held: they are taken back
@@ -1118,7 +1179,7 @@ impl Nori {
 
     /// Channels for the next pull, or 0 when there is nothing to send.
     pub fn channels(&self) -> usize {
-        self.live.card.lock().ready().map_or(0, |(feed, _)| feed.format().channels)
+        self.live.card.lock().ready().map_or(0, |(feed, ..)| feed.format().channels)
     }
 
     /// Whether music plays and more is to come: the worklet running dry is then a fault. Held, it plays
@@ -1134,7 +1195,7 @@ impl Nori {
 impl Nori {
     /// The jam as the page shows it: `{ start, hosting, guest, link, host, you, members: [{ id, name,
     /// role }], pending: [{ request, from, fromId, provider, song }], along, remoteSongsOffered, remoteSongs, autoAccept, listening, asks, controls }`.
-    pub fn jam(&self) -> String {
+    pub fn jam(&self) -> Vec<u8> {
         self.with(|h| {
             let r = h.remote();
             let start = r.as_ref().map_or(nori_core::remote::JamStart::Unavailable, |r| r.jam_start());
@@ -1146,7 +1207,7 @@ impl Nori {
             } else {
                 None
             };
-            json!({
+            packed(&json!({
                 "start": format!("{start:?}"),
                 "route": r.as_ref().map(|r| r.jam_route()),
                 "peerPrompt": view.as_ref().is_some_and(|v| v.peer_prompt),
@@ -1186,16 +1247,15 @@ impl Nori {
                 "note": view.as_ref().and_then(|v| v.note()).map(jam_note),
                 "unplayable": view.as_ref().map_or(Vec::new(), |v| v.unplayable.clone()),
                 "homeOnly": home_only,
-            })
-            .to_string()
+            }))
         })
-        .unwrap_or_else(|| "null".into())
+        .unwrap_or_else(|| packed(&()))
     }
 
     /// Starts hosting a jam with the start sheet's settings; its invite link (null when one is being
     /// started already).
     pub async fn jam_open(&self, ask_first: bool, along: bool, remote_songs: bool) -> Result<Option<String>, JsValue> {
-        let remote = self.with(|h| h.remote()).flatten().ok_or_else(|| error_value(json!({ "kind": "remoteOff" })))?;
+        let remote = self.remote().ok_or_else(|| error_value(json!({ "kind": "remoteOff" })))?;
         let link = remote.clone().jam_open_with(along, ask_first).await.map_err(jam_error)?;
         // Nobody has the invite before it shows: the settings are in place before anyone can join.
         if link.is_some() && remote_songs {
@@ -1206,14 +1266,14 @@ impl Nori {
 
     /// Makes who joins the jam this device hosts wait to be let in ("Ask me first"), or not.
     pub fn jam_ask_first(&self, on: bool) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.jam_ask_first(on);
         }
     }
 
     /// Lets `member`, who knocks under Ask me first, into the jam, or turns them away (host or admin).
     pub fn jam_admit(&self, member: String, accept: bool) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.jam_act(nori_core::remote::wire::Op::Admit { member, accept });
         }
     }
@@ -1221,7 +1281,7 @@ impl Nori {
     /// Answers who (`member`) or what (`request`) is asked about over the page.
     pub fn jam_answer(&self, member: Option<String>, request: f64, accept: bool) {
         use nori_core::remote::wire::Op;
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.jam_answer(match member {
                 Some(member) => Op::Admit { member, accept },
                 None => Op::Decide { request: request as u64, accept },
@@ -1231,69 +1291,69 @@ impl Nori {
 
     /// The page lists everyone and everything that waits in the jam: none of it is asked about again.
     pub fn jam_seen(&self) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.jam_seen();
         }
     }
 
     /// Ends the jam this device hosts.
     pub fn jam_close(&self) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.jam_close();
         }
     }
 
     /// Lets the jam's guests listen along, or not.
     pub fn jam_along(&self, on: bool) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.jam_along(on);
         }
     }
 
     /// Lets the jam's guests ask for provider songs, or not.
     pub fn jam_remote_songs(&self, on: bool) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.jam_remote_songs(on);
         }
     }
 
     /// Queues new guest requests automatically while enabled.
     pub fn jam_auto_accept(&self, on: bool) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.jam_auto_accept(on);
         }
     }
 
     /// Makes member `member` an admin of the jam this device hosts, or a guest again.
     pub fn jam_promote(&self, member: String, admin: bool) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.jam_act(nori_core::remote::wire::Op::Promote { member, admin });
         }
     }
 
     /// Sends member `member` out of the jam this device hosts.
     pub fn jam_kick(&self, member: String) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.jam_act(nori_core::remote::wire::Op::Kick { member });
         }
     }
 
     /// Accepts or declines request `request` (host or admin).
     pub fn jam_decide(&self, request: f64, accept: bool) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.jam_act(nori_core::remote::wire::Op::Decide { request: request as u64, accept });
         }
     }
 
     pub fn jam_peer_answer(&self, allow: bool) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.jam_peer_answer(allow);
         }
     }
 
     /// Listens along with the jam this guest is in, or only shows it.
     pub fn jam_listen(&self, on: bool) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.listen(on);
         }
     }
@@ -1302,7 +1362,7 @@ impl Nori {
     /// device's jam) or "ended".
     pub async fn jam_join(&self, link: String, name: String) -> Result<String, JsValue> {
         use nori_core::remote::JamJoin;
-        let remote = self.with(|h| h.remote()).flatten();
+        let remote = self.remote();
         let transport: Arc<dyn nori_core::transport::Transport> = Arc::new(Fetch(()));
         let pass = match nori_core::remote::jam_join(transport, self.app.settings.clone(), remote, link, name.clone()).await.map_err(jam_error)? {
             JamJoin::Joined { pass } => pass,
@@ -1350,12 +1410,13 @@ fn jam_note(note: nori_core::remote::JamNote) -> serde_json::Value {
 /// Moving the music between the account's devices ("Play on"), through the relay.
 #[wasm_bindgen]
 impl Nori {
-    /// One snapshot for the output picker and the library's availability.
-    pub fn devices(&self, kinds: String, order: Option<String>, expanded: bool) -> String {
+    /// One snapshot for the output picker and the library's availability. `order` is the picker's rows as
+    /// last given, so they keep their places. `kinds` (`{ phone, desktop, terminal, guest, tv, browser }`)
+    /// words the kinds that tell devices of one name apart.
+    pub fn devices(&self, kinds: &[u8], order: &[u8], expanded: bool) -> Vec<u8> {
         use nori_core::places::{places, PlaceList};
-        let words = crate::sync::kind_words(&kinds);
+        let words = crate::sync::kind_words(kinds);
         self.with(|h| {
-            let waits = h.core.library_waits().map(|w| format!("{w:?}"));
             let remote = h.remote().filter(|_| !h.guest);
             let devices = remote.as_ref().map(|r| r.devices()).unwrap_or_default();
             let reached = remote.as_ref().map(|r| r.outputs()).unwrap_or_default();
@@ -1368,22 +1429,28 @@ impl Nori {
                 reached: reached.iter().map(Into::into).collect(),
                 ..Default::default()
             };
-            let places = places(destination, input, order.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(), expanded);
+            // An order that no longer reads only loses the rows their old places.
+            let order = rmp_serde::from_slice(order).unwrap_or_default();
             let names = remote.as_ref().map(|r| nori_core::remote::device_names(devices.clone(), r.me(), words)).unwrap_or_default();
-            let list: Vec<Value> = devices.iter().zip(names).map(|(d, name)| json!({
+            let mut v = json!({
+                "on": remote.is_some(), "me": remote.as_ref().map(|r| r.id()), "here": here, "active": active,
+                "libraryWaits": h.core.library_waits().map(|w| format!("{w:?}")),
+                "places": places(destination, input, order, expanded),
+            });
+            v["list"] = devices.iter().zip(names).map(|(d, name)| json!({
                 "id": d.id, "name": name, "kind": format!("{:?}", d.kind), "title": d.now.as_ref().map(|e| &e.title),
                 "playing": d.state.as_ref().is_some_and(|s| s.playing), "nearby": d.nearby, "refused": d.refused,
                 "page": d.page.map(|p| format!("{p:?}")), "artist": d.now.as_ref().map(|e| &e.artist),
                 "cover": d.now.as_ref().and_then(|e| e.cover_art.as_ref()).map(|c| crate::pages::cover(h.core.as_ref(), c, 300))
             })).collect();
-            let outputs: Vec<Value> = reached.iter().map(|r| json!({"via": r.via, "name": r.output.name, "plugin": r.output.plugin, "id": r.output.id, "look": format!("{:?}", r.output.look)})).collect();
-            json!({ "on": remote.is_some(), "me": remote.map(|r| r.id().to_owned()), "here": here, "libraryWaits": waits, "active": active, "list": list, "places": places, "outputs": outputs }).to_string()
+            v["outputs"] = reached.iter().map(|r| json!({ "via": r.via, "name": r.output.name, "plugin": r.output.plugin, "id": r.output.id, "look": format!("{:?}", r.output.look) })).collect();
+            packed(&v)
         })
-        .unwrap_or_else(|| json!({ "on": false, "here": true, "active": null, "list": [] }).to_string())
+        .unwrap_or_else(|| packed(&json!({ "on": false, "here": true, "active": null, "list": [] })))
     }
 
     pub fn cast_on(&self, plugin: String, id: String) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             if let Some(output) = r.outputs().into_iter().find(|r| r.output.plugin == plugin && r.output.id == id) {
                 r.cast_on(output);
             }
@@ -1392,29 +1459,24 @@ impl Nori {
 
     /// Moves the music to device `id`, or here ("").
     pub fn pick(&self, id: String) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.pick((!id.is_empty()).then_some(id));
         }
     }
 
     /// Leaves device `id`, controlled here, playing, and gives this browser its own queue back.
     pub fn disconnect(&self, id: String) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.disconnect(id);
         }
     }
 
     /// Controls device `id`, which goes on with what it plays.
     pub fn connect(&self, id: String) {
-        if let Some(r) = self.with(|h| h.remote()).flatten() {
+        if let Some(r) = self.remote() {
             r.connect(id);
         }
     }
-}
-
-/// Whether line `active` of `pick` has word times to light up as they are sung.
-fn swept(pick: &LyricsPick, active: i32) -> bool {
-    usize::try_from(active).ok().and_then(|i| pick.lyrics.lines.get(i)).is_some_and(|l| !l.words.is_empty())
 }
 
 /// Lyrics' timing as the page shows it: `{ kind, ms, automatic }`.

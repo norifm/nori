@@ -5,7 +5,6 @@
   // Home comes with the shell; the other pages and the full player load once the first page has drawn,
   // so the first paint carries only what it shows.
   import { untrack, type Component } from "svelte";
-  import { hostConfig } from "../state/hostConfig.svelte";
   import { drawn, library } from "../state/library.svelte";
   import { itemMenu } from "../state/menus";
   import { player } from "../state/player.svelte";
@@ -34,37 +33,14 @@
 
   let { noticeHeight }: { noticeHeight: number } = $props();
 
-  type Loaded = Promise<{ default: Component<any> }>;
-  const pages: Record<string, () => Loaded> = {
-    row: () => import("../pages/Row.svelte"),
-    library: () => import("../pages/Library.svelte"),
-    all: () => import("../pages/All.svelte"),
-    albums: () => import("../pages/Albums.svelte"),
-    album: () => import("../pages/Album.svelte"),
-    artists: () => import("../pages/Artists.svelte"),
-    artist: () => import("../pages/Artist.svelte"),
-    playlists: () => import("../pages/Playlists.svelte"),
-    playlist: () => import("../pages/Playlist.svelte"),
-    import: () => import("../pages/Import.svelte"),
-    mix: () => import("../pages/Mix.svelte"),
-    genres: () => import("../pages/Genres.svelte"),
-    genre: () => import("../pages/Genre.svelte"),
-    decades: () => import("../pages/Decades.svelte"),
-    decade: () => import("../pages/Decade.svelte"),
-    folders: () => import("../pages/Folders.svelte"),
-    folder: () => import("../pages/Folder.svelte"),
-    radio: () => import("../pages/Radio.svelte"),
-    songs: () => import("../pages/Songs.svelte"),
-    history: () => import("../pages/History.svelte"),
-    stats: () => import("../pages/Stats.svelte"),
-    favorites: () => import("../pages/Favorites.svelte"),
-    search: () => import("../pages/Search.svelte"),
-    settings: () => import("../pages/Settings.svelte"),
-    equalizer: () => import("../pages/Equalizer.svelte"),
-    "home-rows": () => import("../pages/HomeRows.svelte"),
-    support: () => import("../pages/Support.svelte"),
-    devices: () => import("../pages/Devices.svelte"),
-  };
+  // Home is bundled above. Every other page is named after its route.
+  const pages = import.meta.glob<{ default: Component<typeof pageProps> }>(["../pages/*.svelte", "!../pages/Home.svelte"]);
+  const page = $derived.by(() => {
+    const top = route.top;
+    if (top !== "home-rows" && !/^[a-z]+$/.test(top)) return;
+    const name = top === "home-rows" ? "HomeRows" : top[0].toUpperCase() + top.slice(1);
+    return pages[`../pages/${name}.svelte`];
+  });
   const nowPlaying = () => import("./NowPlaying.svelte");
   const keysSheet = () => import("./KeysSheet.svelte");
   listenKeys();
@@ -88,8 +64,7 @@
   $effect(() => {
     void ui.profilesRev;
     void library.rev;
-    void sources.read();
-    if (hostConfig.navidromeUi) void hostConfig.refreshProfile();
+    return sources.refresh();
   });
 
   const playing = $derived(!!player.song);
@@ -104,7 +79,7 @@
   };
   // Escape closes the side sheet, unless a menu, a dialog or a field is there to take it first.
   const escaped = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || !ui.side || ui.full || ui.open || ui.prompt || ui.confirming || ui.joining || ui.picking || ui.editingPlaylist || ui.lyricsInfo || ui.sharing || ui.jam) return;
+    if (e.key !== "Escape" || !ui.side || ui.full || ui.open || ui.modal) return;
     if ((e.target as HTMLElement).closest?.("dialog, input, textarea, select, [contenteditable]")) return;
     ui.side = null;
   };
@@ -135,8 +110,8 @@
 
 <div class="shell tinted recolors" class:docked style={ui.tint?.vars ?? worn.vars} style:--bar-h={ui.wide ? null : playing || waiting ? "132px" : "76px"}>
   <main id="main" bind:this={main} style:--top-h={noticeHeight ? `calc(var(--above-page) + ${noticeHeight + 12}px)` : null}>
-    {#if pages[route.top]}
-      {#await pages[route.top]() then m}<m.default {...pageProps} />{/await}
+    {#if page}
+      {#await page() then m}<m.default {...pageProps} />{/await}
     {:else}<Home />{/if}
   </main>
   <div class="edge foot"></div>

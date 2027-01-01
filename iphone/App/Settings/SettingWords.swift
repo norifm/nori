@@ -241,10 +241,9 @@ enum SettingWords {
     }
 
     /// An option in words.
-    static func option(_ name: String, _ value: String, in options: [String]? = nil) -> String {
+    static func option(_ name: String, _ value: String, in options: [String]) -> String {
         if let names = names(name) {
-            let all = options ?? specs[name] ?? []
-            return all.firstIndex(of: value).flatMap { names[safe: $0] } ?? value
+            return options.firstIndex(of: value).flatMap { names[safe: $0] } ?? value
         }
         switch name {
         case "crossfadeSec": return value == "0" ? L("Off") : LF("%@ s", value)
@@ -267,9 +266,6 @@ enum SettingWords {
         default: return value
         }
     }
-
-    /// Every setting's options, by name, from the library.
-    private static let specs: [String: [String]] = Dictionary((takenJSON(nori_ios_settings()) as? [[String: Any]] ?? []).compactMap { s in (s["name"] as? String).map { ($0, s["options"] as? [String] ?? []) } }, uniquingKeysWith: { a, _ in a })
 
     /// The line under a setting: how things stand, or what it costs.
     @MainActor static func detail(_ name: String) -> String {

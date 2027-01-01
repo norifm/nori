@@ -1222,7 +1222,7 @@ mod tests {
         let choices = || block(c.clone().playlist_choices(album_songs())).unwrap();
         let offered = choices().remove(0);
         assert!(c.read_stored(read).unwrap().page.is_none(), "opening the picker fetched no tracks");
-        let mut adds = offered.adds;
+        let mut adds = offered.added(album_songs());
         block(c.without_held(&offered.playlist.id, &mut adds));
         assert_eq!(adds, [song("f-2", "Two")]);
         assert_eq!(choices()[0].holds, 1, "the next open knows the held song");
@@ -1279,7 +1279,7 @@ mod tests {
         *service.own_empty.lock() = true;
         for songs in [vec![album_songs().remove(0)], album_songs()] {
             let choice = block(c.clone().playlist_choices(songs.clone())).unwrap().remove(0);
-            assert_eq!(choice.adds, songs);
+            assert_eq!(choice.added(songs.clone()), songs);
             assert_eq!(choice.holds, 0);
         }
         assert!(!c.read_stored(read).unwrap().fresh, "the picker performed no refresh");
@@ -1291,10 +1291,10 @@ mod tests {
     #[test]
     fn songs_go_to_the_accounts_own_playlists() {
         let (c, _) = fake();
-        let choices = |c: &Arc<Client>| -> Vec<(String, Vec<String>, u32)> { block(c.clone().playlist_choices(vec![Song::only_id("f-1".into()), Song::only_id("f-2".into())])).unwrap().into_iter().map(|p| (p.playlist.id, p.adds.into_iter().map(|s| s.id).collect(), p.holds)).collect() };
+        let choices = |c: &Arc<Client>| -> Vec<(String, Vec<u32>, u32)> { block(c.clone().playlist_choices(vec![Song::only_id("f-1".into()), Song::only_id("f-2".into())])).unwrap().into_iter().map(|p| (p.playlist.id, p.adds, p.holds)).collect() };
         assert!(choices(&c).is_empty(), "signed out");
         block(c.sign_in("let me in".into()));
-        assert_eq!(choices(&c), [("f-own".to_string(), vec!["f-2".to_string()], 1)]);
+        assert_eq!(choices(&c), [("f-own".to_string(), vec![1], 1)]);
     }
 
     /// Signed in, a seal the account has nowhere for (an album's) is kept on this device, and goes

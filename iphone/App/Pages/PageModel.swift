@@ -34,12 +34,31 @@ enum Route: Hashable {
     var lists: Bool { if case .page = self { return true } else { return false } }
 }
 
+/// A source's temporary choice on Home.
+struct HomeFilter: Equatable {
+    let source: String?
+    let id: String
+    let label: String
+
+    init?(_ row: [String: Any]) {
+        guard let id = row["id"] as? String else { return nil }
+        self.id = id
+        source = row["source"] as? String
+        label = row["label"] as? String ?? ""
+    }
+
+    var input: Input {
+        .object(["source": source.map(Input.text) ?? .null, "id": .text(id), "label": .text(label)])
+    }
+}
+
 /// One page as read: the answers that come for it, its next pages, and the colors it wears.
 @MainActor @Observable
 final class PageModel {
     let ref: PageRef
     /// What `kind` reads; the album grid and Downloads change it to filter.
     var arg: String
+    private(set) var homeFilter: HomeFilter?
     /// What follows `arg` in the asking: a folder's order.
     var order = ""
     private(set) var sections: [Section] = [] { didSet { edition += 1 } }
@@ -118,7 +137,7 @@ final class PageModel {
         readPlaylists = Nori.shared.changes.playlists
         letGo()
         // What its sources narrow Home by is theirs to answer.
-        if kind == NORI_PAGE_HOME, Setting.offline { arg = "" }
+        if kind == NORI_PAGE_HOME, Setting.offline { homeFilter = nil }
         waits = PageModel.library.contains(kind) && !(kind == NORI_PAGE_HOME && Setting.offline) ? nori_ios_library_waits() : 0
         guard waits == 0 else {
             sections = []
@@ -128,7 +147,7 @@ final class PageModel {
         token = Nori.shared.token()
         offline = Setting.offline
         if !answered { asked = Date() }
-        Nori.shared.read(kind, order.isEmpty ? arg : "\(arg)\n\(order)", token: token) { [weak self] in self?.took($0) }
+        Nori.shared.read(kind, order.isEmpty ? arg : "\(arg)\n\(order)", token: token, homeFilter: homeFilter) { [weak self] in self?.took($0) }
     }
 
     /// The read whose rows show: it stays until another's take their place, as a tap plays from it.
@@ -156,7 +175,7 @@ final class PageModel {
 
     /// Pulled down: reads again and returns once an answer came.
     func refresh() async {
-        if kind == NORI_PAGE_HOME, arg.isEmpty { _ = try? await Ask.homeRefresh.answer() }
+        if kind == NORI_PAGE_HOME, homeFilter == nil { _ = try? await Ask(name: .homeRefresh).answer() }
         await withCheckedContinuation { done in
             answers.append(done)
             reload()
@@ -170,9 +189,10 @@ final class PageModel {
     }
 
     /// Something else is asked for in the page's place: its rows fade out, and a sketch waits for those to come.
-    func other(_ arg: String) {
+    func choose(_ filter: HomeFilter?) {
+        guard filter != homeFilter else { return }
         leave()
-        self.arg = arg
+        homeFilter = filter
         (sections, failure, answered) = ([], nil, false)
         reload()
     }
@@ -214,7 +234,7 @@ final class PageModel {
     /// Reads again what the change touched.
     func changed(_ was: Changes, _ now: Changes) {
         if was.profile != now.profile { clear() }
-        if kind == NORI_PAGE_HOME, was.opened != now.opened { arg = "" }
+        if kind == NORI_PAGE_HOME, was.opened != now.opened { homeFilter = nil }
         if was.opened != now.opened { return reload() }
         if kind == NORI_PAGE_HOME, was.shelves != now.shelves { return reload() }
         if kind == NORI_PAGE_DOWNLOADS, was.settings != now.settings { return reload() }
@@ -306,7 +326,7 @@ final class PageModel {
             // What narrows Home stays on offer while one of them does.
             let offered = self.raw["filters"]
             self.raw = a.raw
-            if self.kind == NORI_PAGE_HOME, !self.arg.isEmpty { self.raw["filters"] = offered }
+            if self.homeFilter != nil { self.raw["filters"] = offered }
         }
         // A newer answer moves what stayed. The first fades in where it stands, as one block; so does one of another part.
         if parted, !sections.isEmpty {
@@ -521,9 +541,8 @@ final class PageModel {
     static func value(_ name: String) -> String? {
         let now = Nori.shared.changes.settings
         if read.0 != now {
-            let rows = takenJSON(nori_ios_settings()) as? [[String: Any]] ?? []
-            guard !rows.isEmpty else { return nil }
-            read = (now, Dictionary(rows.compactMap { r in (r["name"] as? String).map { ($0, r["value"] as? String ?? "") } }, uniquingKeysWith: { a, _ in a }))
+            guard let values = takenValue(nori_ios_settings()) as? [String: String], !values.isEmpty else { return nil }
+            read = (now, values)
         }
         return read.1[name]
     }

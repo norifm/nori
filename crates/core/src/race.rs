@@ -23,6 +23,10 @@ impl LyricsCache for Core {
         let _ = self.cache_put(key.to_string(), body);
     }
 
+    fn migrate(&self, key: &str, old: &[u8], new: &[u8]) {
+        let _ = self.db.lock().execute("UPDATE cache SET body=?3 WHERE server=sid() AND key=?1 AND body=?2", rusqlite::params![key, old, new]);
+    }
+
     fn voice(&self, song: &Song) -> Option<nori_player::automix::vocal::VocalCurve> {
         if !self.sync_lyrics() { return None; }
         self.analysis_voice(&ItemKey::own(&song.id)).ok().flatten()
@@ -166,8 +170,8 @@ enum LyricsUpdate {
 /// they can move a vocal phrase. Lyrics serialization already omits the offset.
 fn sung_words(pick: &LyricsPick) -> String {
     let source = format!("{:?}", pick.origin);
-    let lyrics = nori_lyrics::formats::to_cache(&pick.lyrics);
-    let hash = source.bytes().chain(lyrics.bytes()).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
+    let lyrics = nori_lyrics::formats::to_cache(&pick.lyrics).unwrap_or_default();
+    let hash = source.bytes().chain(lyrics).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3));
     format!("{hash:016x}")
 }
 
@@ -635,11 +639,12 @@ impl Core {
 
     /// Clears cached service lyrics, keeping the picks of downloaded songs (and the server's lyrics).
     pub fn lyrics_cache_clear(&self) {
-        let keep: Vec<String> = self.downloads(true).unwrap_or_default().iter().map(best_key).collect();
-        let keep = serde_json::to_string(&keep).unwrap_or_default();
+        // Match best_key directly in SQLite, including downloads from the profile's other sources.
         let _ = self.db.lock().execute(
-            "DELETE FROM cache WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff' AND key NOT IN (SELECT value FROM json_each(?2))",
-            rusqlite::params![CACHE_PREFIX, keep],
+            &format!("DELETE FROM cache WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff' AND key NOT IN (
+                SELECT ?1 || ?2 || coalesce(artist, '') || '|' || coalesce(title, '') || '|' || coalesce(duration, 0)
+                FROM downloads WHERE {})", crate::transfers::downloads_where(true)),
+            [CACHE_PREFIX, BEST_MARK],
         );
     }
 }
@@ -1184,6 +1189,21 @@ pub(crate) mod tests {
         let again = run(&c, &song(), false, false, &lrclib());
         assert_eq!(again[0].lyrics.lines[0].text, "close synced");
         assert_eq!(fake.asked().len(), 2);
+    }
+
+    #[test]
+    fn upgrading_a_pick_preserves_age_and_cannot_replace_a_newer_answer() {
+        let (c, _) = setup();
+        let key = best_key(&song());
+        let old = br#"nori-answer1:{"lyrics":{"lines":[{"text":"old"}]},"source":"LRCLIB"}"#;
+        c.core.put(&key, old.to_vec());
+        c.core.db.lock().execute("UPDATE cache SET ts=1 WHERE key=?1", [&key]).unwrap();
+        assert_eq!(chosen_service(&*c.core, &song()).as_deref(), Some("LRCLIB"));
+        let packed = c.core.get(&key).unwrap();
+        assert_ne!(packed, old);
+        assert!(!c.core.fresh(&key, MISS_KEPT_MS));
+        c.core.migrate(&key, old, b"stale");
+        assert_eq!(c.core.get(&key).unwrap(), packed);
     }
 
     #[test]

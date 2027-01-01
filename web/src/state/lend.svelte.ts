@@ -21,9 +21,9 @@ export function lendCover(cover: () => string | undefined, item: () => string | 
     const of = item() ?? null;
     let gone = false;
     asked = asked
-      .then(() => ask<string | null>("page_tint", tint.item, tint.cover, of, offered))
+      .then(() => ask("page_tint", tint.item, tint.cover, of, offered))
       .then((src) => {
-        tint = { item: of, cover: src };
+        tint = { item: of, cover: src ?? null };
         if (gone || (src && worn?.cover === src && worn.rev === rev)) return;
         if (!src) {
           ui.tint = null;

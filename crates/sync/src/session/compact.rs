@@ -1,13 +1,8 @@
-//! The binary live messages between devices that know each other. What introduces them, and the stored copy,
-//! are JSON.
-
-use std::io::Cursor;
-
-use serde::Deserialize;
+//! After the introduction, live messages carry a fixed header so replay checks precede decoding.
 
 use super::{Live, Member, Peer, Said, Session, PARTS_MOST};
 
-/// Distinct from a JSON object. The first byte also identifies this layout.
+/// Distinct from the MessagePack map that starts a versioned envelope.
 pub(super) const TAG: u8 = 0xd2;
 const DIRECTED: u8 = 1;
 const DEFLATED: u8 = 2;
@@ -48,33 +43,35 @@ fn playback(said: &Said) -> bool {
 }
 
 pub(super) fn encode(said: &Said, live: &Live) -> Option<Vec<u8>> {
-    let mut body = rmp_serde::to_vec_named(said).ok()?;
-    let mut flags = if live.target.is_some() { DIRECTED } else { 0 };
-    // Never mix profile credentials, keys or tokens into the compression context.
-    // A shelf of a dozen short titles fits below 512 bytes once empty tags are gone.
-    let library = body.len() >= 256 && catalog(said);
-    if body.len() <= MAX_INFLATED && (library || (body.len() >= 512 && playback(said))) {
-        let mut compressed = miniz_oxide::deflate::compress_to_vec_zlib(&body, 1);
-        // Above 32 KiB a minute's 4 MiB allowance fits fewer than 128 pages.
-        // Try harder only on those catalog messages. Short and repetitive
-        // pages can grow at higher levels, and playback must stay cheap.
-        if library && compressed.len() > 32 * 1024 {
-            let smaller = miniz_oxide::deflate::compress_to_vec_zlib(&body, 3);
-            if smaller.len() < compressed.len() { compressed = smaller }
-        }
-        if compressed.len() < body.len() {
-            flags |= DEFLATED;
-            body = compressed;
-        }
-    }
-    let mut frame = Vec::with_capacity(42 + body.len());
+    let flags = if live.target.is_some() { DIRECTED } else { 0 };
+    let mut frame = Vec::with_capacity(128);
     frame.extend_from_slice(&[TAG, flags]);
     frame.extend_from_slice(&live.sequence.to_be_bytes());
     frame.extend_from_slice(&live.sender);
     if let Some(target) = live.target {
         frame.extend_from_slice(&target);
     }
-    frame.extend_from_slice(&body);
+    let head = frame.len();
+    rmp_serde::encode::write_named(&mut frame, said).ok()?;
+    let body = &frame[head..];
+    // Never mix profile credentials, keys or tokens into the compression context.
+    // A shelf of a dozen short titles fits below 512 bytes once empty tags are gone.
+    let library = body.len() >= 256 && catalog(said);
+    if body.len() <= MAX_INFLATED && (library || (body.len() >= 512 && playback(said))) {
+        let mut compressed = miniz_oxide::deflate::compress_to_vec_zlib(body, 1);
+        // Above 32 KiB a minute's 4 MiB allowance fits fewer than 128 pages.
+        // Try harder only on those catalog messages. Short and repetitive
+        // pages can grow at higher levels, and playback must stay cheap.
+        if library && compressed.len() > 32 * 1024 {
+            let smaller = miniz_oxide::deflate::compress_to_vec_zlib(body, 3);
+            if smaller.len() < compressed.len() { compressed = smaller }
+        }
+        if compressed.len() < body.len() {
+            frame[1] |= DEFLATED;
+            frame.truncate(head);
+            frame.extend_from_slice(&compressed);
+        }
+    }
     Some(frame)
 }
 
@@ -97,10 +94,8 @@ fn decode(flags: u8, bytes: &[u8]) -> Option<Said> {
         unpacked = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(bytes, MAX_INFLATED).ok()?;
         &unpacked
     };
-    let mut reader = rmp_serde::Deserializer::new(Cursor::new(body));
-    reader.set_max_depth(64);
-    let said = Said::deserialize(&mut reader).ok()?;
-    (reader.position() == body.len() as u64 && (flags & DEFLATED == 0 || catalog(&said) || playback(&said))).then_some(said)
+    let said = crate::packed::decode(body)?;
+    (flags & DEFLATED == 0 || catalog(&said) || playback(&said)).then_some(said)
 }
 
 #[cfg(test)]

@@ -73,6 +73,7 @@ import dev.nori.music.app.R
 import dev.nori.music.app.vm.DownloadLocationChange
 import dev.nori.music.app.vm.isPublicDownloadFolder
 import dev.nori.music.downloads.DownloadMove
+import dev.nori.music.app.vm.SettingCommand
 import dev.nori.music.app.vm.SettingOption
 import dev.nori.music.app.vm.SettingRow
 import dev.nori.music.app.vm.SettingsHit
@@ -85,6 +86,7 @@ import androidx.compose.ui.res.stringResource
 import dev.nori.music.ffi.settings.KeyAction
 import dev.nori.music.ffi.settings.SavedServer
 import dev.nori.music.ffi.settings.SettingsLink
+import dev.nori.music.text.Fmt
 
 /**
  * Search lands on a row, not on a page: the group page is told which row to reveal, the row reports
@@ -500,6 +502,18 @@ private fun ActionRowSetting(row: SettingRow.Action, divider: Boolean, onClick: 
     if (divider) Hairline(startIndent = GROUP_INSET)
 }
 
+/** Search reveals the effects row. Tapping the row itself opens Android's panel. */
+private fun Nav.openSetting(link: SettingsLink?, onRow: () -> Unit) {
+    when (link) {
+        SettingsLink.EQUALIZER -> equalizer()
+        SettingsLink.HOME_ROWS -> homeRows()
+        SettingsLink.LYRICS_SOURCES -> settingsGroup("lyrics-sources")
+        SettingsLink.DOWNLOADS -> downloads()
+        SettingsLink.YOUR_DEVICES -> settingsGroup(YOUR_DEVICES)
+        SettingsLink.SYSTEM_EFFECTS, null -> onRow()
+    }
+}
+
 @Composable
 fun SettingsScreen(vm: SettingsViewModel) {
     val nav = LocalNav.current
@@ -526,14 +540,8 @@ fun SettingsScreen(vm: SettingsViewModel) {
             LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
                 items(hits, key = { it.group + it.title }) { e ->
                     Column(Modifier.clickable {
-                        when (e.link) {
-                            SettingsLink.EQUALIZER -> nav.equalizer()
-                            SettingsLink.HOME_ROWS -> nav.homeRows()
-                            SettingsLink.LYRICS_SOURCES -> nav.settingsGroup("lyrics-sources")
-                            SettingsLink.DOWNLOADS -> nav.downloads()
-                            SettingsLink.YOUR_DEVICES -> nav.settingsGroup(YOUR_DEVICES)
-                            // Let the user open Android's effects panel from the matching row.
-                            SettingsLink.SYSTEM_EFFECTS, null -> if (e.group == "plugins") nav.plugins() else nav.settingsGroup(e.group, e.key)
+                        nav.openSetting(e.link) {
+                            if (e.group == "plugins") nav.plugins() else nav.settingsGroup(e.group, e.key)
                         }
                     }) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = 11.dp)) {
@@ -699,7 +707,6 @@ private fun KeyDialog(row: SettingRow.Ranked, onDismiss: () -> Unit, onSave: (St
 internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection, sound: Boolean = false) {
     val nav = LocalNav.current
     val context = LocalContext.current
-    val res = androidx.compose.ui.platform.LocalResources.current
     val p by vm.prefs.collectAsStateWithLifecycle()
     var editing by androidx.compose.runtime.saveable.rememberSaveable(stateSaver = ProfileOpen) { mutableStateOf<SavedServer?>(null) }
     fun edit(profile: SavedServer) { editing = profile.also(vm::openLogin) }
@@ -709,7 +716,8 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
         if (group != null && p.servers.none { it.id == group }) LaunchedEffect(group) { group = null }
         GroupProfiles(vm, group, editing == null, { group = null }, if (profileOptions) ::edit else null)
     }
-    var asking by rememberKept<Pair<String, dev.nori.music.app.vm.ActionAsk>?>(p.activeServerId) { null }
+    // A clearing that asks first: the downloads, or lyrics that are fetched again song by song from somebody else's services.
+    var clearing by rememberKept<SettingCommand?>(p.activeServerId) { null }
     // Android tells an app of a Bluetooth device connecting only with this permission: asked as the switch turns on.
     val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) { vm.set("playOnBluetooth", "true"); vm.readOutputNames() } }
     val bluetoothAllowed = { android.os.Build.VERSION.SDK_INT < 31 || androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED }
@@ -724,35 +732,37 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
             backupFile = null
         }
     }
-    val act: (String) -> Unit = { action ->
-        when (action) {
-            "equalizer" -> nav.equalizer()
-            "home-rows" -> nav.homeRows()
-            "system-effects" -> runCatching {
-                context.startActivity(
-                    Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
-                        .putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC),
-                )
-            }
-            "downloads" -> nav.downloads()
-            "pair-device" -> nav.go("pair-device")
-            "add-server" -> { vm.openLogin(null); editing = vm.newProfile() }
-            "backup" -> saveBackup.launchPicker(dev.nori.music.ffi.backup.backupFileName())
-            "restore" -> openBackup.launchPicker(arrayOf("*/*"))
-            // A page of its own inside this one (the lyrics sources), as the row names it.
-            else -> when {
-                action.startsWith("page:") -> nav.settingsGroup(action.removePrefix("page:"))
-                // Whether it asks first, and what it says (`settingsActionAsks`).
-                else -> vm.actionAsks(action, res)?.let { asking = action to it } ?: vm.act(action)
-            }
+    fun open(to: SettingsLink) = nav.openSetting(to) {
+        runCatching {
+            context.startActivity(
+                Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+                    .putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC),
+            )
         }
     }
-    NoriDialog(asking, { asking = null }) { (action, ask) ->
+    fun act(action: SettingCommand) {
+        when (action) {
+            SettingCommand.SYNC_LIBRARY -> vm.syncLibrary()
+            SettingCommand.CLEAR_STREAM -> vm.clearStreamCache()
+            SettingCommand.CLEAR_COVERS -> vm.clearCovers()
+            SettingCommand.CLEAR_DOWNLOADS, SettingCommand.CLEAR_LYRICS -> clearing = action
+            SettingCommand.CHECK_UPDATE -> vm.checkForUpdates()
+            SettingCommand.UPDATE_NOW -> vm.updateNow()
+            SettingCommand.CANCEL_UPDATE -> vm.cancelUpdate()
+            SettingCommand.PAIR_DEVICE -> nav.go("pair-device")
+            SettingCommand.MAKE_BACKUP -> saveBackup.launchPicker(dev.nori.music.ffi.backup.backupFileName())
+            SettingCommand.RESTORE_BACKUP -> openBackup.launchPicker(arrayOf("*/*"))
+        }
+    }
+    NoriDialog(clearing, { clearing = null }) { action ->
+        val downloads = action == SettingCommand.CLEAR_DOWNLOADS
+        // As it was when asked: the card fades out while the size falls.
+        val lyrics = remember { Fmt.bytes(vm.settingsFacts.value.storage.lyricsBytes) }
         AlertCard(
-            title = { Text(ask.title) },
-            text = { Text(ask.text) },
-            confirmButton = { TextAction(ask.confirm, { vm.act(action); asking = null }, destructive = action == "clear-downloads") },
-            dismissButton = { TextAction(say.cancel, { asking = null }) },
+            title = { Text(stringResource(if (downloads) R.string.settings_clear_downloads_title else R.string.settings_clear_lyrics_title)) },
+            text = { Text(if (downloads) stringResource(R.string.settings_clear_downloads_text) else stringResource(R.string.settings_clear_lyrics_text, lyrics)) },
+            confirmButton = { TextAction(stringResource(R.string.settings_clear), { if (downloads) vm.clearDownloads() else vm.clearLyrics(); clearing = null }, destructive = downloads) },
+            dismissButton = { TextAction(say.cancel, { clearing = null }) },
         )
     }
     // A ranked row held and dragged (the profiles; the lyrics services, one list whether on or off): which
@@ -928,7 +938,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                 is SettingRow.Flags -> Flags(row, divider) { v -> vm.set(row.name, v) }
                 is SettingRow.Note -> Text(row.text, Modifier.padding(horizontal = GROUP_INSET, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 is SettingRow.Link -> GroupRow(
-                    row.title, if (row.enabled) ({ act(row.action) }) else null,
+                    row.title, if (row.enabled) ({ open(row.to) }) else null,
                     Modifier.spotlight(row.key).alpha(if (row.dimmed || !row.enabled) DIMMED else 1f),
                     value = row.status, chevron = true, divider = divider, wrapTitle = true,
                 )
@@ -971,7 +981,7 @@ internal fun SettingsSectionRows(vm: SettingsViewModel, section: SettingsSection
                         if (divider && row.libraries.isNotEmpty()) Hairline(startIndent = GROUP_INSET)
                     }
                 }
-                is SettingRow.Button -> GroupRow(row.title, { act(row.action) }, icon = Iconoir.Plus, divider = divider)
+                is SettingRow.AddServer -> GroupRow(row.title, { vm.openLogin(null); editing = vm.newProfile() }, icon = Iconoir.Plus, divider = divider)
                 // The switch still turns the service on or off where it stands with a tap.
                 is SettingRow.Ranked -> Placing(row, movable = true) { pickUp ->
                     Row(

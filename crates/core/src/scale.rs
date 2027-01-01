@@ -206,8 +206,15 @@ fn run(t: &mut Table, n: usize) {
     t.row("artist: page ahead", || ahead.page_ahead(&artist).unwrap().unwrap());
     t.row("artist: page offline", || ahead.indexed_page(&artist).unwrap().unwrap());
     // Ten lists hold the whole library between them; "night" names none of them, "list" all.
-    let lists: Vec<_> = songs.chunks(n / 10).enumerate().map(|(i, s)| serde_json::json!({"name": format!("List {i}"), "songs": s.iter().map(|s| &s.id).collect::<Vec<_>>()})).collect();
-    lists.iter().enumerate().for_each(|(i, l)| ahead.core.kv_put(&format!("local_list/l{i}"), &l.to_string()));
+    #[derive(serde::Serialize)]
+    struct List<'a> {
+        name: String,
+        songs: Vec<&'a str>,
+    }
+    for (i, chunk) in songs.chunks(n / 10).enumerate() {
+        let list = List { name: format!("List {i}"), songs: chunk.iter().map(|s| s.id.as_str()).collect() };
+        db::kv_store(&ahead.core.db.lock(), &format!("local_list/l{i}"), &list).unwrap();
+    }
     for (name, query) in [("none named", "night"), ("one named", "list 3"), ("all named", "list")] {
         let read = Read::Search { query: query.into(), songs: 20, albums: 20, artists: 20 };
         t.row(&format!("local search: playlists, {name}"), || crate::providers::local::reads::page(&ahead.core, read.clone(), &[]).unwrap().unwrap());
@@ -280,7 +287,7 @@ fn run(t: &mut Table, n: usize) {
     t.row("mixes: cards", || core.mix_cards(true));
 
     for s in crate::smart::smart_defaults() {
-        t.row(&format!("smart: {}", s.id), || core.smart_page(s.json.clone(), 200).unwrap());
+        t.row(&format!("smart: {}", s.id), || core.smart_page(s.id.clone(), 200).unwrap().unwrap());
     }
 
     t.row("downloads: list", || core.downloads(true).unwrap());

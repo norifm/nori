@@ -6,84 +6,48 @@
   // grid, or a shelf per artist in the Artist order. With `scope`, a genre's or a decade's page's (ScopePage):
   // the same grid locked to it, the Filter offering its albums' tags, the field after the page's `lead`, no
   // Shuffle; `top` names the page for a check.
+  import { unpack } from "../records";
   import type { Snippet } from "svelte";
-  import { ask } from "../rpc";
+  import { ask, latest } from "../rpc";
   import { filterChoices } from "../state/filterChoices.svelte";
   import { library } from "../state/library.svelte";
   import { player } from "../state/player.svelte";
-  import { go, keepPart, keptPart } from "../state/route.svelte";
+  import { go } from "../state/route.svelte";
   import type { LibraryFilter } from "../state/types";
   import { W } from "../words";
   import AlbumGrid from "../ui/AlbumGrid.svelte";
-  import FilterDialog, { filterChips, filterEmpty, NO_FACETS, removeFilterField } from "../ui/FilterDialog.svelte";
-  import Icon from "../ui/Icon.svelte";
+  import FilterDialog, { filterBar } from "../ui/FilterDialog.svelte";
   import SortButton from "../ui/SortButton.svelte";
   import Page from "../ui/Page.svelte";
 
   let { sort: named = "", scope, top = "albums", lead }: { sort?: string; scope?: LibraryFilter; top?: string; lead?: Snippet } = $props();
   type Order = { names: string[]; name: string; reversed: boolean; way: string };
   let order = $state<Order>();
-  const left = keptPart<{ favorites: boolean; metaFilter: LibraryFilter }>("filter");
-  let favorites = $state(left?.favorites ?? false);
   let filter = $state("");
-  let metaFilter = $state<LibraryFilter>(left?.metaFilter ?? {});
   const choices = filterChoices(true, () => scope);
   $effect(() => {
     void library.opened;
-    let gone = false;
-    void ask<string>("album_order", named).then((value) => {
-      if (!gone) order = JSON.parse(value);
-    });
-    return () => { gone = true; };
+    return latest(ask("album_order", named), (value) => (order = unpack(value)));
   });
-  // The filter is the profile's: another opened, it goes.
-  let of = library.opened;
-  $effect.pre(() => {
-    if (library.opened === of) return;
-    of = library.opened;
-    metaFilter = {};
-  });
-  $effect(() => keepPart("filter", { favorites, metaFilter: $state.snapshot(metaFilter) }));
   const sort = $derived(order?.name ?? "");
   const way = $derived(order?.way);
-  const chips = $derived(filterChips(metaFilter));
-  const filtered = $derived(favorites || !filterEmpty(metaFilter));
 
   async function choose(s: string) {
-    order = JSON.parse(await ask<string>("album_order", sort, s));
+    order = unpack(await ask("album_order", sort, s));
     if (!scope) go("albums", s);
   }
 </script>
 
 <Page bind:find={filter} findLabel={W.findIn(W.albums)} section={scope ? undefined : "Albums"} inner={!!scope} {lead}>
   {#if sort}
-    <AlbumGrid {sort} reversed={order?.reversed} {favorites} {filter} {metaFilter} {scope} {top}>
+    <AlbumGrid {sort} reversed={order?.reversed} favorites={choices.selected.favorites} metaFilter={choices.selected.metaFilter} {filter} {scope} {top}>
       {#snippet head()}
         <div class="bar list-bar">
           <SortButton name={sort} {way} orders={order?.names ?? []} labels={W.albumSorts} {choose} />
-          <button class="chip list-action filter" class:on={filtered} aria-pressed={filtered} aria-busy={choices.waiting} onpointerdown={choices.read} onclick={() => void choices.show()}>
-            <Icon name="filter-list" />{W.filter}
-          </button>
-          {#if !scope}
-            <div class="list-tools">
-              <button aria-label={W.shuffle} data-hint class="glyph bar-glyph" onclick={() => void player.shuffleLibrary()}><Icon name="shuffle" /></button>
-            </div>
-          {/if}
-          {#if favorites}
-            <button class="chip on list-action active-filter" onclick={() => (favorites = false)}>
-              <Icon name="sealed" />{W.favorites}<Icon name="xmark" />
-            </button>
-          {/if}
-          {#each chips as c (c.field)}
-            <button class="chip on list-action active-filter" onclick={() => (metaFilter = removeFilterField(metaFilter, c.field))}>
-              {c.label}<Icon name="xmark" />
-            </button>
-          {/each}
+          {@render filterBar(choices, scope ? undefined : () => player.shuffleLibrary())}
         </div>
       {/snippet}
     </AlbumGrid>
   {/if}
-  {#if choices.open}
-    <FilterDialog albums={true} facets={choices.facets ?? NO_FACETS} filter={metaFilter} onchange={(next) => (metaFilter = next)} {favorites} onfavorites={(on) => (favorites = on)} close={choices.close} />
-  {/if}
+  {#if choices.phase === "open"}<FilterDialog panel={choices} />{/if}
 </Page>

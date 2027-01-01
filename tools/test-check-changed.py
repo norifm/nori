@@ -20,6 +20,11 @@ import tested
 changed = runpy.run_path(str(Path(__file__).with_name("check-changed.py")))
 
 
+def rust_sources():
+    paths = tested.git_paths("ls-files", "--cached", "--others", "--exclude-standard", "crates/*.rs")
+    return (path for path in paths if Path(path).is_file())
+
+
 class BuildSelection(unittest.TestCase):
     def setUp(self):
         # Exercise the stable resolver even from a shell set up for nightly. The unified case opts in.
@@ -34,6 +39,7 @@ class BuildSelection(unittest.TestCase):
             "crates/cli/src/main.rs": "-p nori-cli -p nori-testdir",
             "crates/desktop/src/main.rs": "-p nori-desktop -p nori-testdir",
             "crates/desktop-ui/ui/app.slint": "-p nori-desktop -p nori-desktop-ui -p nori-testdir",
+            "crates/words/src/lib.rs": "--workspace",
             "crates/android/src/lib.rs": "-p nori-android -p nori-testdir",
             "crates/host/src/lib.rs": "--workspace",
             "crates/sign-in-window/src/lib.rs": "--workspace",
@@ -205,7 +211,7 @@ jobs:
             return seen
 
         unknown = set()
-        for source in tested.git_paths("ls-files", "crates/*.rs"):
+        for source in rust_sources():
             home, crate = next((entry for entry in packages.items() if source.startswith(entry[0])), (None, None))
             if crate in (None, ALWAYS):
                 continue
@@ -241,7 +247,7 @@ jobs:
         self.assertNotEqual(key(NORI_TUI_DUMP="one"), key(NORI_TUI_DUMP="two"))
         # Build scripts read these, and with_tools covers the tools in PATH. A terminal's own name stays out on purpose.
         known = ("OUT_DIR", "PATH", "PROFILE", *listed, *changed["SESSION"])
-        read = {name for source in tested.git_paths("ls-files", "crates/*.rs")
+        read = {name for source in rust_sources()
                 for name in re.findall(r'\bvar(?:_os)?\(\s*"(\w+)"', Path(source).read_text())}
         self.assertGreater(len(read), 20)
         self.assertEqual({name for name in read if not name.startswith(known)}, set(),

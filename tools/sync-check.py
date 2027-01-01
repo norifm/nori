@@ -40,6 +40,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import msgpack
+
 HERE = Path(__file__).resolve().parent
 TEST_APP = "dev.nori.music.synctest"
 passed, failed = 0, 0
@@ -242,10 +244,11 @@ def jam_playlists():
     return {p["id"]: p["songCount"] for p in items.get("playlist", []) if p["name"].startswith("nori-jam-")}
 
 
-def shown_code(device, *, short=False):
-    # The meeting link and the short code can become ready on separate relay replies.
-    pattern = r"^pairing Code (\S+) (\S+)$" if short else r"^pairing Code (\S+)(?: \S+)?$"
-    return re.match(pattern, device.ask("code")) or device.until("a short code" if short else "a code", 20, "pairing", pattern)
+def pairing_code(device, *, short=False):
+    """The code `device` shows. The link can be ready before the relay offers the short code."""
+    pattern = r"^pairing Code \S+ (\S+)$" if short else r"^pairing Code (\S+)(?: \S+)?$"
+    shown = re.match(pattern, device.ask("code")) or device.until("a short code" if short else "a code", 20, "pairing", pattern)
+    return shown and shown[1]
 
 
 def typed(short):
@@ -255,10 +258,10 @@ def typed(short):
 
 def pair(old, new, by_short=False):
     """new shows a code, old takes it (its link, or its short code typed), and both confirm; whether both say so."""
-    shown = shown_code(new, short=by_short)
-    if not shown:
+    code = pairing_code(new, short=by_short)
+    if not code:
         return False
-    old.ask(f"take {typed(shown.group(2)) if by_short else shown.group(1)}")
+    old.ask(f"take {typed(code) if by_short else code}")
     asked = old.until("what to confirm", 20, "pairing", r"^pairing Confirm .*words: (\[[^]]+\])")
     if not asked:
         return False
@@ -267,7 +270,7 @@ def pair(old, new, by_short=False):
         return False
     old.ask("confirm keep")
     new.ask("join")
-    return bool(new.until("paired", 20, "pairing", r"^pairing Paired$")) and old.ask("pairing") == "pairing Sent"
+    return bool(new.until("paired", 20, "pairing", r"^pairing Paired$") and old.until("sent", 20, "pairing", r"^pairing Sent$"))
 
 
 def main():
@@ -417,10 +420,10 @@ def check_group_merge(cli, server_binary, work):
             return check("two independent groups pair", False)
         nightly.quit()
         pc.ask("remove Old")
-        shown = shown_code(pc)
-        if not shown:
+        code = pairing_code(pc)
+        if not code:
             return check("the grouped PC shows a code", False)
-        mac.ask(f"take {shown[1]}")
+        mac.ask(f"take {code}")
         prompt = r"^pairing Merge (\S+ \S+ \S+) "
         left, right = (d.until("merge approval", 20, "pairing", prompt) for d in (mac, pc))
         if not left or not right or left[1] != right[1]:
@@ -457,11 +460,10 @@ def check_short(cli, server_binary, work, devices):
         for d in (shows, types):
             d.ask(f"server {address}")
         types.ask("add Home http://music.example admin secret")
-        shown = shown_code(shows, short=True)
-        check("the code screen shows a short code", shown)
-        if not shown:
+        first = pairing_code(shows, short=True)
+        check("the code screen shows a short code", first)
+        if not first:
             return
-        first = shown.group(2)
         # The same room, another secret: the last letter changed.
         wrong = first[:-1] + ("2" if first[-1] != "2" else "3")
         types.ask(f"take {typed(wrong)}")
@@ -730,7 +732,7 @@ def check_jam(cli, address, work, devices, remote):
     if not link:
         return
     try:
-        check("Navidrome creates the jam's share", wait_until("a new jam share", 15, lambda: jam_shares() - before))
+        check("hosting alone creates no public share", jam_shares() == before)
         check("the guest is unpaired and has no music account", gus.ask("devices") == "devices " and gus.ask("profiles") == "profiles ")
         check("a guest joins with its link", gus.ask(f"jam join {link.group(1)} {FIXTURE}") == "jam joined")
         check("and sees the host's queue", gus.until("the queue", 20, "jam view", r"queue=Long Track 04\|Long Track 05 now=playing Long Track 04"))
@@ -738,6 +740,7 @@ def check_jam(cli, address, work, devices, remote):
         check("the guest searches through the host", "Long Track 05" in gus.ask("jam search Long Track 05"))
         check("the host lists it", host.until("Gus", 20, "jam view", r"members=Mac Host:Host,Gus:Guest "))
         gus.ask("jam listen on")
+        check("Navidrome creates a share for the listener", wait_until("a new jam share", 15, lambda: jam_shares() - before))
         check("the guest plays Long Track 04 from the public share", gus.heard(first))
         host.ask("seek 45000")
         check("after a seek the guest plays within 15 ms of the host", gus.follows(host, first, 45000))
@@ -777,12 +780,15 @@ def check_jam(cli, address, work, devices, remote):
         host.ask("jam end")
         check("the host removes the jam share", wait_until("share removal", 15, lambda: not (jam_shares() - before)))
     check("the host's end reaches the guests", dee.until("over", 20, "jam view", r"^jam none$"))
-    for d in (gus, dee):
-        d.quit()
+    gus.quit()
 
     # Stop the host without letting it run its normal shutdown path.
     existing = jam_playlists().keys()
-    host.ask("jam host")
+    link = re.match(r"^jam link (\S+)$", host.ask("jam host"))
+    if not link or dee.ask(f"jam join {link.group(1)} {FIXTURE}") != "jam joined":
+        host.ask("jam end")
+        return check("a guest joins the next jam", False)
+    dee.ask("jam listen on")
     shared = wait_until("another shared song", 15, lambda: {p for p, count in jam_playlists().items() if p not in existing and count})
     if not shared:
         host.ask("jam end")
@@ -791,6 +797,7 @@ def check_jam(cli, address, work, devices, remote):
     abandoned = jam_shares() - before
     host.proc.kill()
     host.proc.wait(10)
+    dee.quit()
     reopened = Device(cli, work / "jam-host", "Mac Host")
     devices.append(reopened)
     reopened.ask("open")
@@ -804,18 +811,16 @@ def saved_song(data):
     with closing(sqlite3.connect(f"file:{data / 'nori.db'}?mode=ro", uri=True)) as db:
         # Take one snapshot while the host is saving. A moved song keeps its row ID.
         db.execute("BEGIN")
-        for server, queue, place in db.execute("""
-            SELECT q.server, q.value, p.value FROM kv q JOIN kv p ON q.server=p.server
-            WHERE q.key='queue' AND p.key='queue_place'
+        for server, queue, stamp, at in db.execute("""
+            SELECT server, value, stamp, song_index FROM kv JOIN queue_place USING(server) WHERE key='queue'
         """):
-            saved, cursor = json.loads(queue), json.loads(place)
-            if cursor["stamp"] != saved["stamp"]:
+            saved = msgpack.unpackb(queue)
+            if stamp != saved["stamp"]:
                 continue
-            at = cursor["index"]
             for first, count in saved["rows"]:
                 if at < count:
-                    row = db.execute("SELECT song FROM queue_songs WHERE server=? AND id=?", (server, first + at)).fetchone()
-                    return json.loads(row[0])["id"] if row else None
+                    row = db.execute("SELECT song_id FROM queue_songs WHERE server=? AND id=?", (server, first + at)).fetchone()
+                    return row and row[0]
                 at -= count
     return None
 

@@ -53,9 +53,11 @@ downloads run with the screen off, and battery use over an hour of playback.
 
 ## Decisions
 
-1. **The C interface, not UniFFI.** `crates/ios` already covers paging, lyric timing, sync, audio render
+1. **The C interface.** `crates/ios` already covers paging, lyric timing, sync, audio render
    callbacks and sound with tests, while the UniFFI generator in this tree is patched for Kotlin over JNI.
-   Phone-specific requests go through `nori_ios_phone`, which takes a typed JSON `Ask`.
+   Pass a fieldless `Ask` by name through `nori_ios_phone_named`. For requests with fields,
+   `nori_ios_phone` consumes an owned `NoriValue`. Use `takenValue` to read and release an owned result.
+   A page callback borrows its result. Copy what Swift needs with `borrowedValue` before returning.
 2. **iOS 18.** It covers iPhones from 2018 and gives interactive widgets and audio intents.
 3. **nori's own chrome instead of Liquid Glass.** iOS supplies behavior: swiping back, the share sheet, haptics,
    Dynamic Type and the system volume. Pages change as Android's do (`Turns`), a finger carrying the way back.
@@ -80,8 +82,10 @@ downloads run with the screen off, and battery use over an hour of playback.
 
 ## C interface and audio rules
 
-- **Return pages as JSON in one callback.** Only `nori_ios_render` runs per audio buffer; it pulls samples
-  and records timing without locks or allocations (tested in `crates/ios/src/output.rs`).
+- **Borrow pages for one callback.** Copy the fields into Swift before dispatching to the main thread.
+  For an owned `NoriValue` result, use `takenValue` to release it after copying. Never release a child.
+- **Audio.** Only `nori_ios_render` runs per audio buffer. It pulls samples and records timing without
+  locks or allocations (tested in `crates/ios/src/output.rs`).
 - **Memory ownership.** Release returned strings with `nori_ios_free`. Cover pixels stay valid until Swift
   calls `nori_ios_cover_release` on their owner.
 - **Reports and blocking calls.** `nori_ios_on_report` runs on `nori-ios-out` (see `REPORT_` constants in

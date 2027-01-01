@@ -61,7 +61,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import dev.nori.music.ffi.settings.BandChannel
 import dev.nori.music.ffi.model.EqKind
-import dev.nori.music.ffi.model.SoundProfile
+import dev.nori.music.ffi.settings.SoundProfile
 import dev.nori.music.settings.EqBands
 import dev.nori.music.settings.EQ
 import dev.nori.music.settings.effectivePreampDb

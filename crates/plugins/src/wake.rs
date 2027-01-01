@@ -58,7 +58,7 @@ impl Plugins {
 
     /// Another app ran `command`: its plugin's action of that id, when the plugin is on and declares it.
     pub fn command(&self, command: Command) {
-        let declared = self.running().into_iter().any(|i| i.manifest.id == command.plugin && i.manifest.commands.contains(&command.command) && i.manifest.extends("lifecycle"));
+        let declared = self.running_manifest(&command.plugin).is_some_and(|m| m.commands.contains(&command.command) && m.extends("lifecycle"));
         if declared {
             // Not `act`: other apps send commands, and only a tap may change a USB device.
             if let Some(worker) = self.worker(&command.plugin) {

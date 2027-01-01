@@ -64,9 +64,6 @@ data class SyncView(
     val paired: Boolean get() = on && inGroup
 }
 
-/** Which side of a pairing this device is on: the new device showing its code, or the one taking another's. */
-enum class PairRole { SHOWS, TAKES }
-
 /** What the pairing screen shows now. */
 sealed interface PairStep {
     data object Idle : PairStep
@@ -93,7 +90,7 @@ sealed interface PairStep {
  * the new device keeps showing its code after a refusal it waits on, and its code running out is
  * worded as that, with a new code offered.
  */
-fun pairStep(view: PairingView, role: PairRole?, shown: PairingView.Code?): PairStep = when (view) {
+fun pairStep(view: PairingView, role: PairSide?, shown: PairingView.Code?): PairStep = when (view) {
     PairingView.Idle -> PairStep.Idle
     PairingView.Starting -> PairStep.Starting
     is PairingView.Code -> PairStep.Code(view.link, view.short)
@@ -105,7 +102,7 @@ fun pairStep(view: PairingView, role: PairRole?, shown: PairingView.Code?): Pair
     PairingView.Paired -> PairStep.Paired
     PairingView.Sent -> PairStep.Sent
     is PairingView.Refused -> when {
-        role != PairRole.SHOWS -> PairStep.Refused(view.reason)
+        role != PairSide.SHOW -> PairStep.Refused(view.reason)
         view.reason == PairingRefused.Expired -> PairStep.RanOut
         shown != null && (view.reason == PairingRefused.Tampered || view.reason == PairingRefused.Spent) -> PairStep.Code(shown.link, shown.short, view.reason)
         else -> PairStep.Refused(view.reason)
@@ -113,12 +110,12 @@ fun pairStep(view: PairingView, role: PairRole?, shown: PairingView.Code?): Pair
 }
 
 /** The side of a pairing the core has under way, which a screen opened later takes up; null for none. */
-fun pairRole(view: PairingView): PairRole? = when (view) {
-    is PairingView.Code, is PairingView.Join -> PairRole.SHOWS
-    is PairingView.Merging -> if (view.side == PairSide.SHOW) PairRole.SHOWS else PairRole.TAKES
-    is PairingView.Merge -> if (view.side == PairSide.SHOW) PairRole.SHOWS else PairRole.TAKES
-    is PairingView.Waiting -> if (view.side == PairSide.SHOW) PairRole.SHOWS else PairRole.TAKES
-    is PairingView.Confirm -> PairRole.TAKES
+fun pairRole(view: PairingView): PairSide? = when (view) {
+    is PairingView.Code, is PairingView.Join -> PairSide.SHOW
+    is PairingView.Merging -> view.side
+    is PairingView.Merge -> view.side
+    is PairingView.Waiting -> view.side
+    is PairingView.Confirm -> PairSide.TAKE
     else -> null
 }
 
@@ -152,10 +149,10 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
     private val _view = MutableStateFlow(SyncView())
     val view: StateFlow<SyncView> = _view.asStateFlow()
 
-    private val _role = MutableStateFlow<PairRole?>(null)
+    private val _role = MutableStateFlow<PairSide?>(null)
 
     /** The side of the pairing this screen started, if it started one. */
-    val role: StateFlow<PairRole?> = _role.asStateFlow()
+    val role: StateFlow<PairSide?> = _role.asStateFlow()
     private var shown: PairingView.Code? = null
     private val _step = MutableStateFlow<PairStep>(PairStep.Idle)
     val step: StateFlow<PairStep> = _step.asStateFlow()
@@ -239,7 +236,7 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
                 val current = pairRole(v.pairing)
                 if (current == null && showsCodeAtOnce(v, nori.settings.value.servers.size)) showCode()
                 else {
-                    _role.value = current ?: PairRole.TAKES
+                    _role.value = current ?: PairSide.TAKE
                     read()
                 }
             }
@@ -284,7 +281,7 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
 
     /** Shows this device's code, to join a group. */
     fun showCode() {
-        _role.value = PairRole.SHOWS
+        _role.value = PairSide.SHOW
         shown = null
         act { it.pairShow(name) }
     }
@@ -292,7 +289,7 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
     /** Takes another device's code: scanned, pasted, or a nearby device's. A code that does not read is refused at once. */
     fun take(text: String, came: Came) {
         _step.value = PairStep.Starting
-        _role.value = PairRole.TAKES
+        _role.value = PairSide.TAKE
         act { it.pairTake(text.trim(), came, name) }
     }
 
@@ -314,14 +311,14 @@ class SyncViewModel(app: Application) : NoriViewModel(app) {
 
     /** Return to the tab that opened the question. A canceled code cannot be reused. */
     fun cancelQuestion() {
-        if (_role.value != PairRole.SHOWS) return cancelPairing()
+        if (_role.value != PairSide.SHOW) return cancelPairing()
         shown = null
         act { it.pairCancel(); it.pairShow(name) }
     }
 
     /** Stops the pairing under way, or forgets how the last one ended. */
     fun cancelPairing() {
-        _role.value = PairRole.TAKES
+        _role.value = PairSide.TAKE
         shown = null
         act { it.pairCancel() }
     }

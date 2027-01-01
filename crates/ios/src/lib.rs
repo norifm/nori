@@ -10,7 +10,8 @@
 //! control: Bonjour and the devices the music can move to. `mod jam` is a jam this iPhone is a guest
 //! in. `mod app` is the one handle on the settings every other module goes through. `mod account` saves
 //! servers. `mod sync` is pairing and profile sync. `mod theme` is the season
-//! palette. `mod phone` is the typed JSON bridge for plugins, settings, backups and widgets.
+//! palette. `mod phone` handles requests for plugins, settings, backups and widgets.
+//! `mod value` passes structured requests and answers through Rust-owned storage.
 
 mod account;
 mod app;
@@ -29,6 +30,7 @@ mod sound;
 mod support;
 mod sync;
 mod theme;
+mod value;
 
 pub use output::{
     take_interruption, take_route_lost, Interrupt, IosOutput, Sink, PORT_BLUETOOTH, PORT_SPEAKER,
@@ -121,11 +123,11 @@ mod tests {
 
     #[test]
     fn strings_round_trip_through_the_abi() {
-        let s = crate::pages::owned(&serde_json::json!({ "t": "héllo" }));
+        let s = crate::session::c("héllo").into_raw();
         assert!(!s.is_null());
         let back = unsafe { CStr::from_ptr(s) }.to_str().unwrap().to_string();
         unsafe { nori_ios_free(s) };
-        assert_eq!(back, r#"{"t":"héllo"}"#);
+        assert_eq!(back, "héllo");
         assert_eq!(
             unsafe { CStr::from_ptr(nori_ios_version()) }
                 .to_str()

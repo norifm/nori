@@ -1,28 +1,12 @@
 //! The smart playlist editor over the core's draft (`nori_library::smart::draft`).
 
-use nori_core::smart::draft::{smart_edit_open, smart_edit_prepare, smart_edit_schema, SmartEdit, SmartEditGroup, SmartEditRule};
-use serde::Deserialize;
+use nori_core::smart::{builtin, draft, SmartSave};
 use serde_json::{json, Value};
 
 use super::{open, Answer, Failed};
 
-/// A draft as the app sends it.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Draft {
-    id: String,
-    name: String,
-    all: bool,
-    rules: Vec<SmartEditRule>,
-    #[serde(default)]
-    groups: Vec<SmartEditGroup>,
-    sort: String,
-    descending: bool,
-    limit: i32,
-}
-
 pub(super) fn schema() -> Value {
-    let s = smart_edit_schema();
+    let s = draft::smart_edit_schema();
     json!({ "texts": s.texts, "numbers": s.numbers, "dates": s.dates, "flags": s.flags, "flagOps": s.flag_ops, "sorts": s.sorts, "ops": s.ops })
 }
 
@@ -31,27 +15,24 @@ fn db(e: nori_core::CoreError) -> Failed {
 }
 
 pub(super) fn open_draft(id: &str) -> Answer {
-    // A ready made one opens as a copy, with no id of its own.
-    let made = nori_core::smart::smart_defaults().into_iter().find(|p| p.id == id);
-    let builtin = made.as_ref().and_then(|p| p.builtin).map(|b| b as u8);
-    let saved = match id.is_empty() || made.is_some() {
-        true => made,
-        false => {
-            let list = open(|s| s.core.smart_list())?.map_err(db)?;
-            Some(list.into_iter().find(|p| p.id == id).ok_or_else(|| Failed::Refused("gone".into(), None))?)
-        }
+    let edit = match draft::starting_edit(id) {
+        Some(copy) => copy,
+        None => match open(|s| s.core.smart_edit(id.to_owned()))?.map_err(db)? {
+            Some(edit) => edit,
+            None => return Ok(Value::Null),
+        },
     };
-    let Some(e) = smart_edit_open(saved) else { return Ok(Value::Null) };
-    Ok(json!({ "id": e.id, "builtin": builtin, "name": e.name, "all": e.all, "rules": e.rules, "groups": e.groups, "sort": e.sort_field, "descending": e.descending, "limit": e.limit }))
+    let mut fields = json!(edit);
+    fields["builtin"] = json!(builtin(id).map(|b| b as u8));
+    Ok(fields)
 }
 
-pub(super) fn save(d: Draft) -> Answer {
-    let ready = smart_edit_prepare(SmartEdit { id: d.id, name: d.name, all: d.all, rules: d.rules, groups: d.groups, sort_field: d.sort, descending: d.descending, limit: d.limit });
-    if let Some(problem) = ready.error {
-        return Err(Failed::Refused(format!("Smart{problem:?}"), None));
-    }
-    let id = open(|s| s.core.smart_save(ready.id, ready.name, ready.json))?.map_err(db)?;
-    Ok(json!(id))
+pub(super) fn save(edit: draft::SmartEdit) -> Answer {
+    let save = SmartSave::prepare(edit).map_err(|error| match error {
+        nori_core::CoreError::Smart { problem, .. } => Failed::Refused(format!("Smart{problem:?}"), None),
+        e => db(e),
+    })?;
+    Ok(Value::String(open(|s| save.store(&s.core))?.map_err(db)?))
 }
 
 pub(super) fn delete(id: String) -> Answer {

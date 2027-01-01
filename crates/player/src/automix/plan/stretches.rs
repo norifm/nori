@@ -175,7 +175,7 @@ pub(super) fn ease_out(p: &mut TransitionPlan, a: &TrackAnalysis) {
 
 /// The best mix on the beat over the other stretches of either end ([`other_grids`]), finished, when it is better than
 /// the one over the grids in use and nothing would be missed in it.
-pub(super) fn other_stretches((a, mut passed): (&TrackAnalysis, Option<&mut second::Passed<'_>>), (b, incs): (&TrackAnalysis, &[TrackAnalysis]), room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool, whole: (&TrackAnalysis, &TrackAnalysis)) -> Option<Matched> {
+pub(super) fn other_stretches((a, mut passed): (&TrackAnalysis, Option<&mut second::Passed<'_>>), (b, incs): (&TrackAnalysis, &[TrackAnalysis]), room: Room, s: &AutoMixSettings, short: Option<Short>, by_beats: bool, whole: (&TrackAnalysis, &TrackAnalysis)) -> Option<Matched> {
     let outs = other_grids(a, true, room.loose);
     // The short blend tries the original grids separately. The loose DJ pass
     // includes them here, even when there are no other stretches.
@@ -189,7 +189,7 @@ pub(super) fn other_stretches((a, mut passed): (&TrackAnalysis, Option<&mut seco
                 continue;
             }
             let over = best.as_ref().map(|b| b.worth).into_iter().chain(room.over).reduce(f64::max);
-            let Ok(mut m) = matched_pair((x, y), Room { over, ..room }, s, short_cause, by_beats || i + j > 0, whole, passed.as_mut().is_some_and(|p| p.search())) else { continue };
+            let Ok(mut m) = matched_pair((x, y), Room { over, ..room }, s, short, by_beats || i + j > 0, whole, passed.as_mut().is_some_and(|p| p.search())) else { continue };
             let (line, second) = (m.waits.take(), std::mem::take(&mut m.second));
             if let Some(passed) = &mut passed {
                 let finish = |mut m: Matched| {
@@ -331,30 +331,29 @@ pub(super) fn in_one_metre<'x>(a: &'x TrackAnalysis, b: &'x TrackAnalysis, loose
     (counted(a, b, true), counted(b, a, false))
 }
 
-pub(super) fn matched_pair((a, b): (&TrackAnalysis, &TrackAnalysis), room: Room, s: &AutoMixSettings, short_cause: &str, by_beats: bool, whole: (&TrackAnalysis, &TrackAnalysis), collect: bool) -> Result<Matched, String> {
+pub(super) fn matched_pair((a, b): (&TrackAnalysis, &TrackAnalysis), room: Room, s: &AutoMixSettings, short: Option<Short>, by_beats: bool, whole: (&TrackAnalysis, &TrackAnalysis), collect: bool) -> Result<Matched, Miss> {
     let (a, b) = in_one_metre(a, b, room.loose);
     let (a, b) = (&*a, &*b);
     let laid = |m: &mut Matched| {
         let p = &mut m.plan;
         if s.filter_effects && bridge::spent_lock(p, a, b) {
-            return Err("the ending has faded below the incoming beat".to_string());
+            return Err(Miss::Rejected("the ending has faded below the incoming beat".into()));
         }
         end_lines(p, a, b, room, s);
         if m.needs_intro && !room_to_accelerate(m.finished(a, b, room, s), whole.0, whole.1, drift_limit(s)) {
-            return Err("not enough steady instrumental bars for the tempo change".into());
+            return Err(Miss::Rejected("not enough steady instrumental bars for the tempo change".into()));
         }
         Ok(())
     };
-    let matched = |song: &TrackAnalysis, cause: &str| {
-        let mut m = beat_matched(a, song, room, s, cause, by_beats, collect)?;
+    let matched = |song: &TrackAnalysis, short: Option<Short>| {
+        let mut m = beat_matched(a, song, room, s, short, by_beats, collect)?;
         m.waits = m.waits.take().and_then(|mut w| laid(&mut w).ok().map(|()| w));
         m.second.retain_mut(|w| laid(w).is_ok());
         laid(&mut m).map(|()| m)
     };
     if let Some(st) = key_shift(a, b).filter(|_| s.keep_pitch) {
         let keyed = transposed(b, st);
-        let v = pair_gate(a, &keyed, room.out_dur);
-        match matched(&keyed, if v.clash { v.cause } else { v.short_cause }) {
+        match matched(&keyed, pair_gate(a, &keyed, room.out_dur)) {
             Ok(mut m) => {
                 let keyed = |p: &mut TransitionPlan| (s.style != MixStyle::Dj || !spoils_chord(p, a, b, st)) && in_key(p, st, b, room.in_dur, s.style);
                 if keyed(&mut m.plan) {
@@ -363,9 +362,9 @@ pub(super) fn matched_pair((a, b): (&TrackAnalysis, &TrackAnalysis), room: Room,
                     return Ok(m);
                 }
             }
-            Err(e) if e == BEHIND => return Err(e),
-            Err(_) => {}
+            Err(Miss::Behind) => return Err(Miss::Behind),
+            Err(Miss::Rejected(_)) => {}
         }
     }
-    matched(b, short_cause)
+    matched(b, short)
 }

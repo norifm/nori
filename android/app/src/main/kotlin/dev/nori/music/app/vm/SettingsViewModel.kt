@@ -25,12 +25,11 @@ import dev.nori.music.ffi.settings.SoundTool
 import dev.nori.music.ffi.settings.EqLevel
 import dev.nori.music.ffi.settings.SettingChange
 import dev.nori.music.ffi.settings.newServerId
-import dev.nori.music.ffi.settings.soundFromJson
 import dev.nori.music.ffi.settings.storageIndexFiles
 import dev.nori.music.ffi.model.NamedPreset
 import dev.nori.music.ffi.model.AutoEqEntry
 import dev.nori.music.ffi.settings.SoundException
-import dev.nori.music.ffi.model.SoundProfile
+import dev.nori.music.ffi.settings.SoundProfile
 import dev.nori.music.settings.serverList
 import dev.nori.music.settings.sound
 import dev.nori.music.settings.withSound
@@ -290,17 +289,14 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
 
     /** Use the same profile rules and output state as the pages the results open. */
     fun settingsSearch(res: android.content.res.Resources, p: StoredPrefs, facts: SettingsFacts): SettingsSearch =
-        SettingsSearch(res, p, nori.settings.core.settingsState(facts.dac.bitPerfect, facts.dac.device != null), facts, nori.rules)
+        SettingsSearch(res, p, facts, nori.rules)
 
     /**
      * One group's page for settings [p] and [facts], in [res]'s language: one call into the core for what
      * its rules make of the settings, asked only when they or [facts] change.
      */
     fun settingsPage(id: String, p: StoredPrefs, facts: SettingsFacts, res: android.content.res.Resources): SettingsPage? =
-        settingsPage(res, id, p, facts, nori.settings.core.settingsState(facts.dac.bitPerfect, facts.dac.device != null), nori.rules)
-
-    /** Whether the settings action [action] asks first, and what it says; null for one done at once. */
-    fun actionAsks(action: String, res: android.content.res.Resources): ActionAsk? = settingsActionAsks(res, action, settingsFacts.value)
+        settingsPage(res, id, p, facts, nori.rules)
 
     /** Files a paired device serves. Switching sync off does not move them onto the phone. */
     val librariesElsewhere = prefs.map { p -> p.servers.filter { it.kind == dev.nori.music.ffi.settings.ServerKind.Local }.map { it.id } }
@@ -395,20 +391,6 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
             // page would say it is working until the app is started again.
             dev.nori.music.NoriLog.w("backup", e)
             BackupUi.Failed(restore, null)
-        }
-    }
-
-    /** A button on a settings row. */
-    fun act(action: String) {
-        when (action) {
-            "sync-library" -> syncLibrary()
-            "clear-downloads" -> clearDownloads()
-            "clear-stream" -> clearStreamCache()
-            "clear-covers" -> clearCovers()
-            "clear-lyrics" -> clearLyrics()
-            "update-check" -> checkForUpdates()
-            "update-go" -> updateNow()
-            "update-cancel" -> cancelUpdate()
         }
     }
 
@@ -516,7 +498,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         nori.downloads.changeLocation(path, moveExisting)
     }
 
-    private fun clearDownloads() {
+    fun clearDownloads() {
         val owner = nori.coreNow ?: return
         _storage.update { it.copy(busy = true) }
         viewModelScope.launch(Dispatchers.IO) {
@@ -1353,7 +1335,7 @@ class SettingsViewModel(app: Application) : NoriViewModel(app) {
         onSaved(why)
     }
 
-    fun applyProfile(p: SoundProfile) = soundFromJson(p.json)?.let { s -> update { it.withSound(s) } }
+    fun applyProfile(p: SoundProfile) = update { it.withSound(p.sound) }
     fun deleteProfile(name: String) = profilesChange {
         withContext(Dispatchers.IO) { nori.core.profileDelete(name) }
         refreshProfiles()

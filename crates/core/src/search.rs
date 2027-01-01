@@ -1,11 +1,121 @@
 //! Search from the index and the server. Ranking and the screen's state are nori-library's.
 
-use crate::{Core, Result, SearchResult};
+use crate::{browse, db, providers, Core, Keyed, Playlist, Result, SearchResult};
+use rusqlite::{params, Connection};
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult};
+use crate::transport::NetError;
 use std::sync::Arc;
 
 pub use nori_library::search::*;
+
+#[cfg_attr(feature = "ffi", uniffi::export)]
+impl Core {
+    /// The offline index's best `limit` matches of each kind; a group's are its members', as one
+    /// ([`Core::members_found`]). Includes matching locally known playlists.
+    pub fn local_search(&self, query: String, limit: u32) -> Result<SearchResult> {
+        if self.is_group() {
+            let mixed = matching_playlists(self.mixed_playlists().unwrap_or_default(), &query);
+            let mut found = self.members_found(query, limit)?;
+            found.playlists.splice(0..0, mixed);
+            found.playlists = distinct(found.playlists, Keyed::key);
+            found.playlists.truncate(limit as usize);
+            return Ok(found);
+        }
+        let Some(mut found) = self.read_index(|c| Ok(Some(db::search(c, &query, limit)?)))? else {
+            return Ok(SearchResult::default());
+        };
+        found.playlists = self.local_playlists(&query, limit);
+        Ok(found)
+    }
+
+    pub fn search_history(&self) -> Result<Vec<String>> {
+        let c = self.db.lock();
+        let mut st = c.prepare_cached("SELECT query FROM searches WHERE server=sid() ORDER BY ts DESC LIMIT ?1")?;
+        let rows = st.query_map([SEARCHES_KEPT], |r| r.get(0))?;
+        Ok(db::decoded(rows, "searches")?)
+    }
+
+    pub fn search_forget(&self) -> Result<()> {
+        self.db.lock().execute("DELETE FROM searches WHERE server=sid()", [])?;
+        Ok(())
+    }
+
+    /// Forgets one recent search.
+    pub fn search_forget_one(&self, query: String) -> Result<()> {
+        prune_searches(&self.db.lock(), Some(&query))
+    }
+}
+
+// A profile merge or an older version can leave more searches than we show. Apply the limit
+// before removing a query so an older search cannot take its place on the next read.
+fn prune_searches(c: &Connection, forget: Option<&str>) -> Result<()> {
+    c.execute(
+        "WITH recent AS (SELECT query FROM searches WHERE server=sid() ORDER BY ts DESC LIMIT ?1)
+         DELETE FROM searches WHERE server=sid() AND query NOT IN (SELECT query FROM recent WHERE query IS NOT ?2)",
+        params![SEARCHES_KEPT, forget],
+    )?;
+    Ok(())
+}
+
+impl Core {
+    pub fn search_remember(&self, query: String) -> Result<()> {
+        let c = self.db.lock();
+        c.execute("INSERT OR REPLACE INTO searches(server, query, ts) VALUES(sid(), ?1, ?2)", params![query.trim(), db::now_ms()])?;
+        prune_searches(&c, None)
+    }
+
+    pub(crate) fn local_playlists(&self, query: &str, limit: u32) -> Vec<Playlist> {
+        let mut found = matching_playlists(self.cached_playlists_own(), query);
+        found.truncate(limit as usize);
+        found
+    }
+
+    /// Playlists known locally without network I/O: nori's own mixed playlists plus cached server or
+    /// local playlists across every source of the profile.
+    pub(crate) fn cached_playlists(&self) -> Vec<Playlist> {
+        if self.is_group() {
+            let mut out = self.mixed_playlists().unwrap_or_default();
+            for (id, member) in self.others() {
+                for mut p in member.core.cached_playlists_own() {
+                    p.of_source(&id);
+                    out.push(p);
+                }
+            }
+            return distinct(out, Keyed::key);
+        }
+        self.cached_playlists_own()
+    }
+
+    /// This profile's own locally known playlists (mixed, in-memory cache, on-disk cache, or local files).
+    pub(crate) fn cached_playlists_own(&self) -> Vec<Playlist> {
+        if !self.rules().sections.contains(&browse::LibrarySection::Playlists) {
+            return Vec::new();
+        }
+        let mut out = self.mixed_playlists().unwrap_or_default();
+        let kept = self.kept.lock().iter().find_map(|(k, v)| match (k.starts_with("page:playlists"), &v.page) {
+            (true, Page::Playlists { v }) => Some(v.clone()),
+            _ => None,
+        });
+        if let Some(v) = kept {
+            out.extend(v);
+            return distinct(out, Keyed::key);
+        }
+        let c = self.db.lock();
+        if let Ok(Some(body)) = c
+            .prepare_cached("SELECT body FROM cache WHERE server=sid() AND key GLOB 'page:playlists*' ORDER BY ts DESC LIMIT 1")
+            .and_then(|mut st| rusqlite::OptionalExtension::optional(st.query_row([], |r| r.get::<_, Vec<u8>>(0))))
+        {
+            if let Some(v) = providers::subsonic::wire::playlists(&body) {
+                out.extend(v);
+            }
+        }
+        if let Ok(local) = providers::local::reads::playlists(&c) {
+            out.extend(local);
+        }
+        distinct(out, Keyed::key)
+    }
+}
 
 /// Receives the first usable matches while a search is still running.
 #[cfg_attr(feature = "ffi", uniffi::export(with_foreign))]
@@ -79,8 +189,8 @@ impl SearchSession {
 
     /// Like [`Self::ask`], also showing what there is while the rest is still on its way: the first matches,
     /// the server's answer or its failure, and each plugin's group.
-    pub async fn ask_showing(&self, client: Arc<Client>, query: String, observer: Arc<dyn SearchObserver>) -> NetResult<Option<SearchView>> {
-        self.ask_each(client, query, |v| observer.show(v)).await
+    pub async fn ask_showing(&self, client: Arc<Client>, query: String, observer: Arc<dyn SearchObserver>) -> Option<SearchView> {
+        self.answer(client, query, |v| observer.show(v)).await
     }
 
     /// Like [`Self::more_each`], showing the loading row through `observer` first.
@@ -101,13 +211,13 @@ impl SearchSession {
 
     /// The server failed for `query`: keeps the index answer and reports the fallback. None if stale, or
     /// another ask for it was answered.
-    pub fn failed(&self, query: String, reason: Option<String>) -> Option<SearchView> {
+    pub fn failed(&self, query: String, error: Option<NetError>) -> Option<SearchView> {
         let mut s = self.session.lock();
         if s.query() != query || matches!(s.answer, Answer::Blank | Answer::Server(_)) {
             return None;
         }
         let index = s.answer.take_result();
-        s.answer = Answer::Failed { index, fallback: SearchFallback { reason } };
+        s.answer = Answer::Failed { index, error };
         Some(s.view())
     }
 
@@ -223,12 +333,6 @@ impl SearchSession {
     /// it, so it may come seconds after the server's answer, which `show` has had by then; with no plugin to
     /// wait for, the server's answer is the view returned.
     pub async fn ask_each(&self, client: Arc<Client>, query: String, show: impl FnMut(SearchView)) -> NetResult<Option<SearchView>> {
-        self.ask_worded(client, query, |_| None, show).await
-    }
-
-    /// [`SearchSession::ask_each`], `reason` wording a failure of the server's that shows while plugins are
-    /// still at work.
-    async fn ask_worded(&self, client: Arc<Client>, query: String, reason: impl Fn(&crate::transport::NetError) -> Option<String>, show: impl FnMut(SearchView)) -> NetResult<Option<SearchView>> {
         use futures_util::{future::{select, Either}, FutureExt};
         use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
         // Some clients ask again after showing the local result. An offline
@@ -298,7 +402,7 @@ impl SearchSession {
             if !last() {
                 let view = match &answer {
                     Ok(view) => view.clone(),
-                    Err(e) => self.failed(query.clone(), reason(e)),
+                    Err(e) => self.failed(query.clone(), Some(e.clone())),
                 };
                 view.into_iter().for_each(|v| (show.lock())(v));
             }
@@ -431,12 +535,11 @@ impl SearchSession {
         self.local(core, query, limit).ok().flatten()
     }
 
-    /// [`SearchSession::ask`], a failure kept as the fallback `reason` words: the view to show, None when
-    /// it is stale.
-    pub async fn answer(&self, client: std::sync::Arc<crate::client::Client>, query: String, reason: fn(&crate::transport::NetError) -> String, show: impl FnMut(SearchView)) -> Option<SearchView> {
-        match self.ask_worded(client, query.clone(), |e| Some(reason(e)), show).await {
+    /// Keep a failed search alongside any offline and plugin results, unless the query changed.
+    pub async fn answer(&self, client: Arc<Client>, query: String, show: impl FnMut(SearchView)) -> Option<SearchView> {
+        match self.ask_each(client, query.clone(), show).await {
             Ok(v) => v,
-            Err(e) => self.failed(query, Some(reason(&e))),
+            Err(e) => self.failed(query, Some(e)),
         }
     }
 }
@@ -553,9 +656,9 @@ pub(crate) mod tests {
         s.library_only(true);
         assert!(s.server("cats".into(), result()).is_none());
         s.typed("cats".into());
-        let failed = s.failed("cats".into(), Some("timeout".into())).unwrap();
-        let SearchShown::Failed { index, fallback } = &failed.answer else { panic!("{:?}", failed.answer) };
-        assert_eq!(*fallback, SearchFallback { reason: Some("timeout".into()) });
+        let failed = s.failed("cats".into(), Some(NetError::Http { status: 504 })).unwrap();
+        let SearchShown::Failed { index, error } = &failed.answer else { panic!("{:?}", failed.answer) };
+        assert!(matches!(error, Some(NetError::Http { status: 504 })));
         assert!(index.is_none(), "a failure must not show results for dogs under cats");
         let v = s.typed("  ".into());
         assert!(matches!(v.answer, SearchShown::Blank));
@@ -594,7 +697,7 @@ pub(crate) mod tests {
         let s = SearchSession::new();
         s.typed("dogs".into());
         s.server("dogs".into(), result()).unwrap();
-        assert!(s.failed("dogs".into(), Some("timeout".into())).is_none());
+        assert!(s.failed("dogs".into(), Some(NetError::Http { status: 504 })).is_none());
         let v = s.pick(None);
         assert!(matches!(&v.answer, SearchShown::Found { result } if result.songs.len() == 3));
     }

@@ -150,12 +150,13 @@ final class Nori {
             guard let r = report?.pointee else { return }
             let text = r.text.map { String(cString: $0) } ?? ""
             let id = r.id.map { String(cString: $0) } ?? ""
+            let fields = r.fields.flatMap { borrowedValue($0) as? [String: Any] } ?? [:]
             let (kind, flag, count, ms, jumps) = (r.kind, r.flag, r.index, r.ms, r.jumps)
-            DispatchQueue.main.async { Nori.shared.reported(kind, id: id, text: text, flag: flag, count: count, ms: ms, jumps: jumps) }
+            DispatchQueue.main.async { Nori.shared.reported(kind, id: id, text: text, fields: fields, flag: flag, count: count, ms: ms, jumps: jumps) }
         }
-        nori_ios_on_page { token, text in
-            guard let text else { return }
-            let answer = PageAnswer(json(text))
+        nori_ios_on_page { token, page in
+            guard let page else { return }
+            let answer = PageAnswer(borrowedValue(page) as? [String: Any] ?? [:])
             DispatchQueue.main.async { Nori.shared.pages[token]?(answer) }
         }
         Covers.start()
@@ -172,9 +173,9 @@ final class Nori {
         off({
             nori_ios_keep_log(dir, Int32(TimeZone.current.secondsFromGMT() / 60))
             Ask.started(killed: killed).send()
-            let repaired = takenJSON(nori_ios_repair(dir)) as? [String: Any]
+            let repaired = takenValue(nori_ios_repair(dir)) as? [String: Any]
             _ = taken(nori_ios_sync_open(dir))
-            let active = takenJSON(nori_ios_active(dir)) as? [String: Any]
+            let active = takenValue(nori_ios_active(dir)) as? [String: Any]
             return (active, repaired)
         }) { active, repaired in
             // Even a foreground launch starts in .background before iOS connects its scene.
@@ -223,7 +224,7 @@ final class Nori {
         let dir = dataDirectory.path
         off({ () -> (String?, [String: Any]?) in
             let failed = Nori.unopened(nori_ios_reopen(dir))
-            return (failed, takenJSON(nori_ios_active(dir)) as? [String: Any])
+            return (failed, takenValue(nori_ios_active(dir)) as? [String: Any])
         }) { failed, active in
             guard active?.isEmpty == false else {
                 self.stage = .welcome
@@ -277,7 +278,7 @@ final class Nori {
         guard !startedPlugins else { return }
         startedPlugins = true
         Task {
-            if let stopped = try? await Ask.pluginSafeStart.answer() as? [String: Any] {
+            if let stopped = try? await Ask(name: .pluginSafeStart).answer() as? [String: Any] {
                 say(Say.pluginsStopped(stopped["crashed"] as? [String]))
             }
             await updatePlugins()
@@ -286,14 +287,14 @@ final class Nori {
 
     /// Plugins updated from their repos as the app came to the front, or updates waiting for the user, said quietly.
     private func updatePlugins() async {
-        guard let d = (try? await Ask.pluginUpdate.answer()) as? [String: Any] else { return }
+        guard let d = (try? await Ask(name: .pluginUpdate).answer()) as? [String: Any] else { return }
         for u in d["updated"] as? [[String: Any]] ?? [] { say(LF("Updated %1$@ to %2$@", u["name"] as? String ?? "", u["to"] as? String ?? "")) }
         if let names = d["waiting"] as? [String], !names.isEmpty { say(LF("Updates waiting in Settings › Plugins: %1$@", names.joined(separator: ", "))) }
     }
 
     /// Why a profile did not open, worded, from an open's `{kind, said}`; nil once it opened.
-    nonisolated private static func unopened(_ answer: UnsafeMutablePointer<CChar>?) -> String? {
-        guard let failed = takenJSON(answer) as? [String: Any] else { return nil }
+    nonisolated private static func unopened(_ answer: OpaquePointer?) -> String? {
+        guard let failed = takenValue(answer) as? [String: Any] else { return nil }
         return Say.unopened(kind: failed["kind"] as? String ?? "", said: failed["said"] as? String ?? "")
     }
 
@@ -301,7 +302,7 @@ final class Nori {
 
     func refresh() {
         var n = Now()
-        if let d = takenJSON(nori_ios_now()) as? [String: Any] { n = Now(d) }
+        if let d = takenValue(nori_ios_now()) as? [String: Any] { n = Now(d) }
         if n.playing, problem != nil { problem = nil }
         let place = "\(n.song?.key ?? "") \(n.song?.cover ?? "") \(n.index) \(n.length) \(n.shuffle) \(n.repeatMode) \(n.device ?? "") \(n.jam)"
         now = n
@@ -317,7 +318,7 @@ final class Nori {
 
     /// Reads the songs either side again: the song, the queue or its order changed.
     func readBeside() {
-        off({ takenJSON(nori_ios_beside()) as? [String: Any] ?? [:] }) { d in
+        off({ takenValue(nori_ios_beside()) as? [String: Any] ?? [:] }) { d in
             let song = { (key: String) in (d[key] as? [String: Any]).map(Item.init) }
             self.beside = (song("before"), song("after"), d["restarts"] as? Bool ?? false)
             SleeveDeck.shared.follow(self.now, self.beside)
@@ -327,7 +328,7 @@ final class Nori {
 
     private func readRules() {
         let before = rules
-        rules = (takenJSON(nori_ios_rules()) as? [String: Any]).map(Rules.init) ?? Rules()
+        rules = (takenValue(nori_ios_rules()) as? [String: Any]).map(Rules.init) ?? Rules()
         askSignIn(before.signedOut)
         // A provider that came to refuse to play without an account offers its sign-in, once.
         if let id = rules.needsAccount.first(where: { !before.needsAccount.contains($0) }), signIn == nil, codeSignIn == nil, !accountSheet, let p = Profile.all().first(where: { $0.id == id }) {
@@ -354,7 +355,7 @@ final class Nori {
     @ObservationIgnored private var signInAgain: (question: UUID, profile: String)?
 
     private func readJam() {
-        jam = (takenJSON(nori_ios_jam()) as? [String: Any]).map(Jam.init)
+        jam = (takenValue(nori_ios_jam()) as? [String: Any]).map(Jam.init)
         changes.jam += 1
     }
 
@@ -396,9 +397,9 @@ final class Nori {
     }
 
     /// Reads a page; `answer` hears each answer that comes, until its token is let go.
-    func read(_ kind: Int32, _ arg: String, token: UInt64, answer: @escaping (PageAnswer) -> Void) {
+    func read(_ kind: Int32, _ arg: String, token: UInt64, homeFilter: HomeFilter? = nil, answer: @escaping (PageAnswer) -> Void) {
         pages[token] = answer
-        nori_ios_read(token, kind, arg)
+        if let homeFilter { nori_ios_filtered_home(token, homeFilter.input.owned()) } else { nori_ios_read(token, kind, arg) }
     }
 
     func readMore(_ kind: Int32, _ arg: String, token: UInt64, answer: @escaping (PageAnswer) -> Void) {
@@ -485,7 +486,7 @@ final class Nori {
         if named != Say.lang {
             named = Say.lang
             QuickActions.offer()
-            Ask(name: "kindWords", fields: ["phone": L("phone"), "desktop": L("computer"), "terminal": L("terminal"), "guest": L("guest"), "tv": L("TV"), "browser": L("browser")]).go()
+            Ask(name: .kindWords, fields: ["phone": L("phone"), "desktop": L("computer"), "terminal": L("terminal"), "guest": L("guest"), "tv": L("TV"), "browser": L("browser")].mapValues(Input.text)).go()
         }
     }
 
@@ -506,7 +507,7 @@ final class Nori {
         switch place {
         case "jam": join(link)
         case "share":
-            off({ takenJSON(nori_ios_shared_at(link)) as? [String: Any] }) { found in
+            off({ takenValue(nori_ios_shared_at(link)) as? [String: Any] }) { found in
                 guard let found else { return }
                 let name = found["name"] as? String ?? ""
                 if found["at"] as? String == "visit" {
@@ -582,7 +583,7 @@ final class Nori {
 
     // MARK: reports
 
-    private func reported(_ kind: Int32, id: String, text: String, flag: Int32, count: Int32, ms: Int64, jumps: UInt64) {
+    private func reported(_ kind: Int32, id: String, text: String, fields: [String: Any], flag: Int32, count: Int32, ms: Int64, jumps: UInt64) {
         switch kind {
         case NORI_REPORT_SONG:
             problem = nil
@@ -608,9 +609,9 @@ final class Nori {
         case NORI_REPORT_JAM_JOINED where flag == NORI_JAM_ENDED: notJoined(Say.jamInviteEnded)
         case NORI_REPORT_JAM_JOINED where flag == NORI_JAM_JOINED: reopen { self.openQueue() }
         case NORI_REPORT_JAM_JOINED: notJoined(Say.jamJoinFailed(flag, code: count, detail: text))
-        case NORI_REPORT_JAM_CALLED: JamNotice.show(Say.jamCall(JamCall(json(text))))
-        case NORI_REPORT_JAM_LEFT: reopen(saying: count == 0 ? Say.jamLeft : Say.jamEnded(text))
-        case NORI_REPORT_SYNC: synced(flag, count: count, text: text)
+        case NORI_REPORT_JAM_CALLED: JamNotice.show(Say.jamCall(JamCall(fields)))
+        case NORI_REPORT_JAM_LEFT: reopen(saying: count == 0 ? L("You left the Jam") : Say.jamEnded(text))
+        case NORI_REPORT_SYNC: synced(flag, count: count, fields: fields)
         case NORI_REPORT_SUPPORT: support = (flag, text, Int(count), support.count + 1)
         case NORI_REPORT_VOLUME: volume?.set(Float(ms) / 1000)
         case NORI_REPORT_ERROR: withAnimation(Theme.shared.fade) { problem = flag }
@@ -631,11 +632,11 @@ final class Nori {
         case NORI_REPORT_CURVE:
             // An offer waits for an answer; a curve already applied only offers to undo it.
             let offered = flag != 0
-            say(offered ? LF("%1$@ connected. Use its AutoEQ curve?", text) : LF("Using AutoEQ for %1$@", text), action: offered ? Say.curveApply : Say.curveUndo, long: offered) { nori_ios_curve_answer(jumps) }
+            say(offered ? LF("%1$@ connected. Use its AutoEQ curve?", text) : LF("Using AutoEQ for %1$@", text), action: offered ? L("Apply") : L("Undo"), long: offered) { nori_ios_curve_answer(jumps) }
             curveToast = toast?.id
         case NORI_REPORT_ANALYSIS_OFFER:
             question = Question(title: Say.analysisOfferTitle(Int(count)), text: Say.analysisOfferText(minutes: Int(ms), changed: flag & 1 != 0, heavy: flag & 2 != 0),
-                                yes: Say.analysisOfferYes, no: Say.analysisOfferNo) { nori_ios_analyse_downloads() }
+                                yes: L("Analyze"), no: L("Not Now")) { nori_ios_analyse_downloads() }
         case NORI_REPORT_DOWNLOAD_ASK:
             guard let request = UInt64(id) else { return }
             question = Question(title: count > 0 ? Say.downloadAskTitle(Int(count)) : L("Download on mobile data?"), text: Say.downloadQuestion(big: count > 0, bytes: Int(ms), free: Int(text), fits: flag & 1 != 0, mobile: flag & 2 != 0),
@@ -653,7 +654,7 @@ final class Nori {
             pluginNotice = (id, text, flag != 0)
             say(text)
         case NORI_REPORT_SIGN_IN: signIn = SignInAsk(profile: id, url: text)
-        case NORI_REPORT_SIGN_IN_CODE: signInCode = (id, (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:], signInCode.count + 1)
+        case NORI_REPORT_SIGN_IN_CODE: signInCode = (id, fields, signInCode.count + 1)
         case NORI_REPORT_CAST:
             refresh()
             Task { await Casts.shared.read() }
@@ -680,20 +681,19 @@ final class Nori {
     /// The Downloads page saw the work end.
     func workEnded() { working = false }
 
-    private func synced(_ flag: Int32, count: Int32, text: String) {
+    private func synced(_ flag: Int32, count: Int32, fields: [String: Any]) {
         switch flag {
         case NORI_SYNC_PROFILES where count != 0:
             reopen()
             changes.sync += 1
         case NORI_SYNC_EVENT:
-            let e = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
-            let field = { (key: String) in e[key] as? String ?? "" }
+            let field = { (key: String) in fields[key] as? String ?? "" }
             let useOther = { (title: String, action: String) in
                 self.say(title, action: action) { nori_ios_sync_use_other(field("id")) }
             }
             switch field("kind") {
-            case "Conflict": useOther(Say.syncConflict(field("profile"), kept: field("kept"), other: field("other")), Say.syncUseOther)
-            case "RemovedWhileChanged": useOther(Say.syncRemovedWhileChanged(field("profile"), removed: field("removed"), changed: field("changed")), Say.syncRestore)
+            case "Conflict": useOther(Say.syncConflict(field("profile"), kept: field("kept"), other: field("other")), L("Use the other"))
+            case "RemovedWhileChanged": useOther(Say.syncRemovedWhileChanged(field("profile"), removed: field("removed"), changed: field("changed")), L("Restore"))
             case "CertificateDropped": say(Say.syncCertificateDropped(field("profile")))
             case "Unpaired":
                 if let name = taken(nori_ios_sync_unpaired_by()) {

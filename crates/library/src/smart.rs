@@ -1,19 +1,7 @@
 //! Smart playlists: a rule tree evaluated against the local index and the play statistics.
 //!
-//! uniffi records cannot nest themselves, so a definition crosses the FFI as a JSON string:
-//!
-//! ```json
-//! {
-//!   "match": { "all": true, "rules": [
-//!     { "field": "genre", "op": "is", "value": "Rock" },
-//!     { "all": false, "rules": [
-//!       { "field": "year", "op": "between", "value": [1970, 1979] },
-//!       { "field": "starred", "op": "isTrue" } ] } ] },
-//!   "sort": { "field": "playCount", "descending": true },
-//!   "limit": 50,
-//!   "limitMs": 3600000
-//! }
-//! ```
+//! Definitions stay in Rust. The list sends names and IDs, the editor sends a typed draft.
+//! A stored rule tree can also nest groups deeper than the editor shows.
 //!
 //! - `match` (optional, default: every song) is a group. A group is `{ "all": bool, "rules": [node..] }`:
 //!   `all` true (the default) means every node must match, false means any. A node is a rule or another
@@ -36,10 +24,8 @@
 //! Unknown keys, fields and operators are errors, with the path of the offending node in the message.
 //!
 //! Evaluation. The tree becomes one SQL condition over `items` joined with `song_stats`, and the
-//! statement returns rowids only, in order, so neither the sorter nor Rust ever holds 100k JSON
-//! documents; the JSON of the requested page is then fetched by rowid. Non-ASCII text values are
-//! lowered on both sides by the `lower_text` SQL function (SQLite folds ASCII only). Only the `limitMs`
-//! running total is kept in Rust while streaming the rowids.
+//! statement returns rowids in order. Only the requested page loads song records. SQLite folds
+//! ASCII only, so Rust handles non-ASCII comparisons and matches against each song's genre list.
 
 use nori_db as db;
 use nori_model::model::*;
@@ -132,6 +118,10 @@ impl Field {
         }
     }
 
+    fn of_name(name: &str) -> Option<Self> {
+        FIELDS.into_iter().find(|f| f.name() == name)
+    }
+
     fn name(self) -> &'static str {
         self.def().0
     }
@@ -139,92 +129,56 @@ impl Field {
     fn kind(self) -> Kind {
         self.def().1
     }
-
-    /// The `song_stats` column behind the field.
-    fn stats_column(self) -> Option<&'static str> {
-        match self {
-            PlayCount => Some("s.plays"),
-            SkipCount => Some("s.skips"),
-            LastPlayed => Some("s.last_played_ms"),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Op {
+enum TextOp {
     Is,
     IsNot,
     Contains,
     NotContains,
     StartsWith,
     EndsWith,
-    Greater,
-    Less,
-    Between,
-    WithinDays,
-    NotWithinDays,
-    IsTrue,
-    IsFalse,
 }
 
-const OPS: [(&str, Op); 13] = [
-    ("is", Op::Is),
-    ("isNot", Op::IsNot),
-    ("contains", Op::Contains),
-    ("notContains", Op::NotContains),
-    ("startsWith", Op::StartsWith),
-    ("endsWith", Op::EndsWith),
-    ("greater", Op::Greater),
-    ("less", Op::Less),
-    ("between", Op::Between),
-    ("withinDays", Op::WithinDays),
-    ("notWithinDays", Op::NotWithinDays),
-    ("isTrue", Op::IsTrue),
-    ("isFalse", Op::IsFalse),
-];
-
-fn ops_of(kind: Kind) -> &'static [Op] {
-    match kind {
-        Kind::Text => &[Op::Is, Op::IsNot, Op::Contains, Op::NotContains, Op::StartsWith, Op::EndsWith],
-        Kind::Num => &[Op::Is, Op::IsNot, Op::Greater, Op::Less, Op::Between],
-        Kind::DateMs | Kind::DateIso => &[Op::WithinDays, Op::NotWithinDays, Op::Greater, Op::Less, Op::Between],
-        Kind::Flag => &[Op::IsTrue, Op::IsFalse],
-    }
-}
-
+/// What a rule compares with. Dates are UTC milliseconds since the epoch.
 #[derive(Debug, Clone, PartialEq)]
-enum Val {
-    None,
-    Text(String),
-    Num(i64),
-    Range(i64, i64),
-    /// UTC milliseconds since the epoch.
-    Date(i64),
-    DateRange(i64, i64),
+enum Test {
+    Text(TextOp, String),
+    Is(i64),
+    IsNot(i64),
+    Greater(i64),
+    Less(i64),
+    Between(i64, i64),
+    Days { within: bool, days: i64 },
+    Flag(bool),
 }
 
-/// One rule of a definition: a field, how it compares and with what.
+/// One rule of a definition.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rule {
     field: Field,
-    op: Op,
-    value: Val,
+    test: Test,
 }
 
 impl Rule {
-    /// True when a song without a `song_stats` row can never pass ("played more than 0 times", "played
-    /// this month"). The rule then reads the bare column, where NULL fails it, and a playlist that
-    /// requires such a rule is evaluated from the small stats table instead of from the whole index.
-    fn needs_stats(&self) -> bool {
-        self.field.stats_column().is_some()
-            && match (self.op, &self.value) {
-                (Op::WithinDays, _) => true,
-                (Op::Is, Val::Num(v)) => *v > 0,
-                (Op::Greater, Val::Num(v) | Val::Date(v)) => *v >= 0,
-                (Op::Between, Val::Range(low, _) | Val::DateRange(low, _)) => *low > 0,
-                _ => false,
-            }
+    /// When a song without stats cannot pass, use the bare column so NULL fails the test
+    /// and the query can start from the small stats table.
+    fn required_stat(&self) -> Option<&'static str> {
+        let column = match self.field {
+            PlayCount => "s.plays",
+            SkipCount => "s.skips",
+            LastPlayed => "s.last_played_ms",
+            _ => return None,
+        };
+        let required = match self.test {
+            Test::Days { within, .. } => within,
+            Test::Is(n) => n > 0,
+            Test::Greater(n) => n >= 0,
+            Test::Between(low, _) => low > 0,
+            _ => false,
+        };
+        required.then_some(column)
     }
 }
 
@@ -236,20 +190,6 @@ pub enum Node {
 }
 
 impl Node {
-    // Sharing a scan changes expression depth and when LIKE runs, even across nested groups.
-    // Leave room under SQLite's limits for the surrounding SQL and escaped patterns.
-    fn can_share_genres(&self, remaining_nodes: &mut usize) -> bool {
-        if *remaining_nodes == 0 {
-            return false;
-        }
-        *remaining_nodes -= 1;
-        match self {
-            Node::Group { rules, .. } => rules.iter().all(|n| n.can_share_genres(remaining_nodes)),
-            Node::Rule(Rule { value: Val::Text(v), .. }) => v.len() <= 8 * 1024,
-            Node::Rule(_) => true,
-        }
-    }
-
     /// Whether a rule anywhere in here asks about `field`.
     pub fn asks(&self, field: Field) -> bool {
         match self {
@@ -260,7 +200,7 @@ impl Node {
 
     fn needs_stats(&self) -> bool {
         match self {
-            Node::Rule(r) => r.needs_stats(),
+            Node::Rule(r) => r.required_stat().is_some(),
             Node::Group { all: true, rules } => rules.iter().any(Node::needs_stats),
             Node::Group { all: false, rules } => !rules.is_empty() && rules.iter().all(Node::needs_stats),
         }
@@ -356,57 +296,62 @@ fn date(v: &Value, end: bool, path: &str) -> Parsed<i64> {
 
 fn rule(o: &Map<String, Value>, path: &str) -> Parsed<Rule> {
     only_keys(o, &["field", "op", "value"], path)?;
-    let fpath = format!("{path}.field");
-    let Some(name) = o.get("field").and_then(Value::as_str) else { return bad(&fpath, SmartProblem::NoField) };
-    let Some(&field) = FIELDS.iter().find(|f| f.name() == name) else { return bad(&fpath, SmartProblem::UnknownField) };
-    let opath = format!("{path}.op");
-    let Some(op_text) = o.get("op").and_then(Value::as_str) else { return bad(&opath, SmartProblem::NoOperator) };
-    let Some(op) = OPS.iter().find(|(n, _)| *n == op_text).map(|(_, o)| *o).filter(|o| ops_of(field.kind()).contains(o)) else {
-        return bad(&opath, SmartProblem::WrongOperator);
-    };
+    let Some(name) = o.get("field").and_then(Value::as_str) else { return bad(&format!("{path}.field"), SmartProblem::NoField) };
+    let Some(field) = Field::of_name(name) else { return bad(&format!("{path}.field"), SmartProblem::UnknownField) };
+    let Some(op) = o.get("op").and_then(Value::as_str) else { return bad(&format!("{path}.op"), SmartProblem::NoOperator) };
+    let wrong = || bad(&format!("{path}.op"), SmartProblem::WrongOperator);
+    let kind = field.kind();
     let vpath = format!("{path}.value");
     let v = o.get("value").filter(|v| !v.is_null());
     let need = || v.map_or_else(|| bad(&vpath, SmartProblem::NoValue), Ok);
-    let pair = || -> Parsed<(&Value, &Value)> {
-        match need()?.as_array().map(Vec::as_slice) {
-            Some([a, b]) => Ok((a, b)),
-            _ => bad(&vpath, SmartProblem::NoValue),
-        }
+    let bound = |v: &Value, end, path: &str| match kind {
+        Kind::Num => integer(v, path),
+        _ => date(v, end, path),
     };
-    let at = |i: usize| format!("{vpath}[{i}]");
-    let is_date = matches!(field.kind(), Kind::DateMs | Kind::DateIso);
-    let value = match op {
-        Op::IsTrue | Op::IsFalse if v.is_some() => return bad(&vpath, SmartProblem::TakesNoValue),
-        Op::IsTrue | Op::IsFalse => Val::None,
-        Op::WithinDays | Op::NotWithinDays => match integer(need()?, &vpath)? {
-            n if (0..=100_000).contains(&n) => Val::Num(n),
-            _ => return bad(&vpath, SmartProblem::DaysOutOfRange),
-        },
-        Op::Between if is_date => {
-            let (a, b) = pair()?;
-            let (a, b) = (date(a, false, &at(0))?, date(b, true, &at(1))?);
+    let test = match (kind, op) {
+        (Kind::Flag, "isTrue" | "isFalse") => {
+            if v.is_some() {
+                return bad(&vpath, SmartProblem::TakesNoValue);
+            }
+            Test::Flag(op == "isTrue")
+        }
+        (Kind::Text, _) => {
+            let op = match op {
+                "is" => TextOp::Is,
+                "isNot" => TextOp::IsNot,
+                "contains" => TextOp::Contains,
+                "notContains" => TextOp::NotContains,
+                "startsWith" => TextOp::StartsWith,
+                "endsWith" => TextOp::EndsWith,
+                _ => return wrong(),
+            };
+            let Some(s) = need()?.as_str() else { return bad(&vpath, SmartProblem::NotText) };
+            Test::Text(op, s.to_owned())
+        }
+        (Kind::Num, "is") => Test::Is(integer(need()?, &vpath)?),
+        (Kind::Num, "isNot") => Test::IsNot(integer(need()?, &vpath)?),
+        (Kind::DateMs | Kind::DateIso, "withinDays" | "notWithinDays") => {
+            let days = integer(need()?, &vpath)?;
+            if !(0..=100_000).contains(&days) {
+                return bad(&vpath, SmartProblem::DaysOutOfRange);
+            }
+            Test::Days { within: op == "withinDays", days }
+        }
+        // "After" a bare date means after that day is over.
+        (Kind::Num | Kind::DateMs | Kind::DateIso, "greater") => Test::Greater(bound(need()?, true, &vpath)?),
+        (Kind::Num | Kind::DateMs | Kind::DateIso, "less") => Test::Less(bound(need()?, false, &vpath)?),
+        (Kind::Num | Kind::DateMs | Kind::DateIso, "between") => {
+            let Some([a, b]) = need()?.as_array().map(Vec::as_slice) else { return bad(&vpath, SmartProblem::NoValue) };
+            let a = bound(a, false, &format!("{vpath}[0]"))?;
+            let b = bound(b, true, &format!("{vpath}[1]"))?;
             if a > b {
                 return bad(&vpath, SmartProblem::Backwards);
             }
-            Val::DateRange(a, b)
+            Test::Between(a, b)
         }
-        Op::Between => {
-            let (a, b) = pair()?;
-            let (a, b) = (integer(a, &at(0))?, integer(b, &at(1))?);
-            if a > b {
-                return bad(&vpath, SmartProblem::Backwards);
-            }
-            Val::Range(a, b)
-        }
-        // "after" a bare date means after that day is over
-        Op::Greater | Op::Less if is_date => Val::Date(date(need()?, op == Op::Greater, &vpath)?),
-        _ if field.kind() == Kind::Num => Val::Num(integer(need()?, &vpath)?),
-        _ => match need()?.as_str() {
-            Some(s) => Val::Text(s.to_string()),
-            None => return bad(&vpath, SmartProblem::NotText),
-        },
+        _ => return wrong(),
     };
-    Ok(Rule { field, op, value })
+    Ok(Rule { field, test })
 }
 
 fn node(v: &Value, path: &str, depth: usize) -> Parsed<Node> {
@@ -431,9 +376,8 @@ fn node(v: &Value, path: &str, depth: usize) -> Parsed<Node> {
     Ok(Node::Group { all, rules })
 }
 
-/// A definition read from its JSON; an error says where and what is wrong with it.
-pub fn parse(text: &str) -> Parsed<Def> {
-    let Ok(v) = serde_json::from_str::<Value>(text) else { return bad("", SmartProblem::NotJson) };
+/// Validate a rule tree before saving or running it.
+pub fn definition(v: &Value) -> Parsed<Def> {
     let Some(o) = v.as_object() else { return bad("", SmartProblem::NotObject) };
     only_keys(o, &["match", "sort", "limit", "limitMs"], "")?;
     let root = match o.get("match").filter(|m| !m.is_null()) {
@@ -459,8 +403,8 @@ pub fn parse(text: &str) -> Parsed<Def> {
                         None => return bad("sort.seed", SmartProblem::NotNumber),
                     },
                 }),
-                Some(name) => match FIELDS.iter().find(|f| f.name() == name && (f.kind() != Kind::Flag || **f == Starred)) {
-                    Some(f) => Sort::By(*f, descending),
+                Some(name) => match Field::of_name(name).filter(|f| f.kind() != Kind::Flag || *f == Starred) {
+                    Some(f) => Sort::By(f, descending),
                     None => return bad("sort.field", SmartProblem::CannotSort),
                 },
                 None => return bad("sort.field", SmartProblem::NoField),
@@ -493,71 +437,43 @@ impl Compiler {
         format!("?{}", self.args.len())
     }
 
-    fn date_arg(&mut self, kind: Kind, ms: i64) -> String {
-        let p = self.arg(Sql::Integer(ms));
+    /// A number, or a point in UTC milliseconds in the form the date column compares with.
+    fn bound(&mut self, kind: Kind, n: i64) -> String {
+        let p = self.arg(Sql::Integer(n));
         if kind == Kind::DateIso { format!("julianday({p} / 1000.0, 'unixepoch')") } else { p }
     }
 
     pub fn node(&mut self, n: &Node) -> String {
-        let mut remaining_nodes = 128;
-        self.compile(n, n.can_share_genres(&mut remaining_nodes))
-    }
-
-    fn compile(&mut self, n: &Node, share_genres: bool) -> String {
         match n {
             Node::Rule(r) => self.rule(r),
             Node::Group { all, rules } if rules.is_empty() => if *all { "1" } else { "0" }.to_string(),
             Node::Group { all, rules } => {
-                let mut parts = Vec::with_capacity(rules.len());
-                let mut genres = Vec::new();
-                let mut first_genre = None;
-                for child in rules {
-                    match child {
-                        // Bind in rule order, then share one scan among positive alternatives.
-                        // Match all may need different tags, and negatives must rule out every tag.
-                        Node::Rule(Rule { field: Genre, op, value: Val::Text(v) })
-                            if share_genres && !*all && !v.is_empty() && matches!(op, Op::Is | Op::Contains | Op::StartsWith | Op::EndsWith) =>
-                        {
-                            first_genre.get_or_insert(parts.len());
-                            // A shared scan can reach lower_text on a numeric tag before a later tag matches.
-                            let value = if v.is_ascii() { "genre_each.value" } else { "CAST(genre_each.value AS TEXT)" };
-                            genres.push(self.text(value, *op, v));
-                        }
-                        _ => parts.push(self.compile(child, share_genres)),
-                    }
-                }
-                if let Some(at) = first_genre {
-                    parts.insert(at, Self::genre_exists(&genres.join(" OR ")));
-                }
+                let parts: Vec<String> = rules.iter().map(|r| self.node(r)).collect();
                 format!("({})", parts.join(if *all { " AND " } else { " OR " }))
             }
         }
     }
 
-    fn genre_exists(condition: &str) -> String {
-        format!("EXISTS(SELECT 1 FROM {} WHERE {condition})", db::items::EACH_GENRE)
-    }
-
     /// Text expression `x` compared with `v` by `op`, ignoring case.
-    fn text(&mut self, x: &str, op: Op, v: &str) -> String {
+    fn text(&mut self, x: &str, op: TextOp, v: &str) -> String {
         // SQLite folds ASCII only: other text is lowered on both sides by `lower_text` (nori-db).
         let ascii = v.is_ascii();
         let (have, v) = if ascii { (format!("coalesce({x},'')"), v.to_string()) } else { (format!("lower_text(coalesce({x},''))"), v.to_lowercase()) };
         let nocase = if ascii { " COLLATE NOCASE" } else { "" };
         let like = |v: &str| v.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
         match op {
-            Op::Is if v.is_empty() => format!("{have}=''"),
+            TextOp::Is if v.is_empty() => format!("{have}=''"),
             // The bare expression so that an index on it applies; NULL can only equal the empty string.
-            Op::Is if ascii => format!("{x}={} COLLATE NOCASE", self.arg(Sql::Text(v))),
-            Op::Is => format!("{have}={}", self.arg(Sql::Text(v))),
-            Op::IsNot => format!("{have}<>{}{nocase}", self.arg(Sql::Text(v))),
+            TextOp::Is if ascii => format!("{x}={} COLLATE NOCASE", self.arg(Sql::Text(v))),
+            TextOp::Is => format!("{have}={}", self.arg(Sql::Text(v))),
+            TextOp::IsNot => format!("{have}<>{}{nocase}", self.arg(Sql::Text(v))),
             op => {
                 let pattern = match op {
-                    Op::StartsWith => format!("{}%", like(&v)),
-                    Op::EndsWith => format!("%{}", like(&v)),
+                    TextOp::StartsWith => format!("{}%", like(&v)),
+                    TextOp::EndsWith => format!("%{}", like(&v)),
                     _ => format!("%{}%", like(&v)),
                 };
-                let not = if op == Op::NotContains { "NOT " } else { "" };
+                let not = if op == TextOp::NotContains { "NOT " } else { "" };
                 format!("{have} {not}LIKE {} ESCAPE '\\'", self.arg(Sql::Text(pattern)))
             }
         }
@@ -565,49 +481,37 @@ impl Compiler {
 
     fn rule(&mut self, r: &Rule) -> String {
         let (_, kind, x) = r.field.def();
-        let x = r.field.stats_column().filter(|_| r.needs_stats()).unwrap_or(x);
-        match (&r.value, kind) {
+        let x = r.required_stat().unwrap_or(x);
+        match r.test {
             // A song is of each of its genres: a match is any of them, a "not" none of them.
-            (Val::Text(v), _) if r.field == Genre && !v.is_empty() => {
-                let (op, negative) = match r.op {
-                    Op::IsNot => (Op::Is, true),
-                    Op::NotContains => (Op::Contains, true),
-                    op => (op, false),
+            Test::Text(op, ref v) if r.field == Genre && !v.is_empty() => {
+                let predicate = match op {
+                    TextOp::Is | TextOp::IsNot => "genre_is",
+                    TextOp::Contains | TextOp::NotContains => "genre_contains",
+                    TextOp::StartsWith => "genre_starts",
+                    TextOp::EndsWith => "genre_ends",
                 };
-                let exists = Self::genre_exists(&self.text("genre_each.value", op, v));
-                if negative { format!("NOT {exists}") } else { exists }
+                let not = if matches!(op, TextOp::IsNot | TextOp::NotContains) { "NOT " } else { "" };
+                format!("{not}{predicate}(i.genre, i.genres, {})", self.arg(Sql::Text(v.to_lowercase())))
             }
-            (Val::Text(v), _) => self.text(x, r.op, v),
-            (Val::Num(days), Kind::DateMs | Kind::DateIso) => {
+            Test::Text(op, ref v) => self.text(x, op, v),
+            Test::Days { within, days } => {
                 let cutoff = self.now_ms - days * DAY_MS;
-                let within = r.op == Op::WithinDays;
                 // Never played is 0 and must stay "not within" however far back the cutoff goes.
-                let p = self.date_arg(kind, if kind == Kind::DateMs { cutoff.max(1) } else { cutoff });
+                let p = self.bound(kind, if kind == Kind::DateMs { cutoff.max(1) } else { cutoff });
                 format!("{x}{}{p}", if within { ">=" } else { "<" })
             }
-            (Val::Num(v), _) => {
-                let op = match r.op {
-                    Op::Is => "=",
-                    Op::IsNot => "<>",
-                    Op::Greater => ">",
-                    _ => "<",
-                };
-                format!("{x}{op}{}", self.arg(Sql::Integer(*v)))
-            }
-            (Val::Range(a, b), _) => {
-                format!("{x} BETWEEN {} AND {}", self.arg(Sql::Integer(*a)), self.arg(Sql::Integer(*b)))
-            }
-            (Val::Date(ms), _) => {
-                let p = self.date_arg(kind, *ms);
-                format!("{x}{}{p}", if r.op == Op::Greater { ">" } else { "<" })
-            }
-            (Val::DateRange(a, b), _) => format!("{x} BETWEEN {} AND {}", self.date_arg(kind, *a), self.date_arg(kind, *b)),
-            (Val::None, _) => {
-                let yes = r.op == Op::IsTrue;
+            Test::Is(n) => format!("{x}={}", self.arg(Sql::Integer(n))),
+            Test::IsNot(n) => format!("{x}<>{}", self.arg(Sql::Integer(n))),
+            Test::Greater(n) => format!("{x}>{}", self.bound(kind, n)),
+            Test::Less(n) => format!("{x}<{}", self.bound(kind, n)),
+            Test::Between(a, b) => format!("{x} BETWEEN {} AND {}", self.bound(kind, a), self.bound(kind, b)),
+            Test::Flag(yes) => {
+                let not = if yes { "" } else { "NOT " };
                 match r.field {
-                    IsDownloaded => format!("{}EXISTS(SELECT 1 FROM downloads d WHERE d.server=i.server AND d.id=i.id AND d.done=1)", if yes { "" } else { "NOT " }),
+                    IsDownloaded => format!("{not}EXISTS(SELECT 1 FROM downloads d WHERE d.server=i.server AND d.id=i.id AND d.done=1)"),
                     // A correlated IN would rebuild the source's exclusion list for every candidate.
-                    ExcludedFromMixes => format!("{}EXISTS(SELECT 1 FROM mix_excluded WHERE server=i.server AND song_id=i.id)", if yes { "" } else { "NOT " }),
+                    ExcludedFromMixes => format!("{not}EXISTS(SELECT 1 FROM mix_excluded WHERE server=i.server AND song_id=i.id)"),
                     // Written exactly like the partial index on starred songs.
                     _ if yes => format!("{x}=1"),
                     _ => format!("coalesce({x},0)<>1"),
@@ -701,32 +605,54 @@ pub fn run(c: &Connection, def: &Def, offset: usize, limit: usize, count_all: bo
     Ok((page, position))
 }
 
-/// The built-in definitions the UI offers as starting points; not stored until saved.
+const BUILTINS: [(&str, SmartBuiltin); 7] = [
+    ("default-most-played", SmartBuiltin::MostPlayed),
+    ("default-recently-played", SmartBuiltin::RecentlyPlayed),
+    ("default-recently-added", SmartBuiltin::RecentlyAdded),
+    ("default-never-played", SmartBuiltin::NeverPlayed),
+    ("default-top-rated", SmartBuiltin::TopRated),
+    ("default-forgotten-favourites", SmartBuiltin::ForgottenFavourites),
+    ("default-long-tracks", SmartBuiltin::LongTracks),
+];
+
+/// List built-ins without constructing any rules.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn smart_defaults() -> Vec<SmartPlaylist> {
-    let one = |field: &str, op: &str, value: Value| json!({ "all": true, "rules": [{ "field": field, "op": op, "value": value }] });
-    let sorted = |field: &str, descending: bool| json!({ "field": field, "descending": descending });
-    let defs = [
-        ("default-most-played", SmartBuiltin::MostPlayed, json!({ "match": one("playCount", "greater", json!(0)), "sort": sorted("playCount", true), "limit": 100 })),
-        ("default-recently-played", SmartBuiltin::RecentlyPlayed, json!({ "match": one("lastPlayed", "withinDays", json!(30)), "sort": sorted("lastPlayed", true), "limit": 100 })),
-        ("default-recently-added", SmartBuiltin::RecentlyAdded, json!({ "match": one("added", "withinDays", json!(90)), "sort": sorted("added", true), "limit": 200 })),
-        ("default-never-played", SmartBuiltin::NeverPlayed, json!({ "match": one("playCount", "is", json!(0)), "sort": { "field": "random", "seed": 0 }, "limit": 100 })),
-        ("default-top-rated", SmartBuiltin::TopRated, json!({ "match": one("userRating", "greater", json!(3)), "sort": sorted("userRating", true), "limit": 200 })),
-        (
-            "default-forgotten-favourites",
-            SmartBuiltin::ForgottenFavourites,
-            json!({ "match": { "all": true, "rules": [{ "field": "starred", "op": "isTrue" }, { "field": "lastPlayed", "op": "notWithinDays", "value": 180 }] },
-                    "sort": sorted("lastPlayed", false), "limit": 100 }),
-        ),
-        ("default-long-tracks", SmartBuiltin::LongTracks, json!({ "match": one("duration", "greater", json!(600)), "sort": sorted("duration", true), "limit": 100 })),
-    ];
-    defs.into_iter().map(|(id, builtin, json)| SmartPlaylist { id: id.into(), name: String::new(), json: json.to_string(), builtin: Some(builtin) }).collect()
+    BUILTINS.iter().map(|&(id, builtin)| SmartPlaylist { id: id.into(), name: String::new(), builtin: Some(builtin) }).collect()
+}
+
+pub fn builtin(id: &str) -> Option<SmartBuiltin> {
+    BUILTINS.iter().find(|(key, _)| *key == id).map(|&(_, kind)| kind)
+}
+
+pub fn builtin_rules(kind: SmartBuiltin) -> Value {
+    use SmartBuiltin::*;
+    let (field, op, number, limit) = match kind {
+        MostPlayed => ("playCount", "greater", 0, 100),
+        RecentlyPlayed => ("lastPlayed", "withinDays", 30, 100),
+        RecentlyAdded => ("added", "withinDays", 90, 200),
+        NeverPlayed => ("playCount", "is", 0, 100),
+        TopRated => ("userRating", "greater", 3, 200),
+        ForgottenFavourites => ("lastPlayed", "notWithinDays", 180, 100),
+        LongTracks => ("duration", "greater", 600, 100),
+    };
+    let mut rules = Vec::with_capacity(2);
+    if kind == ForgottenFavourites {
+        rules.push(json!({ "field": "starred", "op": "isTrue" }));
+    }
+    rules.push(json!({ "field": field, "op": op, "value": number }));
+    let sort = match kind {
+        NeverPlayed => json!({ "field": "random", "seed": 0 }),
+        _ => json!({ "field": field, "descending": kind != ForgottenFavourites }),
+    };
+    json!({ "match": { "all": true, "rules": rules }, "sort": sort, "limit": limit })
 }
 
 /// A smart playlist as its page shows it.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SmartPage {
+    pub playlist: SmartPlaylist,
     pub songs: Vec<Song>,
     /// The songs' summed length in seconds.
     pub seconds: u64,
@@ -738,18 +664,15 @@ mod tests {
     use crate::history::tests::{song, DAY, NOW};
 
     #[test]
-    fn match_any_walks_genres_once() {
+    fn genres_match_any_or_all() {
         let mut c = db::open("", "t").unwrap();
         let mut tagged = song("two", "", "", "", "House", 1999);
         tagged.genres = vec!["House".into(), "Électro".into()];
         let songs = [tagged, song("one", "", "", "", "Rock", 1980), song("other", "", "", "", "100X", 1990), song("bare", "", "", "", "", 2000)];
         db::index(&mut c, &[], &[], &songs).unwrap();
         let genre = |op: &str, value: &str| json!({"field": "genre", "op": op, "value": value});
-        let check = |group: Value, scans: usize, expected: &[&str]| {
-            let def = parse(&json!({"match": group}).to_string()).unwrap();
-            let mut cp = Compiler { args: Vec::new(), now_ms: NOW };
-            let sql = cp.node(&def.root);
-            assert_eq!(sql.matches(db::items::EACH_GENRE).count(), scans, "{sql}");
+        let check = |group: Value, expected: &[&str]| {
+            let def = definition(&json!({"match": group})).unwrap();
             let (page, _) = run(&c, &def, 0, 10, false, NOW).unwrap();
             assert_eq!(page.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), expected);
             assert_eq!(run(&c, &def, 0, 0, true, NOW).unwrap().1, expected.len());
@@ -757,16 +680,13 @@ mod tests {
         check(json!({"all": false, "rules": [
             genre("is", "rock"), {"field": "year", "op": "is", "value": 2000}, genre("startsWith", "éL"),
             genre("contains", "100%"), genre("endsWith", "zz")
-        ]}), 1, &["two", "one", "bare"]);
-        check(json!({"all": false, "rules": [genre("is", "jazz"), genre("is", ""), genre("is", "folk")]}), 1, &["bare"]);
+        ]}), &["two", "one", "bare"]);
+        check(json!({"all": false, "rules": [genre("is", "jazz"), genre("is", ""), genre("is", "folk")]}), &["bare"]);
         // Different tags can satisfy each requirement. A negative rule excludes the whole song.
-        check(json!({"rules": [genre("is", "house"), genre("is", "électro")]}), 2, &["two"]);
+        check(json!({"rules": [genre("is", "house"), genre("is", "électro")]}), &["two"]);
         for negative in [genre("isNot", "house"), genre("notContains", "éle")] {
-            check(json!({"all": false, "rules": [genre("is", "jazz"), negative, genre("is", "folk")]}), 2, &["one", "other", "bare"]);
+            check(json!({"all": false, "rules": [genre("is", "jazz"), negative, genre("is", "folk")]}), &["one", "other", "bare"]);
         }
-        // A non-text tag must not abort the Unicode comparison before the next tag matches.
-        c.execute(r#"UPDATE items SET genres='[1,"Rock"]' WHERE id='one'"#, []).unwrap();
-        check(json!({"all": false, "rules": [genre("is", "Rock"), genre("is", "Électro")]}), 1, &["two", "one"]);
     }
 
     #[test]
@@ -783,10 +703,10 @@ mod tests {
         // The surrounding rules count toward SQLite's depth limit even for a small inner group.
         let mut nested = vec![any(vec![rock.clone(); 16])];
         nested.extend(vec![json!({"field": "year", "op": "is", "value": 1999}); 970]);
-        // The second tag satisfies the first rule before SQLite needs to evaluate the oversized LIKE.
+        // SQLite would refuse a LIKE pattern this long.
         let long = vec![rock, json!({"field": "genre", "op": "contains", "value": "x".repeat(49_999)})];
         for group in [any(many), any(long), json!({"rules": nested})] {
-            let def = parse(&json!({"match": group}).to_string()).unwrap();
+            let def = definition(&json!({"match": group})).unwrap();
             let (page, _) = run(&c, &def, 0, 10, false, NOW).unwrap();
             assert_eq!(page.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["two"]);
             assert_eq!(run(&c, &def, 0, 0, true, NOW).unwrap().1, 1);
@@ -808,7 +728,7 @@ mod tests {
         let now = db::iso_ms("2026-08-30T00:00:00.500Z");
         let check = |op: &str, value: Value, expected: &[&str]| {
             let rule = json!({"field": "added", "op": op, "value": value});
-            let def = parse(&json!({"match": {"rules": [rule]}, "sort": {"field": "added", "descending": true}}).to_string()).unwrap();
+            let def = definition(&json!({"match": {"rules": [rule]}, "sort": {"field": "added", "descending": true}})).unwrap();
             let (page, _) = run(&c, &def, 0, 10, false, now).unwrap();
             assert_eq!(page.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), expected, "{op}");
             assert_eq!(run(&c, &def, 0, 0, true, now).unwrap().1, expected.len());
@@ -819,6 +739,22 @@ mod tests {
         check("between", json!(["2026-08-28", "2026-08-29T00:00:00"]), &["midnight", "yesterday"]);
         check("withinDays", json!(1), &["newest", "fraction"]);
         check("notWithinDays", json!(1), &["midnight", "yesterday", "unknown"]);
+    }
+
+    #[test]
+    fn genre_rules_match_whole_tags_and_literal_separators() {
+        let mut c = db::open("", "s").unwrap();
+        let tags: Vec<String> = vec!["Jazz".into(), "Électro\u{1e}%_".into()];
+        let song = Song { id: "one".into(), genre: Some(tags[0].clone()), genres: tags, ..Song::default() };
+        db::index(&mut c, &[], &[], &[song]).unwrap();
+        for (op, value, expected) in [
+            ("is", "électro\u{1e}%_", 1), ("isNot", "jazz", 0), ("contains", "Jazz\u{1e}Électro", 0),
+            ("notContains", "%_", 0), ("startsWith", "élec", 1), ("endsWith", "\u{1e}%_", 1),
+        ] {
+            let rule = json!({"match": {"rules": [{"field": "genre", "op": op, "value": value}]}});
+            let def = definition(&rule).unwrap();
+            assert_eq!(run(&c, &def, 0, 0, true, NOW).unwrap().1, expected, "{op}");
+        }
     }
 
     #[test]

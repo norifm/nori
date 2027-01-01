@@ -1,9 +1,9 @@
-//! What the app asks as typed JSON: the shared settings pages, plugins, a provider's sign-in,
+//! The app requests the shared settings pages, plugins, a provider's sign-in,
 //! backups, hosting a jam and the smart playlist editor (docs/developers/iphone.md).
 //!
-//! One door, [`nori_ios_phone`]: an [`Ask`] as JSON in, `{"value"}` or `{"error", "detail"}` or
-//! `{"refused"}` out. The Swift side has the same asks as an enum (`iphone/App/Core/Ask.swift`). An ask
-//! may wait on the network, so all are asked off the main thread.
+//! An [`Ask`] comes by name alone or with typed fields. It returns `{"value"}`, `{"error", "detail"}` or
+//! `{"refused", "detail"}`. Swift names the same requests in `iphone/App/Core/Ask.swift`.
+//! Run requests that may wait on the network off the main thread.
 
 mod account;
 mod backup;
@@ -21,7 +21,9 @@ mod smart;
 use std::ffi::c_char;
 use std::path::{Path, PathBuf};
 
+use nori_core::settings::BandField;
 use nori_core::transport::NetError;
+use nori_host::session::Chore;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -48,27 +50,37 @@ pub const REPORT_PICTURED: i32 = 39;
 pub const REPORT_WORKING: i32 = 40;
 /// A library sync started or ended.
 pub const REPORT_SYNCING: i32 = 41;
-/// A code to sign in with: `text` is `{kind: code|expired|answer, ...}`, `id` the profile.
+/// A code to sign in with: `fields` is `{kind: code|expired|answer, ...}`, `id` the profile.
 pub const REPORT_SIGN_IN_CODE: i32 = 42;
-/// Someone knocks at the jam, or asks it for a song: `text` as [`called`] has it.
+/// Someone knocks at the jam, or asks it for a song: `fields` as [`called`] has it.
 pub const REPORT_JAM_CALLED: i32 = 43;
 
 /// A number typed in a band's editor.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Deserialize)]
+#[serde(remote = "BandField", rename_all = "camelCase")]
 enum EqField {
     Frequency,
     Gain,
     Q,
 }
 
+#[derive(Deserialize)]
+#[serde(remote = "Chore")]
+enum SettingsAction {
+    SyncLibrary,
+    DownloadLibrary,
+    KeepLibrary,
+    StopKeepingLibrary,
+    ClearDownloads,
+    ClearStream,
+    ClearCovers,
+    ClearLyrics,
+}
+
 /// What the app asks.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "ask", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Ask {
-    /// The network requests go out on: `unmetered`, `metered` or `offline`.
-    Network { kind: String },
-
     /// The app starts, before anything opens; `killed`: its last run ended out of sight, by the user or iOS.
     Started { killed: bool },
 
@@ -78,9 +90,7 @@ enum Ask {
     /// Every page's rows, for the settings' search: `[{page, sections}]`.
     SettingsAll,
     /// A maintenance action from Settings or Downloads.
-    SettingsDo { action: String },
-    /// Every setting's value by name, as in effect.
-    SettingsValues,
+    SettingsDo { #[serde(with = "SettingsAction")] action: Chore },
     /// What the settings ask of the screen as it stands: `{awake, watchesCharging, protecting, hideBar,
     /// dimAfterMs, dim}`; `lyrics`: they are on it.
     Screen { wide: bool, charging: bool, lyrics: bool },
@@ -102,7 +112,7 @@ enum Ask {
     PluginPlace { id: String, index: u32 },
     PluginHold { id: String, held: bool },
     /// Row `row` takes `value`: `{switch}`, `{choice}`, `{flags}`, `{level}` or `{text}`.
-    PluginSet { id: String, row: String, value: plugins::RowValue },
+    PluginSet { id: String, row: String, #[serde(with = "plugins::RowValue")] value: nori_plugins::Value },
     PluginFlag { id: String, row: String, at: u32 },
     PluginAct { id: String, row: String },
     PluginUninstall { id: String },
@@ -146,7 +156,6 @@ enum Ask {
     /// The devices sheet opened or closed: plugins look for devices only meanwhile.
     OutputPicker { open: bool },
 
-    /// How profile `id`'s account stands and signs in.
     /// How saved profile `id`'s account stands and the ways to sign in: `{state, ways, name, guide, identities}`.
     Account { id: String },
     /// The account of a profile not open is no longer looked at.
@@ -177,8 +186,7 @@ enum Ask {
     JamHosted,
     JamStart { choice: jam::Choice },
     JamEnd,
-    /// Changes the hosted jam: `along`, `askFirst`, `autoAccept`, `nearby` or `remoteSongs`.
-    JamSet { what: String, on: bool },
+    JamSet { what: jam::Setting, on: bool },
     JamDecide { request: u64, accept: bool },
     /// Answers who (`member`) or what (`request`) is asked about over the app.
     JamAnswer { member: Option<String>, request: u64, accept: bool },
@@ -193,7 +201,7 @@ enum Ask {
     /// The pre-amp worked out from the bands, or held where it is.
     EqAutoPreamp { on: bool },
     /// What was typed for a band's `field` ("1.2k", "-3 dB"); false when it reads as nothing or changes nothing.
-    EqTyped { index: u32, field: EqField, text: String },
+    EqTyped { index: u32, #[serde(with = "EqField")] field: BandField, text: String },
     /// Switches on the preset in `text` (AutoEQ's or Equalizer APO's); false when it has no filters.
     EqImport { text: String },
     /// The sounds saved under a name.
@@ -208,9 +216,9 @@ enum Ask {
     /// What the Library's albums or songs can be filtered by, or those on the page of `scope`.
     LibraryFacets { albums: bool, scope: Option<Scope> },
     /// Leaves of the Library's albums or songs only these; nothing given leaves them all.
-    LibraryNarrow { albums: bool, to: Narrowing },
+    LibraryNarrow { albums: bool, to: crate::pages::Narrowed },
     /// What `to` leaves of the albums or songs on the page of `scope`, as that page's section and list.
-    ScopeLeft { albums: bool, scope: Scope, to: Narrowing },
+    ScopeLeft { albums: bool, scope: Scope, to: crate::pages::Narrowed },
     /// What the downloads are doing: `{now, head, waiting, failed, asks, marks, automatic}`, `since` the last answer's `now`.
     Downloading { #[serde(default)] since: i64 },
     /// The next `n` songs to play, as rows.
@@ -251,7 +259,7 @@ enum Ask {
 
     /// A smart playlist as the editor holds it; `id` empty for a new one. Null for one it can't show.
     SmartOpen { id: String },
-    SmartSave { draft: smart::Draft },
+    SmartSave { draft: nori_core::smart::draft::SmartEdit },
     SmartDelete { id: String },
 }
 
@@ -269,29 +277,6 @@ impl Scope {
             Scope::Genre(name) => nori_core::browse::genre_scope(name.clone()),
             Scope::Decade(start) => nori_core::browse::decade_scope(*start),
         }
-    }
-}
-
-/// What a Filter leaves; nothing given leaves it all.
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct Narrowing {
-    favorites: bool,
-    genre: Option<String>,
-    year: u32,
-    grouping: Option<String>,
-    mood: Option<String>,
-    release_type: Option<String>,
-    compilation: Option<bool>,
-    /// Of the songs: what Find holds, looked for in all of them.
-    find: String,
-}
-
-impl From<Narrowing> for crate::pages::Narrowed {
-    fn from(n: Narrowing) -> Self {
-        let Narrowing { favorites, genre, year, grouping, mood, release_type, compilation, find } = n;
-        let filter = nori_core::browse::LibraryFilter { genre, year_from: year, year_to: year, grouping, mood, compilation, release_type, find };
-        crate::pages::Narrowed { favorites, filter }
     }
 }
 
@@ -322,47 +307,24 @@ fn open<T>(f: impl FnOnce(&nori_host::session::Session) -> T) -> Result<T, Faile
 }
 
 fn answered(dir: &Path, ask: Ask) -> Answer {
-    use nori_host::session::Chore;
     Ok(match ask {
-        Ask::Network { kind } => {
-            use nori_core::transport::Network;
-            nori_http::set_network(match kind.as_str() {
-                "metered" => Network::Metered,
-                "offline" => Network::Offline,
-                _ => Network::Unmetered,
-            });
-            with_session(|s| s.network_cost_changed());
-            Value::Null
-        }
         Ask::Started { killed } => plugins::last_run(killed),
-        Ask::SettingsPages => settings::pages(dir),
+        Ask::SettingsPages => settings::pages(),
         Ask::SettingsPage { page } => settings::page(dir, &page)?,
         Ask::SettingsAll => settings::all(dir)?,
-        Ask::SettingsValues => settings::values(dir),
         Ask::Screen { wide, charging, lyrics } => settings::screen(dir, wide, charging, lyrics),
         Ask::Drift { now, since } => {
             let d = nori_look::burn_in::drift(now, since);
             json!({ "x": d.x_dp, "y": d.y_dp, "nextMs": nori_look::burn_in::next_move_ms(now) })
         }
         Ask::SettingsDo { action } => {
-            let chore = match action.as_str() {
-                "SyncLibrary" => Chore::SyncLibrary,
-                "DownloadLibrary" => Chore::DownloadLibrary,
-                "KeepLibrary" => Chore::KeepLibrary,
-                "StopKeepingLibrary" => Chore::StopKeepingLibrary,
-                "ClearDownloads" => Chore::ClearDownloads,
-                "ClearStream" => Chore::ClearStream,
-                "ClearCovers" => Chore::ClearCovers,
-                "ClearLyrics" => Chore::ClearLyrics,
-                _ => return Err(Failed::Refused("unknown".into(), Some(action))),
-            };
             open(|s| {
-                if matches!(chore, Chore::ClearDownloads | Chore::ClearStream | Chore::ClearCovers | Chore::ClearLyrics) {
+                if matches!(action, Chore::ClearDownloads | Chore::ClearStream | Chore::ClearCovers | Chore::ClearLyrics) {
                     settings::clearing(true);
                 }
-                s.action(chore);
+                s.action(action);
                 // A failed download clear reports DownloadFailed instead of Done.
-                if chore == Chore::ClearDownloads {
+                if action == Chore::ClearDownloads {
                     settings::clearing(false);
                 }
             })?;
@@ -382,12 +344,12 @@ fn answered(dir: &Path, ask: Ask) -> Answer {
         Ask::SignOut { id } => account::sign_out(dir, &id)?,
         Ask::Identities { id } => account::identities(dir, &id)?,
         Ask::ChooseIdentity { id, index } => account::choose(dir, &id, index)?,
-        Ask::BackupMake { path, password } => backup::make(&PathBuf::from(path), &password)?,
-        Ask::BackupRestore { path, password } => backup::restore(&PathBuf::from(path), &password)?,
+        Ask::BackupMake { path, password } => backup::make(Path::new(&path), &password)?,
+        Ask::BackupRestore { path, password } => backup::restore(Path::new(&path), &password)?,
         Ask::JamHosted => jam::hosted()?,
         Ask::JamStart { choice } => jam::start(choice)?,
         Ask::JamEnd => jam::end()?,
-        Ask::JamSet { what, on } => jam::set(&what, on)?,
+        Ask::JamSet { what, on } => jam::set(what, on)?,
         Ask::JamSeen => jam::seen()?,
         Ask::JamDecide { request, accept } => jam::act(nori_core::remote::wire::Op::Decide { request, accept })?,
         Ask::JamAnswer { member, request, accept } => jam::answer(member, request, accept)?,
@@ -398,8 +360,6 @@ fn answered(dir: &Path, ask: Ask) -> Answer {
         Ask::EqReset => json!(crate::pages::sound_tool(nori_core::settings_store::SoundTool::ResetBands) == 1),
         Ask::EqAutoPreamp { on } => json!(crate::pages::sound_tool(nori_core::settings_store::SoundTool::AutoPreamp { automatic: on }) == 1),
         Ask::EqTyped { index, field, text } => {
-            use nori_core::settings::BandField;
-            let field = match field { EqField::Frequency => BandField::Frequency, EqField::Gain => BandField::Gain, EqField::Q => BandField::Q };
             json!(with_session(|s| s.core.session.settings.edit_typed(index, field, &text).map(|effect| s.applied(effect))).flatten().is_some())
         }
         Ask::EqImport { text } => json!(crate::pages::sound_tool(nori_core::settings_store::SoundTool::Import { text }) == 1),
@@ -408,12 +368,9 @@ fn answered(dir: &Path, ask: Ask) -> Answer {
         Ask::SoundProfileApply { name } => settings::sound_profile_apply(&name)?,
         Ask::SoundProfileDelete { name } => settings::sound_profile_delete(name)?,
         Ask::UrlSchemes { url } => json!(nori_core::settings::server_url_schemes(url)),
-        Ask::LibraryFacets { albums, scope } => {
-            let f = open(|s| s.core.library_facets_in(albums, scope.map(|s| s.filter()).unwrap_or_default()))?.map_err(unread)?;
-            json!({ "genres": f.genres, "years": f.years, "groupings": f.groupings, "moods": f.moods, "releaseTypes": f.release_types, "compilations": f.has_compilations })
-        }
+        Ask::LibraryFacets { albums, scope } => json!(open(|s| s.core.filter_choices(albums, scope.map(|s| s.filter())))?.map_err(unread)?),
         Ask::LibraryNarrow { albums, to } => {
-            crate::pages::narrow(albums, to.into());
+            crate::pages::narrow(albums, to);
             Value::Null
         }
         Ask::ScopeLeft { albums, scope, to } => {
@@ -423,8 +380,8 @@ fn answered(dir: &Path, ask: Ask) -> Answer {
                 Scope::Decade(start) => PageOrigin::new(OriginKind::Songs, format!("decade:{start}")),
             };
             let core = open(|s| s.core.clone())?;
-            let left = crate::pages::scope_left(&core, scope.filter(), albums, to.into(), from).map_err(unread)?;
-            crate::pages::marked(&left).unwrap_or(left)
+            let left = crate::pages::scope_left(&core, scope.filter(), albums, to, from).map_err(unread)?;
+            crate::pages::marked(left)
         }
         Ask::Downloading { since } => open(|s| downloading(s, since))?.map_err(unread)?,
         Ask::UpNext { n } => open(|s| player::up_next(s, n))?,
@@ -514,13 +471,15 @@ fn downloading(s: &nori_host::session::Session, since: i64) -> Result<Value, nor
         let facts = facts.map(|f| json!([f.percent, f.speed_bps, f.eta_s]));
         (id.text().into_owned(), json!({ "phase": format!("{phase:?}"), "facts": facts }))
     }).collect();
-    Ok(json!({ "now": now, "head": head, "automatic": s.core.auto_download_library(), "waiting": counts.waiting, "failed": counts.failed, "asks": nori_core::menus::stop_all_asks(counts.waiting + counts.failed), "marks": marks }))
+    let mut answer = json!({ "now": now, "head": head, "automatic": s.core.auto_download_library(), "waiting": counts.waiting, "failed": counts.failed, "asks": nori_core::menus::stop_all_asks(counts.waiting + counts.failed) });
+    answer["marks"] = Value::Object(marks);
+    Ok(answer)
 }
 
 /// `answer` as the door hands it over.
 fn sealed(answer: Answer) -> Value {
     match answer {
-        Ok(value) => json!({ "value": value }),
+        Ok(value) => crate::value::success(value),
         Err(Failed::Net(e)) => {
             let (code, detail) = crate::account::fail(e);
             json!({ "error": code, "detail": detail })
@@ -530,27 +489,42 @@ fn sealed(answer: Answer) -> Value {
     }
 }
 
-/// Answers `ask` (an [`Ask`] as JSON) over the app's data in `data_dir`, as JSON to free. Blocks.
+/// An ask with no fields needs only its name. Use the same deserializer for the tag and defaults.
 ///
 /// # Safety
-/// Both are NUL-terminated UTF-8, or NULL.
+/// Both strings are NUL-terminated UTF-8, or NULL.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_phone(data_dir: *const c_char, ask: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_phone_named(data_dir: *const c_char, name: *const c_char) -> *mut Value {
     nori_core::door::door(|| {
-        let (dir, ask) = (PathBuf::from(c_text(data_dir)), c_text(ask));
-        let answer = match serde_json::from_str::<Ask>(&ask) {
-            Ok(ask) => {
-                let answer = answered(&dir, ask);
-                plugins::tell_screens();
-                answer
-            }
-            Err(e) => {
-                nori_core::alog::info(&format!("phone: an ask the library doesn't know: {e}"));
-                Err(Failed::Refused("unknown".into(), Some(e.to_string())))
-            }
-        };
-        crate::pages::owned(&sealed(answer))
+        let name = c_text(name);
+        let tag = serde::de::value::MapDeserializer::new(std::iter::once(("ask", name.as_str())));
+        respond(data_dir, Ask::deserialize(tag))
     })
+}
+
+/// Answers an [`Ask`] with fields.
+///
+/// # Safety
+/// `data_dir` is NUL-terminated UTF-8 or NULL. `ask` transfers an owned input root.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_phone(data_dir: *const c_char, ask: crate::value::Input) -> *mut Value {
+    nori_core::door::door(|| respond(data_dir, crate::value::read(ask)))
+}
+
+fn respond(data_dir: *const c_char, ask: serde_json::Result<Ask>) -> *mut Value {
+    let answer = match ask {
+        Ok(ask) => {
+            let dir = PathBuf::from(c_text(data_dir));
+            let answer = answered(&dir, ask);
+            plugins::tell_screens();
+            answer
+        }
+        Err(e) => {
+            nori_core::alog::info(&format!("phone: an ask the library doesn't know: {e}"));
+            Err(Failed::Refused("unknown".into(), Some(e.to_string())))
+        }
+    };
+    crate::value::owned(sealed(answer))
 }
 
 /// `ask` answered as the door answers it, for the other modules' tests.

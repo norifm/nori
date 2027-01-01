@@ -14,7 +14,7 @@ import fs from "node:fs";
 import puppeteer from "puppeteer-core";
 import { parseArgs } from "node:util";
 import { chrome } from "./chrome.mjs";
-import { album } from "./fixtures.mjs";
+import { album, callWorker, deviceId } from "./fixtures.mjs";
 import { signIn } from "./signin.mjs";
 import { beside, loud, recording, tap } from "./tap.mjs";
 
@@ -51,18 +51,17 @@ async function open(name) {
   return page;
 }
 
-const ask = (page, call, ...a) => page.evaluate((c, x) => window.ask(c, ...x), call, a);
-const json = async (page, call, ...a) => JSON.parse(await ask(page, call, ...a));
+const ask = callWorker;
 const until = (page, f, arg, timeout = 30000) => page.waitForFunction(f, { timeout, polling: 50 }, arg);
 
 const [host, guest, desk] = await Promise.all([open("host"), open("guest"), scene === "move" && open("desk")]);
 step("signed in");
 if (desk) {
   // The host's other browser, a device of the same person's.
-  const state = (page, want) => until(page, async (w) => JSON.parse(await window.ask("sync_state", "{}"))[w[0]] === w[1], want);
+  const state = (page, want) => until(page, async (w) => window.unpack(await window.ask("sync_state", window.pack({})))[w[0]] === w[1], want);
   await ask(desk, "sync_code");
-  await until(desk, async () => !!JSON.parse(await window.ask("sync_state", "{}")).code);
-  await ask(host, "sync_take", (await json(desk, "sync_state", "{}")).code);
+  await until(desk, async () => !!window.unpack(await window.ask("sync_state", window.pack({}))).code);
+  await ask(host, "sync_take", (await ask(desk, "sync_state", {})).code);
   await state(host, ["pairing", "Confirm"]);
   await ask(host, "sync_confirm", true);
   await state(desk, ["pairing", "Join"]);
@@ -75,19 +74,19 @@ await ask(host, "setting", "autoMix", values.automix);
 const songs = [];
 for (const n of [1, 2, 3, 4]) {
   const { id } = await album(host, `Floor ${n}`, "Nori Beats");
-  songs.push(...(await json(host, "read", JSON.stringify({ kind: "album", id }))).songs);
+  songs.push(...(await ask(host, "read", { kind: "album", id })).songs);
 }
 // A click starts the sound card.
 await host.evaluate((id) => (location.hash = `#/album/${id}`), songs[0].albumId);
 await host.locator(".songs li .play").click();
-await until(host, async () => JSON.parse(await window.ask("now")).positionMs > 500);
-await ask(host, "play", JSON.stringify(songs), 0, false, "", "");
-await until(host, async () => { const n = JSON.parse(await window.ask("now")); return n.queue?.length === 4 || n.index === 0 && n.positionMs > 300 && n.state === "Playing"; });
+await until(host, async () => (await window.now()).positionMs > 500);
+await host.evaluate((songs) => window.ask("play", window.pack(songs), 0, false, "", ""), songs);
+await until(host, async () => { const n = await window.now(); return n.queue?.length === 4 || n.index === 0 && n.positionMs > 300 && n.state === "Playing"; });
 step("the host plays");
 if (scene === "mix") {
   // The plan can arrive late. Check for the mix itself once the guest joins.
-  await until(host, async () => { const t = JSON.parse(await window.ask("now"))?.transition; return t && !["Gapless", "EqualPowerFade"].includes(t.kind); }).catch(() => {});
-  report.plan = (await json(host, "now")).transition;
+  await until(host, async () => { const t = (await window.now())?.transition; return t && !["Gapless", "EqualPowerFade"].includes(t.kind); }).catch(() => {});
+  report.plan = (await ask(host, "now")).transition;
   step(report.plan ? "planned" : "waiting for a plan");
 }
 await ask(host, "seek", scene === "mix" ? 60000 : 20000);
@@ -99,7 +98,7 @@ const t0 = wall();
 if (new URL(link).origin !== new URL(url).origin) throw new Error(`the page is not on its own sync server (web/serve.py --sync): ${new URL(link).origin}`);
 await guest.goto(link, { waitUntil: "load" });
 await until(guest, () => window.nori?.page === "home");
-await until(guest, async () => JSON.parse(await window.ask("jam"))?.guest === true && !!JSON.parse(await window.ask("now"))?.song);
+await until(guest, async () => window.unpack(await window.ask("jam"))?.guest === true && !!(await window.now())?.song);
 await guest.waitForSelector("#bar .jam-audio", { visible: true });
 report.joinedMs = Math.round(wall() - t0);
 
@@ -110,7 +109,7 @@ let watching = true;
 const watch = (async () => {
   while (watching) {
     const read = async (page) => page.evaluate(async () => {
-      const [n, j] = [JSON.parse(await window.ask("now")), JSON.parse(await window.ask("jam"))];
+      const [n, j] = [await window.now(), window.unpack(await window.ask("jam"))];
       return { at: performance.timeOrigin + performance.now(), song: n?.song?.title, index: n?.index, state: n?.state, ms: n?.positionMs, mixing: n?.mixing, buffering: n?.buffering, listening: j?.listening, note: j?.note?.kind, why: j?.note?.why, toast: document.querySelector(".toast")?.innerText?.trim() };
     });
     const [h, g] = await Promise.all([read(host), read(guest)]);
@@ -135,11 +134,11 @@ const parts = [];
 const part = (name, settleS = 0, stops = 0) => (step(name), parts.push({ name, at: wall(), settleS, stops }));
 part("before", 4);
 if (scene === "mix") {
-  // The host's own change of song.
-  const started = await until(host, async () => JSON.parse(await window.ask("now")).mixing).then(() => true, () => false);
+  // The 100-second fixture can mix on its last hit, 40 seconds after the seek.
+  const started = await until(host, async () => (await window.now()).mixing, undefined, 45000).then(() => true, () => false);
   expect(started, "the host started mixing");
   part("mix");
-  const finished = await until(host, async () => { const n = JSON.parse(await window.ask("now")); return n.index === 1 && !n.mixing; }, undefined, 25000).then(() => true, () => false);
+  const finished = await until(host, async () => { const n = await window.now(); return n.index === 1 && !n.mixing; }, undefined, 25000).then(() => true, () => false);
   expect(finished, "the second song played on after the mix");
   part("after");
   await sleep(6000);
@@ -152,8 +151,8 @@ if (scene === "mix") {
   await sleep(8000);
 } else {
   await sleep(6000);
-  const there = (await json(desk, "devices", "{}")).me;
-  const plays = (page) => until(page, async () => { const n = JSON.parse(await window.ask("now")); return n?.state === "Playing" && !n.device; }).then(() => true, () => false);
+  const there = await deviceId(desk);
+  const plays = (page) => until(page, async () => { const n = await window.now(); return n?.state === "Playing" && !n.device; }).then(() => true, () => false);
   part("moved", 2);
   await ask(host, "pick", there);
   expect(await plays(desk), "the jam moved to the other browser");

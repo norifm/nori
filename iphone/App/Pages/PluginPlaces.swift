@@ -15,19 +15,19 @@ extension Glyph {
 /// The actions plugins add to an item's menu, after nori's own. `of` names the item as the library's asks do
 /// (`Thing` in crates/ios/src/phone/slots.rs).
 struct PluginItems: View {
-    let of: [String: Any]
+    let of: [String: Input]
     let done: () -> Void
     @State private var entries: [[String: Any]] = []
     @State private var steps: [String: Int] = [:]
     @Environment(\.look) private var look
 
-    static func song(_ pick: SongPick) -> [String: Any] { ["song": ["list": pick.list, "index": pick.index]] }
+    static func song(_ pick: SongPick) -> [String: Input] { ["song": .object(["list": .unsigned(pick.list), "index": .int(pick.index)])] }
     /// Nil for what plugins are given no menu of.
-    static func collection(_ item: Item) -> [String: Any]? {
+    static func collection(_ item: Item) -> [String: Input]? {
         switch item.kind {
-        case "album", "downloadedAlbum": ["album": ["id": item.ref, "external": item.external]]
-        case "artist", "downloadedArtist": ["artist": ["id": item.ref, "external": item.external]]
-        case "playlist", "downloadedPlaylist": ["playlist": ["id": item.ref]]
+        case "album", "downloadedAlbum": ["album": .object(["id": .text(item.ref), "external": .bool(item.external)])]
+        case "artist", "downloadedArtist": ["artist": .object(["id": .text(item.ref), "external": .bool(item.external)])]
+        case "playlist", "downloadedPlaylist": ["playlist": .object(["id": .text(item.ref)])]
         default: nil
         }
     }
@@ -81,7 +81,7 @@ struct PluginItems: View {
                 if to != nil { steps[key(e)] = now as? Int ?? 0 }
             } catch {
                 if to != nil { steps[key(e)] = nil }
-                Nori.shared.say((error as? Ask.Failure)?.refused == "Unavailable" ? L("The plugin is unavailable.") : L("The plugin could not complete the action."))
+                Nori.shared.say(error.refusal == "Unavailable" ? L("The plugin is unavailable.") : L("The plugin could not complete the action."))
             }
         }
     }
@@ -149,7 +149,7 @@ struct PluginStatus: View {
             .padding(.horizontal, Player.gutter).transition(.opacity)
             .task(id: "\(song) \(PlayerSheet.shared.shown)") {
                 guard PlayerSheet.shared.shown else { return }
-                let all = (try? await Ask.pluginStatus.answer()) as? [String] ?? []
+                let all = (try? await Ask(name: .pluginStatus).answer()) as? [String] ?? []
                 if all != lines { withAnimation(Theme.shared.fade) { lines = all } }
             }
     }

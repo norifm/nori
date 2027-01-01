@@ -9,7 +9,7 @@ use nori_model::{Lyrics, Song};
 use serde::{Deserialize, Serialize};
 
 use crate::credits::credits_inside;
-use crate::fit::norm;
+use crate::fit::{line_counts, norm, timed_starts};
 use crate::formats::{timing, Timing};
 use crate::lrclib::clean;
 use crate::stretched::misplaced;
@@ -120,7 +120,7 @@ fn timing_part(l: &Lyrics, prefer_words: bool) -> f64 {
 /// Whether the times make sense: in order, within the song, no minute-long gaps, starting early and
 /// ending near the end.
 fn shape(l: &Lyrics, song: &Song) -> f64 {
-    let t: Vec<i64> = if l.synced { l.lines.iter().filter(|x| x.start_ms >= 0 && !x.text.trim().is_empty()).map(|x| x.start_ms).collect() } else { Vec::new() };
+    let t: Vec<_> = timed_starts(l).collect();
     if t.len() < 2 {
         return UNKNOWN;
     }
@@ -172,11 +172,10 @@ fn script(l: &Lyrics) -> Option<u8> {
 
 /// The penalty for repeats, too few lines and credits left inside.
 fn junk(l: &Lyrics) -> f64 {
-    let sung: Vec<String> = l.lines.iter().map(|x| norm(&x.text)).filter(|t| !t.is_empty()).collect();
-    let distinct = sung.iter().collect::<HashSet<_>>().len();
+    let (sung, distinct) = line_counts(l);
     let mut p = 0.0;
-    if sung.len() >= 8 {
-        let ratio = distinct as f64 / sung.len() as f64;
+    if sung >= 8 {
+        let ratio = distinct as f64 / sung as f64;
         p += ((0.25 - ratio) / 0.25).max(0.0) * 0.2;
     }
     if distinct < 6 {
@@ -214,13 +213,14 @@ pub fn score(song: &Song, l: &Lyrics, named: &Named, prior: f64, others: &[Other
     if named.title.as_deref().is_some_and(|t| latin(t) == latin(&song.title) && name_alike(t, &song.title) < 0.5) {
         penalty += OTHER_TITLE;
     }
-    let mine = script(l);
-    let theirs: Vec<Option<u8>> = others.iter().map(|o| script(o.lyrics)).collect();
-    if !theirs.is_empty() && theirs.iter().all(|s| s.is_some() && *s != mine && *s == theirs[0]) && agreeing == 0 {
-        penalty += OTHER_SCRIPT;
-    }
-    if agreeing == 0 && others_agree {
-        penalty += OUTVOTED;
+    if agreeing == 0 {
+        let mut scripts = others.iter().map(|o| script(o.lyrics));
+        if scripts.next().flatten().is_some_and(|s| Some(s) != script(l) && scripts.all(|other| other == Some(s))) {
+            penalty += OTHER_SCRIPT;
+        }
+        if others_agree {
+            penalty += OUTVOTED;
+        }
     }
     let raw = W_META * meta + W_TIMING * timing + W_AGREE * agreement + W_PRIOR * prior + W_SHAPE * shape - penalty;
     Trust { score: raw.clamp(0.0, 1.0), meta, timing, shape, agreement, prior, penalty, sync: None }

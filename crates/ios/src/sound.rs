@@ -10,7 +10,8 @@ use nori_core::transport::{block_on, NetError};
 use nori_core::{AutoEqEntry, Core};
 use serde_json::{json, Value};
 
-use crate::pages::{action, owned};
+use crate::pages::action;
+use crate::value::owned;
 use crate::output::route_key;
 use crate::session::{c_text, server, with_session};
 
@@ -103,11 +104,11 @@ fn browse_json(core: &Core, query: String) -> Value {
 const ERROR_NO_FILTERS: i32 = 19;
 
 /// The action's value is true when applied and false when AutoEQ has no curve for the entry.
-fn fetched(result: NetResult<Option<String>>, apply: impl FnOnce(String) -> Option<Result<(), SoundError>>) -> *mut c_char {
+fn fetched(result: NetResult<Option<String>>, apply: impl FnOnce(String) -> Option<Result<(), SoundError>>) -> *mut Value {
     match result {
         Ok(Some(text)) => match apply(text) {
             Some(Ok(())) => action(Ok(true)),
-            Some(Err(SoundError::NoFilters)) => owned(&json!({ "error": ERROR_NO_FILTERS })),
+            Some(Err(SoundError::NoFilters)) => owned(json!({ "error": ERROR_NO_FILTERS })),
             Some(Err(SoundError::Db(reason))) => action(Err::<bool, _>(NetError::Db { reason })),
             None => std::ptr::null_mut(),
         },
@@ -134,13 +135,13 @@ unsafe fn entry_of(
     }
 }
 
-/// The player's output button for the output playing now (`outputs::output_look`), as JSON to free:
+/// The player's output button for the output playing now (`outputs::output_look`), as an owned result:
 /// `{glyph, port, name}`, `glyph` 0 this device's speaker, 1 headphones, 2 Bluetooth, 3 anything else;
 /// `port` as the Sound page codes it; `name` the device's own, when it gave one.
 #[no_mangle]
-pub extern "C" fn nori_ios_output_look() -> *mut c_char {
+pub extern "C" fn nori_ios_output_look() -> *mut Value {
     nori_core::door::door(|| {
-        owned(&output_look_json(&route_key()))
+        owned(output_look_json(&route_key()))
     })
 }
 
@@ -156,27 +157,27 @@ fn output_look_json(output: &str) -> Value {
     json!({ "glyph": glyph, "port": port_code(o.port), "name": o.name })
 }
 
-/// The outputs and the sound each gets, as JSON to free:
+/// The outputs and the sound each gets, as an owned result:
 /// `{current, rows: [{output, port, name, current, choice, profile}]}`.
 #[no_mangle]
-pub extern "C" fn nori_ios_devices() -> *mut c_char {
+pub extern "C" fn nori_ios_devices() -> *mut Value {
     nori_core::door::door(|| {
         let current = route_key();
-        with_session(|s| owned(&json!({ "current": current, "rows": devices_json(&s.core, &current) })))
+        with_session(|s| owned(json!({ "current": current, "rows": devices_json(&s.core, &current) })))
             .unwrap_or(std::ptr::null_mut())
     })
 }
 
-/// `output`'s choices, as JSON to free: `{port, profiles, forget, curves}`.
+/// `output`'s choices, as an owned result: `{port, profiles, forget, curves}`.
 ///
 /// # Safety
 /// `output` is NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_device_sheet(output: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_device_sheet(output: *const c_char) -> *mut Value {
     nori_core::door::door(|| {
         let output = c_text(output);
         let current = route_key();
-        with_session(|s| owned(&sheet_json(&s.core, &output, &current))).unwrap_or(std::ptr::null_mut())
+        with_session(|s| owned(sheet_json(&s.core, &output, &current))).unwrap_or(std::ptr::null_mut())
     })
 }
 
@@ -220,7 +221,7 @@ pub unsafe extern "C" fn nori_ios_device_adopt(
     form: *const c_char,
     target: *const c_char,
     path: *const c_char,
-) -> *mut c_char {
+) -> *mut Value {
     nori_core::door::door(|| {
         let output = c_text(output);
         let entry = unsafe { entry_of(name, source, form, target, path) };
@@ -228,7 +229,7 @@ pub unsafe extern "C" fn nori_ios_device_adopt(
     })
 }
 
-pub(crate) fn pick_curve(output: String, name: String, route: impl Fn() -> String, fetch: impl FnOnce(&Client) -> NetResult<Option<String>>) -> *mut c_char {
+pub(crate) fn pick_curve(output: String, name: String, route: impl Fn() -> String, fetch: impl FnOnce(&Client) -> NetResult<Option<String>>) -> *mut Value {
     // Keep the originating session, even if the user reopens while the request is away.
     with_session(|s| {
         let Some(arrival) = s.core.output_arrival() else { return std::ptr::null_mut() };
@@ -275,21 +276,21 @@ pub extern "C" fn nori_ios_analyse_downloads() {
     })
 }
 
-/// The AutoEQ list's hits for `query`, as JSON to free: `{short, count, hits}`.
+/// The AutoEQ list's hits for `query`, as an owned result: `{short, count, hits}`.
 ///
 /// # Safety
 /// `query` is NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn nori_ios_autoeq_browse(query: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn nori_ios_autoeq_browse(query: *const c_char) -> *mut Value {
     nori_core::door::door(|| {
         let query = c_text(query);
-        with_session(|s| owned(&browse_json(&s.core, query))).unwrap_or(std::ptr::null_mut())
+        with_session(|s| owned(browse_json(&s.core, query))).unwrap_or(std::ptr::null_mut())
     })
 }
 
 /// Downloads the AutoEQ list now. Blocks on the network. The action's value is the count kept.
 #[no_mangle]
-pub extern "C" fn nori_ios_autoeq_update() -> *mut c_char {
+pub extern "C" fn nori_ios_autoeq_update() -> *mut Value {
     nori_core::door::door(|| {
         let Some((client, core)) = server() else { return std::ptr::null_mut() };
         action(block_on(client.autoeq_update(true, false)).and_then(|count| match count {
@@ -312,14 +313,14 @@ pub unsafe extern "C" fn nori_ios_autoeq_apply(
     form: *const c_char,
     target: *const c_char,
     path: *const c_char,
-) -> *mut c_char {
+) -> *mut Value {
     nori_core::door::door(|| {
         let entry = unsafe { entry_of(name, source, form, target, path) };
         apply_curve(route_key, |client| block_on(client.autoeq_curve(entry)))
     })
 }
 
-pub(crate) fn apply_curve(route: impl Fn() -> String, fetch: impl FnOnce(&Client) -> NetResult<Option<String>>) -> *mut c_char {
+pub(crate) fn apply_curve(route: impl Fn() -> String, fetch: impl FnOnce(&Client) -> NetResult<Option<String>>) -> *mut Value {
     // Keep the originating session and route, even if the user switches outputs or reopens while the request is away.
     with_session(|s| {
         let Some(arrival) = s.core.output_arrival() else { return std::ptr::null_mut() };
@@ -364,7 +365,7 @@ mod tests {
         let core = core();
         core.profile_save(SoundProfile {
             name: "Warm".into(),
-            json: "{}".into(),
+            sound: nori_core::settings::StoredPrefs::default().sound(),
             outputs: vec![BUDS.into()],
         })
         .unwrap();
@@ -408,10 +409,8 @@ mod tests {
 
     #[test]
     fn missing_curves_and_failed_curves_have_different_answers() {
-        fn answer(p: *mut c_char) -> Value {
-            let v = serde_json::from_str(&c_text(p)).unwrap();
-            unsafe { crate::nori_ios_free(p) };
-            v
+        fn answer(p: *mut Value) -> Value {
+            unsafe { crate::value::take(p) }
         }
         assert_eq!(answer(fetched(Ok(Some("x".into())), |_| Some(Ok(()))))["value"], true);
         assert_eq!(answer(fetched(Ok(None), |_| unreachable!()))["value"], false);

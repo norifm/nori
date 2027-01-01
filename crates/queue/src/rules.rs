@@ -130,13 +130,21 @@ impl Session {
     /// Everything a new song asks of the platform. Stateful steps (refill fetch, sleep countdown) are
     /// taken here, so ask once per song and never on a repeat-one loop.
     pub fn song_arrived(&self) -> SongSteps {
-        let on = self.settings.in_effect(|p| p.bridge_offline);
-        let (bridging, parked, left) = self.playlist(|p| (p.bridging(), p.next_is_parked(), p.left_bridge()));
+        let bridge = if self.settings.in_effect(|p| p.bridge_offline) {
+            self.playlist(|p| match p {
+                _ if !p.bridging() => BridgeStep::Idle,
+                _ if p.left_bridge() => BridgeStep::Left,
+                _ if p.next_is_parked() => BridgeStep::Parked,
+                _ => BridgeStep::Bridging,
+            })
+        } else {
+            BridgeStep::Off
+        };
         SongSteps {
             save_after_ms: queue_keep(QueueMoment::Song).save_after_ms,
             fill: self.autofill_start(),
             arrange: self.arranges(),
-            bridge: bridge_step(on, bridging, parked, left),
+            bridge,
             precache_after_ms: t::PRECACHE_AFTER_MS,
             pause_at_end: self.sleep_song_changed(),
         }
@@ -259,16 +267,6 @@ pub enum BridgeStep {
     /// The user skipped out of the bridge to a song of their own: the bridge's songs go if online
     /// (`Client::bridge_left`).
     Left,
-}
-
-fn bridge_step(on: bool, bridging: bool, next_is_parked: bool, left: bool) -> BridgeStep {
-    match (on, bridging, next_is_parked, left) {
-        (false, ..) => BridgeStep::Off,
-        (true, false, ..) => BridgeStep::Idle,
-        (true, true, _, true) => BridgeStep::Left,
-        (true, true, false, false) => BridgeStep::Bridging,
-        (true, true, true, false) => BridgeStep::Parked,
-    }
 }
 
 /// Everything a new song asks of the platform. Stateful steps (refill fetch, sleep countdown) are taken

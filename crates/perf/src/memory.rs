@@ -137,11 +137,11 @@ mod tests {
         assert!(!line.contains("of it Rust"), "{line}");
         assert!(line.contains("beat model 60"), "{line}");
 
-        // Memory json uses short keys and round trips.
+        // The historical short keys still read, including rows before disk and model counters.
+        let old = br#"{"j":1,"n":0,"c":0,"s":0,"g":0,"o":0,"y":0,"na":0,"ck":0,"cn":0,"rust":{"h":2,"sn":0,"sk":0}}"#;
         let m = PerfMemory { java_kb: 1, rust: Some(PerfRust { heap_kb: 2, ..Default::default() }), ..Default::default() };
-        let json = serde_json::to_string(&m).unwrap();
-        assert!(json.contains("\"j\":1") && json.contains("\"h\":2"), "{json}");
-        assert_eq!(serde_json::from_str::<PerfMemory>(&json).unwrap(), m);
+        assert_eq!(serde_json::from_slice::<PerfMemory>(old).unwrap(), m);
+        assert_eq!(rmp_serde::from_slice::<PerfMemory>(&rmp_serde::to_vec_named(&m).unwrap()).unwrap(), m);
     }
 
 }

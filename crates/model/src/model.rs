@@ -1,4 +1,4 @@
-//! Library records: the same structs deserialize Subsonic JSON, cross the FFI and are stored as JSON.
+//! Library records shared by server responses, client bindings and local storage.
 
 use alloc::{format, string::{String, ToString}, vec::Vec};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -449,7 +449,7 @@ pub trait Keyed {
 
 /// The id cover `cover` (an item's [`Keyed::of_source`] cover) has in its own source.
 pub fn cover_id(cover: &str) -> String {
-    ItemKey::from_text(cover).id
+    ItemKey::parts(cover).0.into()
 }
 
 macro_rules! keyed {
@@ -465,7 +465,7 @@ macro_rules! keyed {
 
             fn of_source(&mut self, source: &str) {
                 self.source = Some(source.to_string());
-                self.cover_art = self.cover_art.take().map(|id| ItemKey { source: Some(source.to_string()), id }.text().into_owned());
+                self.cover_art = self.cover_art.as_deref().map(|id| ItemKey::text_for(id, Some(source)).into_owned());
             }
         }
     )*};
@@ -716,6 +716,102 @@ impl Artist {
     }
 }
 
+/// A song taken out of a playlist or moved in it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RowEdit {
+    song: String,
+    /// Which of the song's rows, and how many it had then.
+    nth: u32,
+    of: u32,
+    /// Only the preview may remove from the older page the user edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal_page: Option<u64>,
+    /// Where a move puts it; None: taken out.
+    to: Option<RowPlace>,
+}
+
+/// The place after song `after` (its `nth` row; None: at the start), which was row `at`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct RowPlace {
+    after: Option<(String, u32)>,
+    at: u32,
+    /// The list's order before and after a move that was sent, whose answer may have been lost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent_order: Option<(u64, u64)>,
+}
+
+impl RowEdit {
+    /// Identify both the song and its new neighbor by occurrence. The neighbor
+    /// is counted in the list with the moving song removed.
+    pub fn new<'a, T>(rows: &'a [T], from: u32, to: Option<u32>, id: impl Fn(&'a T) -> &'a str) -> Option<Self> {
+        let from = from as usize;
+        let song = id(rows.get(from)?);
+        if to.is_some_and(|at| at as usize >= rows.len()) {
+            return None;
+        }
+        let count = |slice: &'a [T]| slice.iter().filter(|row| id(row) == song).count() as u32;
+        let nth = count(&rows[..from]);
+        let of = nth + 1 + count(&rows[from + 1..]);
+        let to = to.map(|at| {
+            let after = (at as usize).checked_sub(1).map(|before| {
+                let left = rows[..from].iter().chain(&rows[from + 1..]);
+                let neighbor = id(&rows[before + usize::from(before >= from)]);
+                (neighbor.to_string(), left.take(before).filter(|row| id(row) == neighbor).count() as u32)
+            });
+            RowPlace { after, at, sent_order: None }
+        });
+        Some(Self { song: song.to_string(), nth, of, removal_page: None, to })
+    }
+
+    fn row_of<'a>(ids: impl Iterator<Item = &'a str>, song: &str, nth: u32) -> Option<usize> {
+        ids.enumerate().filter(|(_, id)| *id == song).map(|(at, _)| at).take(nth as usize + 1).last()
+    }
+
+    pub fn is_removal(&self) -> bool {
+        self.to.is_none()
+    }
+
+    /// After a lost reply, compare against the count at send time, including copies added elsewhere.
+    pub fn remember_removal(&mut self, ids: &[String]) {
+        self.of = ids.iter().filter(|id| **id == self.song).count() as u32;
+    }
+
+    /// The preview still shows this removal even if the server had more copies when we sent it.
+    pub fn preview_removal<'a>(&self, ids: impl Iterator<Item = &'a str>, order: impl FnOnce() -> u64) -> Option<u32> {
+        if self.is_removal() && self.removal_page? == order() {
+            return Self::row_of(ids, &self.song, self.nth).map(|from| from as u32);
+        }
+        None
+    }
+
+    /// The list's order before and after the move, when it was sent before.
+    pub fn sent_order(&self) -> Option<(u64, u64)> {
+        self.to.as_ref()?.sent_order
+    }
+
+    /// Remembers the order a move is sent in, so a retry can tell whether the source already made it.
+    pub fn set_sent_order(&mut self, before: u64, after: u64) {
+        if let Some(place) = &mut self.to {
+            place.sent_order = Some((before, after));
+        }
+    }
+
+    /// Resolve against the current playlist, ignoring a move or removal already applied.
+    pub fn within<'a, T>(&self, rows: &'a [T], id: impl Fn(&'a T) -> &'a str) -> Option<(u32, Option<u32>)> {
+        let from = Self::row_of(rows.iter().map(&id), &self.song, self.nth)?;
+        let Some(place) = &self.to else {
+            let left = rows.iter().filter(|row| id(row) == self.song).count() as u32;
+            return (left >= self.of).then_some((from as u32, None));
+        };
+        let others = rows[..from].iter().chain(&rows[from + 1..]).map(id);
+        let to = match &place.after {
+            None => 0,
+            Some((song, n)) => Self::row_of(others, song, *n).map_or((place.at as usize).min(rows.len() - 1), |before| before + 1),
+        };
+        (to != from).then_some((from as u32, Some(to as u32)))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[serde(default, rename_all = "camelCase")]
@@ -878,7 +974,7 @@ pub struct FeedShelf {
     pub plugin: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SearchResult {
     pub artists: Vec<Artist>,
@@ -897,7 +993,7 @@ pub struct DiscTitle {
 }
 
 /// One level of the server's folder tree. A folder in it is an [`Artist`]; see [`Artist::holds_folders`].
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct Directory {
     pub id: String,
@@ -959,7 +1055,7 @@ pub struct LyricLine {
     pub voice: u8,
 }
 
-/// Cached as JSON (nori-lyrics `formats::to_cache`): only add fields.
+/// Cached as MessagePack arrays. Append fields only, including on LyricLine and LyricWord.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[serde(default)]
@@ -1002,7 +1098,7 @@ impl LyricsTiming {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct PlayQueue {
     pub songs: Vec<Song>,
@@ -1230,7 +1326,7 @@ pub struct NamedPreset {
     pub bands: Vec<EqBand>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct ServerInfo {
     pub version: String,
@@ -1337,8 +1433,6 @@ pub struct SmartPlaylist {
     pub id: String,
     /// User-given name; empty for a built-in.
     pub name: String,
-    /// The definition; schema in `smart.rs`.
-    pub json: String,
     /// Set only on built-in definitions (`smart_defaults`).
     pub builtin: Option<SmartBuiltin>,
 }
@@ -1367,17 +1461,6 @@ pub struct AutoEqEntry {
     pub target: String,
     /// Path in the AutoEQ results tree.
     pub path: String,
-}
-
-/// A saved sound setting: the whole chain under a name, optionally bound to output devices.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct SoundProfile {
-    pub name: String,
-    /// Settings JSON, owned by the client.
-    pub json: String,
-    /// Output devices it applies to automatically.
-    pub outputs: Vec<String>,
 }
 
 #[cfg(feature = "ffi")]

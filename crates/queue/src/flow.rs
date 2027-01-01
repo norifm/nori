@@ -119,7 +119,8 @@ impl Flow {
 
     /// Where in `list`'s play order the entry arranged last is.
     pub(crate) fn last(&self, list: &Playlist) -> Option<usize> {
-        list.play_order().position(|i| Some(list.seqs()[i]) == self.arranged)
+        let seq = self.arranged?;
+        list.play_order().position(|i| list.seqs()[i] == seq)
     }
 }
 
@@ -140,12 +141,12 @@ struct Coming {
     song: WindowSong,
     artist: Option<ItemKey>,
     /// Its analysis, once read.
-    heard: Option<Option<Heard>>,
+    heard: std::cell::OnceCell<Option<Heard>>,
 }
 
 impl Coming {
-    fn heard(&self) -> Option<&Heard> {
-        self.heard.as_ref()?.as_ref()
+    fn heard(&self, session: &Session) -> Option<&Heard> {
+        self.heard.get_or_init(|| session.planner.heard(&self.song.id)).as_ref()
     }
 
     fn same_artist(&self, other: &Coming) -> bool {
@@ -175,12 +176,12 @@ impl Ahead {
 impl Session {
     /// Whether songs ahead wait to be arranged ([`Session::arrange`]), asked as a song starts.
     pub(crate) fn arranges(&self) -> bool {
-        self.planner.flows().is_some() && self.ahead().is_some()
+        self.planner.flows().is_some() && self.places(&self.queue.lock()).is_some()
     }
 
-    /// The songs of a shuffled queue from the one playing on, while any is left to arrange.
-    fn ahead(&self) -> Option<Ahead> {
-        let q = self.queue.lock();
+    /// The places in the play order of the songs from the one playing on, and which of them is the last one
+    /// arranged, while any is left to arrange.
+    fn places(&self, q: &crate::playlist::Queue) -> Option<(Vec<usize>, usize)> {
         let list = &q.list;
         let (order, current) = (list.shuffle_order()?, list.current()?);
         if q.flow.theirs {
@@ -189,19 +190,6 @@ impl Session {
         let from = order.iter().position(|&i| i == current)?;
         // Songs the player skips are not heard between their neighbors.
         let places: Vec<usize> = (from..order.len()).filter(|&p| p == from || !self.skips(list, order[p])).take(1 + AHEAD + LOOK).collect();
-        let songs: Vec<Coming> = self.store(|store| places.iter().map(|&p| {
-            let (index, seq, id) = (order[p], list.seqs()[order[p]], &list.ids()[order[p]]);
-            let song = store.song(id).map(|song| &**song);
-            Coming {
-                index,
-                seq,
-                hand: list.hand(index),
-                passed: q.flow.passed.iter().find(|x| x.0 == seq).map_or(0, |x| x.1),
-                song: window_song_of(song, id),
-                artist: song.and_then(|x| Some(ItemKey { source: x.source.clone(), id: x.artist_id.clone()? })),
-                heard: None,
-            }
-        }).collect());
         let arranged = match q.flow.last(list) {
             // Also one out of reach: dragged far ahead, or left there by going back or by the queue starting over.
             // None ahead is arranged after a skip or jump past it.
@@ -211,12 +199,33 @@ impl Session {
             None => AHEAD - 1,
         };
         // One song left is in its place.
-        (arranged < AHEAD && arranged + 2 < songs.len()).then_some(Ahead { run: q.flow.run, rev: list.rev(), current, songs, places, arranged })
+        (arranged < AHEAD && arranged + 2 < places.len()).then_some((places, arranged))
+    }
+
+    fn ahead(&self) -> Option<Ahead> {
+        let q = self.queue.lock();
+        let (places, arranged) = self.places(&q)?;
+        let list = &q.list;
+        let (order, current) = (list.shuffle_order()?, list.current()?);
+        let songs = self.store(|store| places.iter().map(|&p| {
+            let (index, seq, id) = (order[p], list.seqs()[order[p]], &list.ids()[order[p]]);
+            let song = store.song(id).map(|song| &**song);
+            Coming {
+                index,
+                seq,
+                hand: list.hand(index),
+                passed: q.flow.passed.iter().find(|x| x.0 == seq).map_or(0, |x| x.1),
+                song: window_song_of(song, id),
+                artist: song.and_then(|x| Some(ItemKey { source: x.source.clone(), id: x.artist_id.clone()? })),
+                heard: Default::default(),
+            }
+        }).collect());
+        Some(Ahead { run: q.flow.run, rev: list.rev(), current, songs, places, arranged })
     }
 
     /// Plans the mix of `from` into `to`; None while either is not analyzed.
     fn assess(&self, s: &AutoMixSettings, from: &Coming, to: &Coming) -> Option<Assessment> {
-        let (a, b) = (from.heard()?, to.heard()?);
+        let (a, b) = (from.heard(self)?, to.heard(self)?);
         #[cfg(test)]
         tests::PLANS.set(tests::PLANS.get() + 1);
         Some(self.planner.assess(s, (&from.song, a), (&to.song, b)))
@@ -239,9 +248,6 @@ impl Session {
             let hand = a.songs[first].hand;
             // Songs added by hand play in their turn, and the queue's own only after the list's.
             let near = if matches!(hand, Hand::No | Hand::Auto) { a.songs[first..].iter().take(LOOK).take_while(|c| c.hand == hand).count() } else { 1 };
-            for c in &mut a.songs[a.arranged..first + near] {
-                c.heard.get_or_insert_with(|| self.planner.heard(&c.song.id));
-            }
             let (out, near) = (&a.songs[a.arranged], &a.songs[first..first + near]);
             let s = &settings;
             let playback = [const { std::cell::Cell::new(None) }; LOOK];
@@ -252,10 +258,10 @@ impl Session {
                 playback[i].set(result.playback);
                 Some((i, result))
             });
-            let pick = out.heard().map_or(0, |o| {
+            let pick = out.heard(self).map_or(0, |o| {
                 // Shuffling spreads an artist's songs apart.
                 let spread = !near[0].same_artist(out);
-                let waiting: Vec<Waiting> = near.iter().map(|c| Waiting { ends: c.heard().map(|h| &h.ends), passed: c.passed, free: !(spread && c.same_artist(out)) }).collect();
+                let waiting: Vec<Waiting> = near.iter().map(|c| Waiting { ends: c.heard(self).map(|h| &h.ends), passed: c.passed, free: !(spread && c.same_artist(out)) }).collect();
                 next_in_run(&o.ends, &waiting, s, ready.map(|(i, _)| i),
                     |i| {
                         if let Some((_, result)) = ready.filter(|(at, _)| *at == i) { return result.score(); }
@@ -288,7 +294,7 @@ impl Session {
                             Audition::Contrast { current } => a.run.contrasts(playback[current].get(), playback[i].get()),
                             Audition::Pickup => match playback[i].get() {
                                 Some(check) => check.clear_pickup,
-                                None => near[i].heard().is_some_and(|h|
+                                None => near[i].heard(self).is_some_and(|h|
                                     self.planner.clear_pickup(s, (&out.song, o), (&near[i].song, h))),
                             },
                             Audition::Compare { current, texture_gain } => performance(i)
@@ -409,7 +415,7 @@ mod tests {
         let mut old = s.ahead().unwrap();
         s.moved_to(s.playlist(|p| p.next().unwrap()) as i32);
         assert_eq!(s.arranged(&mut old, &settings), None);
-        assert!(old.songs.iter().all(|c| c.heard.is_none()));
+        assert!(old.songs.iter().all(|c| c.heard.get().is_none()));
         shuffle(&s, &["f0", "f1", "s0", "s1"]);
         assert_eq!(s.arranged(&mut old, &settings), None);
         assert_eq!(coming(&s), ["f0", "f1", "s0", "s1"]);

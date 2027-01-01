@@ -1,7 +1,7 @@
 //! The provider owns its playlist. Only commands and queue entries cross JNI.
 //! The socket, plugin and PCM path stay on the native side.
 
-use super::{player, Player};
+use super::{Player, PLAYERS};
 use crate::{native, Class};
 use jni::objects::{JClass, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, jlongArray};
@@ -35,7 +35,7 @@ extern "system" fn open(env: JNIEnv, _: JClass, h: jlong, core: jlong, key: JStr
     nori_core::door::door_or(0, || {
         // SAFETY: Kotlin passes Core.uniffiCloneHandle() once, even if the player has gone away.
         let core: Arc<Core> = unsafe { crate::uniffi_object(core) };
-        let Some(p) = player(h) else { return 0 };
+        let Some(p) = PLAYERS.get(h) else { return 0 };
         let Some(plugins) = p.plugins.get() else { return 0 };
         if !p.current.get().is_some_and(|c| Arc::ptr_eq(c.core(), &core)) {
             return 0;
@@ -51,16 +51,14 @@ extern "system" fn open(env: JNIEnv, _: JClass, h: jlong, core: jlong, key: JStr
 }
 
 extern "system" fn close(_: JNIEnv, _: JClass, h: jlong) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            p.receiver.lock().take();
-        }
-    })
+    nori_core::door::door(|| PLAYERS.run(h, |p| {
+        p.receiver.lock().take();
+    }))
 }
 
 extern "system" fn reconfigure(_: JNIEnv, _: JClass, h: jlong) {
     nori_core::door::door(|| {
-        let Some(p) = player(h) else { return };
+        let Some(p) = PLAYERS.get(h) else { return };
         let profile = p.queue.settings.prefs(|s| s.active_server().cloned());
         if let (Some(receiver), Some(profile)) = (p.receiver.lock().as_ref(), profile) {
             receiver.reconfigure(&profile);
@@ -69,21 +67,19 @@ extern "system" fn reconfigure(_: JNIEnv, _: JClass, h: jlong) {
 }
 
 extern "system" fn casting(h: jlong, target: jboolean) {
-    nori_core::door::door(|| {
-        if let Some(p) = player(h) {
-            if let Some(receiver) = p.receiver.lock().as_ref() {
-                receiver.casting(target != 0);
-            }
+    nori_core::door::door(|| PLAYERS.run(h, |p| {
+        if let Some(receiver) = p.receiver.lock().as_ref() {
+            receiver.casting(target != 0);
         }
-    })
+    }))
 }
 
 fn local(h: jlong, f: impl FnOnce(&Player, &Receiver)) {
-    if let Some(p) = player(h) {
+    PLAYERS.run(h, |p| {
         if let Some(receiver) = p.receiver.lock().as_ref().filter(|r| r.local()) {
-            f(&p, receiver);
+            f(p, receiver);
         }
-    }
+    });
 }
 
 // Decode the whole request or none of it. Skipping a bad key could start the
@@ -91,9 +87,7 @@ fn local(h: jlong, f: impl FnOnce(&Player, &Receiver)) {
 fn ids(env: &mut JNIEnv, items: JObjectArray) -> Option<Vec<String>> {
     let len = env.get_array_length(&items).ok()?;
     (0..len).map(|i| {
-        let item = env.get_object_array_element(&items, i).ok()?;
-        let text = env.auto_local(JString::from(item));
-        let ItemKey { source, id } = crate::key_of_text(env, &text)?;
+        let ItemKey { source, id } = ItemKey::from_text(&crate::string_at(env, &items, i).ok()?);
         source.is_none().then_some(id)
     }).collect()
 }
@@ -155,7 +149,7 @@ extern "system" fn seek(h: jlong, ms: jlong) {
 /// Media3 window identities, in queue order. Local player UIDs count up from zero.
 extern "system" fn sequences(env: JNIEnv, _: JClass, h: jlong) -> jlongArray {
     nori_core::door::door_or(std::ptr::null_mut(), || {
-        let Some(p) = player(h) else { return std::ptr::null_mut() };
+        let Some(p) = PLAYERS.get(h) else { return std::ptr::null_mut() };
         let seqs = p.queue.playlist(|q| q.seqs().clone());
         let Ok(array) = env.new_long_array(seqs.len() as jint) else { return std::ptr::null_mut() };
         let mut page = [0; 256];
