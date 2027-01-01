@@ -84,7 +84,9 @@ impl Jellyfin {
             return client.queue_behind(CHANGE, &params()).await;
         }
         if let Err(e) = self.send_change(client, &write).await {
-            if !e.nothing_sent() && (!repeatable(&write) || e.outcome() == Outcome::Refused) {
+            // As on replay, a rate limit refused the play before it could count.
+            let throttled_play = matches!(write, Write::Scrobble { submission: true, .. }) && matches!(e, NetError::Http { status: 429 });
+            if !throttled_play && !e.nothing_sent() && (!repeatable(&write) || e.outcome() == Outcome::Refused) {
                 return Err(e);
             }
             self.same_session(&session)?;
@@ -452,6 +454,27 @@ mod tests {
         assert_eq!(sent[1].json, Some(json!({"ItemId":"a","PositionTicks":600_000_000}).to_string()));
         assert!(sent[2].url.ends_with("/Sessions/Playing"));
         assert!(sent[3].url.contains("/UserPlayedItems/a?"));
+    }
+
+    #[test]
+    fn a_rate_limited_play_retries_once_when_the_repeat_starts() {
+        let (c, fake) = logged_in();
+        let q = &c.core.session;
+        q.register(vec![Song { id: "a".into(), duration: 60, ..Default::default() }]);
+        // The proxy rejects both the start and the earned play at the end.
+        for _ in 0..2 { fake.answers.lock().push_back(Ok((429, vec![]))); }
+        for _ in 0..3 { fake.answer(""); }
+        block(c.scrobble(q.scrobble_track(Some(ItemKey::own("a")), TrackChange::Moved, true, 0, 10_000, 0)));
+        block(c.scrobble(q.scrobble_track(Some(ItemKey::own("a")), TrackChange::Looped, true, 60_000, 70_000, 0)));
+        block(c.scrobble(q.scrobble_track(None, TrackChange::Ended, false, 120_000, 130_000, 0)));
+        assert_eq!(c.unsent().unwrap().waiting, 0);
+        let sent = fake.sent.lock();
+        assert_eq!(sent.len(), 5);
+        assert!(sent[0].url.ends_with("/Sessions/Playing"));
+        assert!(sent[1].url.ends_with("/UserPlayedItems/a?userId=uid&datePlayed=1970-01-01T00%3A00%3A10Z"));
+        assert_eq!(sent[2].url, sent[0].url);
+        assert_eq!(sent[3].url, sent[1].url);
+        assert!(sent[4].url.ends_with("/Sessions/Playing/Stopped"));
     }
 
     #[test]
