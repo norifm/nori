@@ -198,6 +198,8 @@ const HISTORY_KEPT: usize = 200;
 struct History {
     back: Vec<(Where, Spot)>,
     ahead: Vec<(Where, Spot)>,
+    /// The last cards opened, newest last: a page shows what its card knew until it is read.
+    known: VecDeque<Card>,
 }
 
 impl History {
@@ -255,10 +257,21 @@ impl History {
         self.back.iter().rev().map(|(place, _)| place.view()).find(|v| *v != View::Page).unwrap_or(View::Home)
     }
 
-    /// Another profile: its places are not this one's.
+    fn remember_card(&mut self, card: Card) {
+        self.known.retain(|c| (c.kind, &c.id) != (card.kind, &card.id));
+        self.known.push_back(card);
+        if self.known.len() > KNOWN_CARDS {
+            self.known.pop_front();
+        }
+    }
+
+    fn known_card(&self, ask: &PageAsk) -> Option<&Card> {
+        self.known.iter().rev().find(|c| card_page(c).as_ref() == Some(ask))
+    }
+
+    /// Another profile can reuse the same IDs for different albums, artists and playlists.
     fn clear(&mut self) {
-        self.back.clear();
-        self.ahead.clear();
+        *self = Self::default();
     }
 }
 
@@ -1367,8 +1380,6 @@ pub struct App {
     /// A genre's or a decade's page shown as one of the Library's lists locked to it (`View::Albums`,
     /// `Artists` or `Songs` while this is set).
     scope: Option<Scope>,
-    /// The last cards opened, newest last: a page shows what its card knew until it is read.
-    known: VecDeque<Card>,
     /// The look worn (or fading in), and the cross-fade to it.
     look: Option<crate::look::Look>,
     fade: Fade,
@@ -2193,7 +2204,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             history: History::default(),
             page_ask: None,
             scope: None,
-            known: VecDeque::new(),
             look: None,
             fade: Fade::default(),
             tick: Timer::default(),
@@ -3791,7 +3801,6 @@ impl App {
                 self.history.clear();
                 self.compositor.end_transition();
                 // Reuse is local to one profile, even when two servers share IDs.
-                self.known.retain(|c| c.kind != 2);
                 self.lists = Lists::default();
                 self.library.clear();
                 self.stats_page = None;
@@ -4545,16 +4554,8 @@ impl App {
     /// it is read, as Android's pages do.
     fn open_card(&mut self, card: Card) {
         let Some(ask) = card_page(&card) else { return };
-        self.remember_card(card);
+        self.history.remember_card(card);
         self.open_page(ask);
-    }
-
-    fn remember_card(&mut self, card: Card) {
-        self.known.retain(|c| (c.kind, &c.id) != (card.kind, &card.id));
-        self.known.push_back(card);
-        if self.known.len() > KNOWN_CARDS {
-            self.known.pop_front();
-        }
     }
 
     fn open_page(&mut self, ask: PageAsk) {
@@ -4677,7 +4678,7 @@ impl App {
         (self.page_tint, self.page_tint_asked) = (None, None);
         self.page_colours(None);
         let notes = ui.get_page_playlist() && self.root.app.settings.in_effect(|p| p.playlist_notes);
-        if let Some(c) = self.known.iter().rev().find(|c| card_page(c).as_ref() == Some(&ask)).cloned() {
+        if let Some(c) = self.history.known_card(&ask).cloned() {
             self.show_known(&c);
             if notes {
                 ui.set_page_sub(c.playlist_note);
@@ -6957,7 +6958,7 @@ impl App {
             Some(Hit::Page) => {
                 // Record the results without briefly opening Search and requesting its browse page.
                 let Some(ask) = card_page(&card) else { return };
-                self.remember_card(card);
+                self.history.remember_card(card);
                 self.search_used();
                 let results = Where::Search(ui.get_search_query().into(), self.search_kind());
                 self.moved(results.clone());
@@ -12901,7 +12902,7 @@ fn show_about(ui: &AppWindow, a: &nori_core::pages::ArtistAbout) {
     ui.set_page_similar(cards(a.similar.iter().map(artist_card)));
 }
 
-/// The last cards opened that [`App::known`] keeps.
+/// The last cards opened that [`History::known`] keeps.
 const KNOWN_CARDS: usize = 8;
 
 /// The page card `c` opens; none for a song's.
@@ -15300,6 +15301,27 @@ pub(crate) mod tests {
         assert_eq!(history.back.last().map(|(w, _)| w.clone()), Some(artist.clone()), "the folders shown again is no step");
         history.moved(Where::View(View::Login), top, &Where::View(View::Settings));
         assert_eq!(history.back.last().map(|(w, _)| w.clone()), Some(artist.clone()), "the sign-in is not returned to");
+    }
+
+    #[test]
+    fn switching_profiles_forgets_page_headers_even_when_ids_match() {
+        let mut history = History::default();
+        for kind in [0, 1, 2] {
+            history.remember_card(Card { kind, id: "42".into(), title: "First profile".into(), ..Default::default() });
+        }
+        let pages = [
+            PageAsk::Album("42".into(), None),
+            PageAsk::Artist("42".into(), None),
+            PageAsk::Playlist("42".into(), PlaylistAt::Source { source: None }),
+        ];
+        for page in &pages {
+            assert_eq!(history.known_card(page).unwrap().title, "First profile");
+        }
+        history.clear();
+        // Direct links from a song open the page without supplying a new card.
+        for page in &pages {
+            assert!(history.known_card(page).is_none(), "{page:?}");
+        }
     }
 
     /// A page lights the tab it was opened under, however deep: a mix or an album opened from Home keeps Home.
