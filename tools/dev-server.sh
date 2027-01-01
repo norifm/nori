@@ -169,9 +169,7 @@ if curl -sf -m 2 localhost:4533/ping >/dev/null; then
 else
   [ -n "$engine" ] || { echo "neither docker nor podman is installed" >&2; exit 1; }
   "$engine" rm -f nori-navidrome >/dev/null 2>&1 || true
-  # The database in a volume of its own, not a folder shared from the host: SQLite on Docker Desktop's file
-  # sharing (a Mac) dies of a bus error mid-scan and leaves the database corrupt (tools/bgtest does the same).
-  # The volume is written as the image's own user.
+  # Keep SQLite in a Docker volume. On macOS, a shared host folder can corrupt the database mid-scan.
   "$engine" run -d --name nori-navidrome -p 4533:4533 \
     -e ND_SCANNER_SCHEDULE=@every\ 1m -e ND_LOGLEVEL=info \
     -v "$music:/music:ro" -v nori-dev-data:/data docker.io/deluan/navidrome:latest >/dev/null
