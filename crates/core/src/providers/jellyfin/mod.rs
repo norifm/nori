@@ -21,8 +21,9 @@ use crate::transport::{NetError, Transport};
 use crate::{Core, ServerInfo};
 
 pub(super) use auth::{base, first_answers};
-pub(super) use writes::queued_star_kind;
 use auth::{segment, Login};
+
+pub(super) const CHANGE: &str = "jellyfin:change";
 
 /// A Jam guest can only play with its own saved, playback-enabled session.
 pub(crate) fn own_stream_url(profile: &SavedServer, id: &str, bit_rate: u32) -> Option<String> {

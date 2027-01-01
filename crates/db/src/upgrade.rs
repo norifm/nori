@@ -13,8 +13,8 @@ fn refresh_schema(c: &Connection) -> rusqlite::Result<()> {
     c.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
 }
 
-/// Keep row numbers and retry times. Old playlist edits were JSON inside a form
-/// inside JSON. Unreadable text stays in place and is never sent as an empty form.
+/// Keep row numbers and retry times. Playlist rows and Jellyfin writes used to be
+/// JSON inside a form. Unreadable text stays in place and is never sent as an empty form.
 pub(crate) fn pending(c: &mut Connection) -> rusqlite::Result<()> {
     let current = |c: &Connection| c.column_exists(None, c"pending", c"playlist");
     if current(c)? {
@@ -38,13 +38,20 @@ pub(crate) fn pending(c: &mut Connection) -> rusqlite::Result<()> {
         let mut put = tx.prepare("UPDATE pending SET params=?2, playlist=?3 WHERE rowid=?1")?;
         while let Some(row) = rows.next()? {
             let Ok(form) = serde_json::from_slice::<Vec<(String, String)>>(row.get_ref(2)?.as_bytes()?) else { continue };
-            let (params, playlist) = if row.get_ref(1)?.as_str()? == "nori:playlistRow" {
-                let get = |key: &str| form.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
-                let (Some(id), Some(edit)) = (get("playlistId"), get("row")) else { continue };
-                let Ok(edit) = serde_json::from_str::<nori_model::RowEdit>(edit) else { continue };
-                (crate::pack(&edit)?, Some(id))
-            } else {
-                (crate::pack(&form)?, None)
+            let (params, playlist) = match row.get_ref(1)?.as_str()? {
+                "nori:playlistRow" => {
+                    let get = |key: &str| form.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+                    let (Some(id), Some(edit)) = (get("playlistId"), get("row")) else { continue };
+                    let Ok(edit) = serde_json::from_str::<nori_model::RowEdit>(edit) else { continue };
+                    (crate::pack(&edit)?, Some(id))
+                }
+                "jellyfin:change" => {
+                    let [(key, data)] = form.as_slice() else { continue };
+                    if key != "write" { continue }
+                    let Ok(write) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data) else { continue };
+                    (crate::pack(&write)?, None)
+                }
+                _ => (crate::pack(&form)?, None),
             };
             put.execute(rusqlite::params![row.get::<_, i64>(0)?, params, playlist])?;
         }

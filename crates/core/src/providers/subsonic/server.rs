@@ -12,7 +12,7 @@ use crate::db::items::{album_changes, compared, AlbumChange, Kept};
 use crate::client::{blank, pairs, Client, NetResult, Starrable, Unsent, Write};
 use crate::transport::{self, FailureKind, NetError, Outcome, Transport};
 use crate::providers::local::{SyncProgress, SyncUnit};
-use crate::providers::{LibraryState, SYNCED_AT};
+use crate::providers::{jellyfin, LibraryState, SYNCED_AT};
 use crate::{api, browse, settings, Core, IngestStats, Result, ServerConfig, ServerInfo};
 
 /// Ping timeout for the first address before falling back to the second.
@@ -67,13 +67,6 @@ impl ServerConfig {
 
 /// A queued Subsonic star or unstar identifies the kind by the parameter name alone.
 const STAR_PARAMS: [(Starrable, &str); 3] = [(Starrable::Song, "id"), (Starrable::Album, "albumId"), (Starrable::Artist, "artistId")];
-
-fn queued_star_kind(endpoint: &str, params: &[(String, String)]) -> Option<Starrable> {
-    match (endpoint, params) {
-        ("star" | "unstar", [(key, _)]) => STAR_PARAMS.into_iter().find_map(|(kind, name)| (name == key.as_str()).then_some(kind)),
-        _ => crate::providers::jellyfin::queued_star_kind(endpoint, params),
-    }
-}
 
 /// The endpoint and parameters of a write; None for a saved playlist, which Subsonic doesn't keep (its
 /// playlists are the account's own or shared).
@@ -362,10 +355,11 @@ pub(crate) struct PendingCall {
     queued_ms: i64,
 }
 
-/// What a queued write sends: an endpoint's parameters, or a playlist row's change ([`rows::ROW`]).
+/// Store the operation itself when a request depends on the current session or playlist order.
 pub enum PendingParams {
     Form(Vec<(String, String)>),
     Row { playlist: String, edit: nori_model::RowEdit },
+    Jellyfin(Write),
 }
 
 impl PendingCall {
@@ -374,10 +368,19 @@ impl PendingCall {
         Ok(())
     }
 
-    fn form(&self) -> &[(String, String)] {
+    fn deleted_playlist(&self) -> Option<&str> {
+        let PendingParams::Form(params) = &self.params else { return None };
+        deleted_playlist_id(&self.endpoint, params)
+    }
+
+    fn star_kind(&self) -> Option<Starrable> {
         match &self.params {
-            PendingParams::Form(params) => params,
-            PendingParams::Row { .. } => &[],
+            PendingParams::Jellyfin(Write::Star { kind, .. }) => Some(*kind),
+            PendingParams::Form(params) if matches!(self.endpoint.as_str(), "star" | "unstar") => {
+                let [(key, _)] = params.as_slice() else { return None };
+                STAR_PARAMS.into_iter().find_map(|(kind, name)| (name == key).then_some(kind))
+            }
+            _ => None,
         }
     }
 
@@ -418,7 +421,7 @@ pub(crate) fn delete_playlist_params(id: &str) -> Vec<u8> {
     crate::db::pack(&[("id", id)]).expect("a string pair")
 }
 
-fn deleted_playlist_id<'a>(endpoint: &str, params: &'a [(String, String)]) -> Option<&'a str> {
+pub(in crate::providers) fn deleted_playlist_id<'a>(endpoint: &str, params: &'a [(String, String)]) -> Option<&'a str> {
     match params {
         [(key, id)] if endpoint == DELETE_PLAYLIST && key == "id" => Some(id),
         _ => None,
@@ -547,6 +550,10 @@ impl Core {
         self.pending_store(rows::ROW, Some(playlist), edit)
     }
 
+    pub(in crate::providers) fn pending_jellyfin(&self, write: &Write) -> Result<i64> {
+        self.pending_store(jellyfin::CHANGE, None, write)
+    }
+
     /// Each saved play queue is complete and replaces those still waiting.
     fn pending_store(&self, endpoint: &str, playlist: Option<&str>, params: &(impl serde::Serialize + ?Sized)) -> Result<i64> {
         let mut c = self.db.lock();
@@ -607,10 +614,10 @@ impl Core {
         )?;
         let rows = st.query_map([account], |r| {
             let endpoint: String = r.get(1)?;
-            let params = if endpoint == rows::ROW {
-                PendingParams::Row { playlist: r.get(3)?, edit: crate::db::unpack(r, 2)? }
-            } else {
-                PendingParams::Form(crate::db::unpack(r, 2)?)
+            let params = match endpoint.as_str() {
+                rows::ROW => PendingParams::Row { playlist: r.get(3)?, edit: crate::db::unpack(r, 2)? },
+                jellyfin::CHANGE => PendingParams::Jellyfin(crate::db::unpack(r, 2)?),
+                _ => PendingParams::Form(crate::db::unpack(r, 2)?),
             };
             Ok(PendingCall { row_id: r.get(0)?, endpoint, params, packed: r.get(2)?, queued_ms: r.get(4)? })
         })?;
@@ -1396,7 +1403,7 @@ impl Client {
                 if self.core.server_account()? != account {
                     return Ok(refused);
                 }
-                let deletion = if let Some(id) = deleted_playlist_id(&p.endpoint, p.form()) {
+                let deletion = if let Some(id) = p.deleted_playlist() {
                     // A second client may have finished this delete while we were
                     // sending an earlier row. Never start a new delete for an old batch.
                     let Some((pending, marker)) = self.core.apply_reply(account.as_deref(), |c| {
@@ -1450,7 +1457,7 @@ impl Client {
                 } else if !caller && applied == Some(true) {
                     // A refresh while the write waited could have cached the old favorites again.
                     // The caller's own write goes through Client::write_change on return.
-                    if let Some(kind) = queued_star_kind(&p.endpoint, p.form()) {
+                    if let Some(kind) = p.star_kind() {
                         self.star_moved(kind, None)?;
                     }
                 }

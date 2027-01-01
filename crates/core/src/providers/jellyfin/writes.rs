@@ -7,23 +7,12 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::json;
 
 use super::{auth::Session, segment, Jellyfin};
-use crate::client::{Client, NetResult, Starrable, Write};
-use crate::providers::{nowhere, subsonic::{rows, server::{PendingParams, DELETE_PLAYLIST}}};
+use crate::client::{Client, NetResult, Write};
+use crate::providers::{nowhere, subsonic::{rows, server::{deleted_playlist_id, PendingParams, DELETE_PLAYLIST}}};
 use crate::transport::{HttpMethod::{Delete, Post}, NetError, Outcome};
 
-const CHANGE: &str = "jellyfin:change";
 /// 40 UUIDs plus separators fit within even a proxy's 2 KB request line.
 const APPEND: usize = 40;
-
-/// Identify a replayed favorite without decoding a whole playlist's song IDs a second time.
-pub(in crate::providers) fn queued_star_kind(endpoint: &str, params: &[(String, String)]) -> Option<Starrable> {
-    let (CHANGE, [(key, data)]) = (endpoint, params) else { return None };
-    if key != "write" { return None }
-    #[derive(serde::Deserialize)]
-    enum Change { Star { kind: Starrable } }
-    let Change::Star { kind } = serde_json::from_str(data).ok()?;
-    Some(kind)
-}
 
 fn playlist_error(e: NetError) -> NetError {
     match e {
@@ -79,7 +68,7 @@ impl Jellyfin {
             }
             _ => {}
         }
-        let queue = || client.core.pending_add(CHANGE, &[("write".into(), serde_json::to_string(&write).expect("a plain record"))]);
+        let queue = || client.core.pending_jellyfin(&write);
         if client.core.pending_any()? {
             return client.queue_behind(queue).await;
         }
@@ -94,19 +83,17 @@ impl Jellyfin {
     }
 
     pub(super) async fn retry_change(&self, client: &Client, endpoint: &str, params: &mut PendingParams) -> NetResult<()> {
-        let params = match params {
+        match params {
             PendingParams::Row { playlist, edit } => {
                 let mut tried = edit.clone();
                 let sent = self.edit_row(client, playlist, Row::Edit(&mut tried)).await.map_err(playlist_error);
                 if matches!(&sent, Err(e) if !e.nothing_sent() && e.outcome() != Outcome::Refused) {
                     *edit = tried;
                 }
-                return sent;
+                sent
             }
-            PendingParams::Form(params) => params.as_slice(),
-        };
-        match (endpoint, params) {
-            (DELETE_PLAYLIST, [(key, id)]) if key == "id" => {
+            PendingParams::Form(params) => {
+                let id = deleted_playlist_id(endpoint, params).ok_or(NetError::PlaylistChanged)?;
                 // DELETE Items also deletes media files. Verify it really is a playlist before
                 // using this endpoint, including when replaying a saved delete.
                 let session = self.write_session()?;
@@ -115,15 +102,11 @@ impl Jellyfin {
                 self.same_session(&session)?;
                 self.send(client, Delete, &format!("Items/{path}"), &[], None).await.map(drop).map_err(playlist_error)
             }
-            (CHANGE, [(key, data)]) if key == "write" => {
-                let write: Write = serde_json::from_str(data).map_err(|_| NetError::PlaylistChanged)?;
-                match self.send_change(client, &write).await {
-                    // A lost response to an append, a creation or a play cannot safely be retried.
-                    Err(e) if !repeatable(&write) && !e.nothing_sent() && e.unserved() && !matches!(e, NetError::Http { status: 429 }) => Err(NetError::LibraryUnconfirmed),
-                    result => result,
-                }
-            }
-            _ => Err(NetError::PlaylistChanged),
+            PendingParams::Jellyfin(write) => match self.send_change(client, write).await {
+                // A lost response to an append, a creation or a play cannot safely be retried.
+                Err(e) if !repeatable(write) && !e.nothing_sent() && e.unserved() && !matches!(e, NetError::Http { status: 429 }) => Err(NetError::LibraryUnconfirmed),
+                result => result,
+            },
         }
     }
 
@@ -287,7 +270,7 @@ fn repeatable(write: &Write) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::tests::block;
+    use crate::client::{tests::block, Starrable};
     use crate::menus::PlaylistEdit;
     use crate::providers::jellyfin::tests::logged_in;
     use crate::sources::PlaylistChange;
@@ -383,6 +366,29 @@ mod tests {
         assert_eq!(sent[1].json, Some(json!({"Name":"Train"}).to_string()));
         assert!(sent[3].url.ends_with("/Playlists/p/Items/b1/Move/0"));
         assert!(sent.iter().all(|e| e.method != Some(Delete)));
+    }
+
+    #[test]
+    fn an_old_jellyfin_write_replays_using_the_current_session() {
+        let dir = nori_testdir::TempDir::new("jellyfin-write");
+        let path = dir.join("nori.db").display().to_string();
+        rusqlite::Connection::open(&path).unwrap().execute_batch(r#"
+            CREATE TABLE pending(rowid INTEGER PRIMARY KEY, server TEXT, endpoint TEXT, params TEXT);
+            INSERT INTO pending VALUES
+              (1, 't', 'jellyfin:change', '[["write","{"]]'),
+              (2, 't', 'jellyfin:change', '[["write","{\"Star\":{\"kind\":\"song\",\"id\":\"a\",\"on\":true}}"]]');
+        "#).unwrap();
+        let (c, fake) = logged_in();
+        *c.core.db.lock() = crate::db::open(&path, "t").unwrap();
+        assert_eq!(c.unsent().unwrap().waiting, 1);
+        fake.answer("{}");
+        block(c.flush_pending()).unwrap();
+        let sent = fake.sent.lock();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].method, Some(Post));
+        assert!(sent[0].url.ends_with("/UserFavoriteItems/a?userId=uid"));
+        let damaged: String = c.core.db.lock().query_row("SELECT params FROM pending WHERE rowid=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(damaged, r#"[["write","{"]]"#);
     }
 
     #[test]
