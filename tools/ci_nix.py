@@ -12,9 +12,9 @@ def github(path):
     return json.loads(result.stdout)
 
 
-def dependency_archive(entry, repository):
+def dependency_archive(entry, repository, layer="deps"):
     """Only share archives produced by the Checks workflow on a master push."""
-    name = f"nix-deps-{entry['check']}-{entry['deps']}"
+    name = f"nix-{layer}-{entry['check']}-{entry[layer]}"
     try:
         artifacts = github(f"actions/artifacts?name={name}&per_page=30")
         for artifact in artifacts["artifacts"]:
@@ -84,4 +84,7 @@ if __name__ == "__main__":
     checks = plan(json.load(sys.stdin), os.environ)
     for check in checks:
         check.update(dependency_archive(check, os.environ["GITHUB_REPOSITORY"]))
+        if "ui" in check:
+            interface = dependency_archive(check, os.environ["GITHUB_REPOSITORY"], "ui")
+            check.update({f"ui_{key}": value for key, value in interface.items()})
     print(json.dumps(checks, separators=(",", ":")))

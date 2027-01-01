@@ -239,7 +239,7 @@
       checks = forAllSystems (system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          withDeps = pkgs.callPackage ./packaging/nix/check-deps.nix { };
+          withDeps = pkgs.callPackage ./packaging/nix/check-deps.nix { inherit uiCompiler; };
           # Like tools/sccache.sh, parallelize only the generated Slint crate.
           # The sandbox gets its thread budget from Nix.
           uiCompiler = pkgs.writeShellScript "nori-check-rustc" ''
@@ -257,7 +257,7 @@
           nori-cli = withDeps (self.packages.${system}.nori-cli.overrideAttrs (old: {
             env = old.env // { CARGO_PROFILE_RELEASE_OPT_LEVEL = "0"; };
           }));
-          nori-desktop = (withDeps (self.packages.${system}.nori-desktop.overrideAttrs (old: {
+          nori-desktop = withDeps (self.packages.${system}.nori-desktop.overrideAttrs (old: {
             env = old.env // { CARGO_PROFILE_RELEASE_OPT_LEVEL = "0"; };
             # Slint compiles the interface during the build. Optimize its compiler
             # without also optimizing every build script and procedural macro.
@@ -265,10 +265,7 @@
               "--config=profile.release.package.i-slint-compiler.opt-level=2"
               "--config=profile.release.package.slint-build.opt-level=2"
             ];
-          }))).overrideAttrs (old: {
-            # Apply after withDeps so the archive and the shipping package stay unchanged.
-            env = old.env // { RUSTC_WRAPPER = uiCompiler; };
-          });
+          }));
       });
 
       formatter = forAllSystems (system: nixpkgs.legacyPackages.${system}.nixfmt-tree);

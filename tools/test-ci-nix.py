@@ -11,17 +11,23 @@ import ci_nix
 class DependencyArchives(unittest.TestCase):
     def test_only_the_requested_archive_from_checks_on_master_is_shared(self):
         repository = "norifm/nori"
-        entry = dict(check="nori-desktop", deps="abc")
+        entry = dict(check="nori-desktop", deps="abc", ui="xyz")
         source = dict(id=45, head_branch="master", head_sha="sha", repository_id=1, head_repository_id=1)
         artifact = dict(name="nix-deps-nori-desktop-abc", id=67, workflow_run=source, expired=False)
         run = dict(event="push", head_branch="master", head_sha="sha", path=".github/workflows/checks.yml",
                    repository={"full_name": repository}, head_repository={"full_name": repository})
 
-        def lookup():
+        def lookup(layer="deps"):
             with patch.object(ci_nix, "github", side_effect=[{"artifacts": [artifact]}, run]):
-                return ci_nix.dependency_archive(entry, repository)
+                return ci_nix.dependency_archive(entry, repository, layer)
 
         self.assertEqual(lookup(), {"run": 45, "archive": 67})
+        with patch.dict(artifact, name="nix-ui-nori-desktop-xyz"):
+            self.assertEqual(lookup("ui"), {"run": 45, "archive": 67})
+            self.assertEqual(lookup(), {})
+            with patch.dict(run, event="pull_request"):
+                self.assertEqual(lookup("ui"), {})
+        self.assertEqual(lookup("ui"), {})
         for record, changes in [
             (artifact, dict(expired=True, name="nix-deps-nori-desktop-old", workflow_run=None)),
             (source, dict(head_branch="topic", repository_id=None, head_repository_id=2, head_sha="old")),

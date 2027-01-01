@@ -32,6 +32,7 @@ jobs:
               deps = builtins.substring 0 32 (builtins.baseNameOf package.deps.outPath);
               hash = builtins.hashString "sha256" package.drvPath;
             } // (if name == "nori-desktop" then {
+              ui = builtins.substring 0 32 (builtins.baseNameOf package.ui.outPath);
               skia = builtins.substring 0 32 (builtins.baseNameOf package.skia.outPath);
             } else {})) (builtins.attrNames checks)
           ' > "$RUNNER_TEMP/nix-checks.json"
@@ -73,9 +74,16 @@ jobs:
       - id: package
         if: "!matrix.verified && steps.cache.outputs.cache-hit != 'true'"
         run: echo "build=true" >> "$GITHUB_OUTPUT"
+      # Seed missing layers on master even if the PR already checked this package.
+      - id: layers
+        if: >-
+          steps.package.outputs.build ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+          (!matrix.archive || (matrix.ui && !matrix.ui_archive)))
+        run: echo "needed=true" >> "$GITHUB_OUTPUT"
       # Keep the large archives out of the cache shared with Gradle and Cargo.
       - id: download
-        if: steps.package.outputs.build && matrix.archive
+        if: steps.layers.outputs.needed && matrix.archive
         uses: actions/download-artifact@v8
         continue-on-error: true
         with:
@@ -85,12 +93,20 @@ jobs:
           path: ${{ runner.temp }}/nix-archive
           merge-multiple: true
           digest-mismatch: error
-      # Read existing archives during migration. Master can promote its own copy
-      # even when the merged PR already verified the package.
+      - id: download-ui
+        if: steps.package.outputs.build && matrix.ui_archive
+        uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.ui_run }}
+          artifact-ids: ${{ matrix.ui_archive }}
+          path: ${{ runner.temp }}/nix-ui
+          merge-multiple: true
+          digest-mismatch: error
+      # Read existing archives during migration.
       - id: legacy
-        if: >-
-          (steps.package.outputs.build && steps.download.outcome != 'success') ||
-          (github.event_name == 'push' && github.ref == 'refs/heads/master' && !matrix.archive)
+        if: steps.layers.outputs.needed && steps.download.outcome != 'success'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/nori-deps
@@ -101,12 +117,11 @@ jobs:
         with:
           path: ${{ runner.temp }}/nori-skia
           key: nix-skia-${{ matrix.skia }}
-          lookup-only: ${{ !steps.package.outputs.build && matrix.archive != '' }}
+          lookup-only: ${{ !steps.layers.outputs.needed }}
       - uses: actions/checkout@v7
         id: source
         if: >-
-          steps.package.outputs.build ||
-          steps.legacy.outcome == 'success' ||
+          steps.layers.outputs.needed ||
           (steps.skia.outcome == 'success' && steps.skia.outputs.cache-hit != 'true')
         with:
           persist-credentials: false
@@ -127,7 +142,7 @@ jobs:
           key: nix-skia-${{ matrix.skia }}
       - name: Restore Rust dependencies or seed the master archive
         id: dependencies
-        if: steps.source.outcome == 'success' && (steps.package.outputs.build || steps.legacy.outcome == 'success')
+        if: steps.layers.outputs.needed
         env:
           SEED: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
         run: |
@@ -148,6 +163,29 @@ jobs:
         with:
           name: nix-deps-${{ matrix.check }}-${{ matrix.deps }}
           path: ${{ runner.temp }}/nori-deps
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error
+      - name: Restore the compiled desktop interface or seed it on master
+        id: interface
+        if: matrix.ui && steps.layers.outputs.needed
+        env:
+          SEED: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+        run: |
+          if [[ '${{ steps.download-ui.outcome }}' == success ]] && nix-store --import < "$RUNNER_TEMP/nix-ui/nori-ui"; then
+            exit 0
+          fi
+          if [[ "$SEED" == true && -z '${{ matrix.ui_archive }}' ]]; then
+            out=$(nix build -L --no-link --print-out-paths "$CHECK.ui")
+            nix-store --export "$out" > "$RUNNER_TEMP/nori-ui"
+            echo "upload=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: steps.interface.outputs.upload == 'true'
+        continue-on-error: true
+        with:
+          name: nix-ui-${{ matrix.check }}-${{ matrix.ui }}
+          path: ${{ runner.temp }}/nori-ui
           retention-days: 30
           compression-level: 0
           if-no-files-found: error

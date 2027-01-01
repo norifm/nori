@@ -151,8 +151,10 @@ It reuses a result only when GitHub confirms the same repository, PR head, succe
 run and matching package. A cache miss with no matching result builds the package from source.
 A manual run builds every package. The checks skip release optimization for both clients.
 Master keeps Skia in the Actions cache and uploads each client's compiled Cargo dependencies
-as a separate artifact. Only Checks pushes to master can seed these artifacts. The check
-still builds the workspace crates from the real sources and tests the installed commands.
+as a separate artifact. A third artifact holds the desktop interface compiled from the real
+Slint sources and fonts. Changes to other workspace code can reuse it. Only Checks pushes
+to master can seed these artifacts. The package check still builds the clients from source
+and tests the installed commands.
 The Rust jobs run Cargo integration tests, so changes under `crates/*/tests/` leave the two Nix
 packages unchanged. To build both packages locally, run `nix flake check`.
 
