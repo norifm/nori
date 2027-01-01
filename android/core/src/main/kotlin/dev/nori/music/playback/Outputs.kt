@@ -91,7 +91,9 @@ class Outputs(
         // Refused when the permission is taken back meanwhile.
         return try {
             adapter.bondedDevices.orEmpty().mapNotNull { d ->
-                val output = attached.firstOrNull { it.address.equals(d.address, ignoreCase = true) }
+                // A headset can expose more than one output at the same address.
+                val output = attached.asSequence().filter { it.address.equals(d.address, ignoreCase = true) }
+                    .maxByOrNull { it.id == route?.id }
                 PairedDevice(
                     output?.productName?.toString() ?: d.name.orEmpty(),
                     d.alias ?: return@mapNotNull null,
