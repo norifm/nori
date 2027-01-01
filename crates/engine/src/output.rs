@@ -2677,6 +2677,31 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_pacer_waits_for_the_limiters_last_frames() {
+        use nori_player::engine::Downstream;
+        use nori_player::pipeline::{ChainSettings, Sink, Sound};
+        let feed = Arc::new(parking_lot::Mutex::new(None));
+        let track = RingTrack::new(Box::new(Hand(feed.clone(), Arc::default(), Arc::default())));
+        let settings = ChainSettings { sound: Sound { limiter: true, ..Sound::default() }, ..ChainSettings::default() };
+        let mut sink = Sink::new(nori_player::burst::BUFFER_US, settings, track);
+        sink.configure(Format { rate: 48_000, ..F });
+        assert!(sink.handle_buffer(&pcm(&[1000; 480]), 0, 0).0);
+        let mut pacer = crate::wav::Pacer::new(feed.lock().take().unwrap(), None, false, 1.0).unwrap();
+
+        // Let the output pull between reaching the end and writing the limiter's tail.
+        let capacity = sink.capacity_us;
+        sink.capacity_us = 0;
+        sink.end_of_stream();
+        assert!(sink.pending());
+        assert!(!pacer.pull().unwrap().finished);
+        sink.capacity_us = capacity;
+        assert!(sink.fill());
+        let frames = sink.track.queued_bytes() / F.frame_bytes();
+        assert!(pacer.pull().unwrap().finished);
+        assert_eq!(pacer.frames(), frames as u64);
+    }
+
+    #[test]
     fn changes_keep_the_ring() {
         // A sound change between a new stream's announcement and its first buffer (the ring full) has
         // nothing of that stream to make again: what the ring holds of the one before plays on, whole.

@@ -148,10 +148,14 @@ impl Pacer {
     pub fn pull(&mut self) -> io::Result<Pulled> {
         self.due_ns += self.period_ns;
         let waits = self.feed.engine_waits();
-        if !self.started && self.feed.available() < PERIOD {
-            return Ok(Pulled { woke_engine: false, finished: false });
+        if !self.started {
+            // A seek near the end can leave less than one period and no more music coming.
+            let ready = self.feed.available();
+            if ready == 0 || (ready < PERIOD && !self.feed.ending()) {
+                return Ok(Pulled { woke_engine: false, finished: false });
+            }
+            self.started = true;
         }
-        self.started = true;
         let channels = self.feed.format().channels;
         let got = if self.float { self.feed.pull(&mut self.floats) } else { self.feed.pull_i16(&mut self.block) };
         let finished = self.feed.finished();
@@ -295,6 +299,23 @@ mod tests {
     use crate::output::RingTrack;
     use nori_player::pcm::{Encoding, Format};
     use nori_player::pipeline::Track;
+
+    #[test]
+    fn pcm_sink_plays_a_short_tail_after_a_seek_before_the_first_pull() {
+        let (send, received) = std::sync::mpsc::sync_channel(1);
+        let format = OutputFormat { rate: 48_000, channels: 2, bits: 0 };
+        let output = WavOutput::pcm(format, move |samples| {
+            let _ = send.try_send((samples.len(), samples.first().copied()));
+        });
+        let mut track = RingTrack::new(Box::new(output));
+        track.open(Format { rate: 48_000, channels: 2, encoding: Encoding::Pcm16 });
+        track.write(&[0; PERIOD * 4], Encoding::Pcm16, PERIOD as f64 / 48.0);
+        track.flush();
+        track.write(&4096i16.to_le_bytes().repeat(480 * 2), Encoding::Pcm16, 10.0);
+        track.ends(true);
+        track.play();
+        assert_eq!(received.recv_timeout(nori_testdir::STUCK).unwrap(), (480 * 2, Some(4096)));
+    }
 
     #[test]
     fn pcm_sink_receives_stereo_from_a_mono_song() {

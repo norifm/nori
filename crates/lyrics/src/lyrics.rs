@@ -459,6 +459,19 @@ mod tests {
         assert!(clock.timing().backing_sung(0, 15_000) > 0.0);
         let two = crate::look::clock_on(&from_lrc(cases[1].1), 0);
         assert_eq!((two.timing().frame(12_700).active, two.timing().held(12_700)), (1, 1));
+
+        // The previous word ends exactly when two leads enter. A paused seek gets no later frame.
+        let mut duet = from_lrc("[00:01.00]<00:01.00>One<00:02.00>\n[00:02.00]<00:02.00>Two<00:02.30>\n[00:02.00]<00:02.00>Three<00:03.00>");
+        crate::voices::arrange(&mut duet);
+        duet.timing = nori_model::LyricsTiming::Yours { ms: 150, automatic: None };
+        for sweep in [false, true] {
+            let clock = crate::look::clock_on(&duet, 0);
+            assert_eq!(clock.tap(2), 1_850);
+            assert_eq!((clock.shown().active, clock.held()), (2, 1));
+            let landed = clock.advance(1_800, sweep, false, false);
+            assert_eq!((landed.frame.active, clock.held()), (2, 1));
+            assert_eq!((clock.timing().held(2_299), clock.timing().held(2_300)), (1, 0));
+        }
     }
 
     /// Enhanced LRC names its singers before the words, some with a space.

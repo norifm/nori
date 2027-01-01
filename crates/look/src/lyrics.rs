@@ -281,7 +281,7 @@ impl LyricTiming {
             .collect();
         // When the words of each line are sung.
         let sung_by = |i: usize| words[spans[i].all()].iter().map(|w| w.end_ms).max();
-        // Switch times strictly increase. Filled word by word, a line is left only once its last word is
+        // Switch times stay in order. Filled word by word, a line is left only once its last word is
         // sung (by the next line's start at the latest), so a quick change does not rush that word.
         let mut switch_at: Vec<i64> = Vec::with_capacity(n);
         for i in 0..n {
@@ -294,14 +294,18 @@ impl LyricTiming {
             if let Some(end) = i.checked_sub(1).filter(|_| word_timed).and_then(sung_by) {
                 at = at.max(end.min(starts[i]));
             }
-            switch_at.push(if i == 0 { at } else { at.max(switch_at[i - 1] + 1) });
+            // A seek to a shared start must light every voice even while paused.
+            if i > 0 {
+                at = at.max(switch_at[i - 1] + i64::from(starts[i] != starts[i - 1]));
+            }
+            switch_at.push(at);
         }
         let held_until: Vec<i64> = (0..n)
             .map(|i| {
                 let Some(&next) = starts.get(i + 1).filter(|_| spans[i].len > 0) else { return 0 };
                 // Words that are not timed end where they were guessed to.
                 let end = sung_by(i).filter(|_| word_timed).unwrap_or(ends[i]);
-                if end > next.saturating_add(TOGETHER_MS) { end } else { 0 }
+                if end >= next.saturating_add(TOGETHER_MS) { end } else { 0 }
             })
             .collect();
         // The last line is over at its end (given or LAST_LINE_MS), after its words stop animating, and
@@ -350,11 +354,13 @@ impl LyricTiming {
         if !self.synced || self.over(t) {
             return 0;
         }
-        let lit = (self.line_at(t) + 1) as usize;
-        let Some(start) = lit.checked_sub(1).and_then(|line| self.starts.start_ms(line)) else { return 0 };
+        let lit = self.line_at(t) as usize;
+        let Some(start) = self.starts.start_ms(lit) else { return 0 };
         // Over as the lit line begins, they are let go with the one before it.
         let past = start.saturating_add(TOGETHER_MS);
-        (1..=MOST_HELD).filter(|k| lit > *k && self.held_until[lit - 1 - k] > past.max(t)).fold(0, |bits, k| bits | 1 << (k - 1))
+        self.held_until[..lit].iter().rev().take(MOST_HELD).enumerate()
+            .filter(|&(_, &end)| end >= past && end > t)
+            .fold(0, |bits, (k, _)| bits | 1 << k)
     }
 
     fn held_lines(&self, t: i64) -> impl Iterator<Item = usize> + use<> {
