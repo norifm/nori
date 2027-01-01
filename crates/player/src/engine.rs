@@ -2033,11 +2033,6 @@ impl TransitionEngine {
                 }
                 self.flight.skip_left = 0;
                 self.enter_incoming(&p, late);
-                if delayed {
-                    // Start the silent lead on the same clock as the first looped
-                    // sample in mix_sung, or the bar jumps back by all the repeats.
-                    self.flight.lead_at_us -= self.flight.repeat.map_or(0, |r| span_us(r.left, r.pace, out));
-                }
                 let pickup = std::cell::Cell::from_mut(&mut self.flight.pickup_render);
                 host.mix_step(from, Step::Mixing { plan: &p.mixer, late_ms: late / 1000, pickup });
                 let left = self.flight.held_from_us.zip(down.position_us(false)).map(|(from, at)| from - at);
@@ -2176,7 +2171,9 @@ impl TransitionEngine {
         self.flight.skip_left = skip_frames as usize * s_fmt.frame_bytes();
         let lead_frames = ((m.in_delay_ms * 1000 - late).max(0) * out.rate as i64 / 1_000_000) as usize;
         self.flight.lead_left = lead_frames * out.frame_bytes();
-        self.flight.lead_at_us = p.in_skip_us() - out.us(self.flight.lead_left);
+        // Start on the same clock as mix_sung, counting only repeats that still fit.
+        let looped_us = self.flight.repeat.map_or(0, |r| span_us(r.left, r.pace, out));
+        self.flight.lead_at_us = p.in_skip_us() - out.us(self.flight.lead_left) - looped_us;
     }
 
     /// Mixes the incoming deck's silence before its first sample into the ending, a piece at a time as the output
@@ -4182,6 +4179,26 @@ mod tests {
         feed(&mut e, &mut d, &mut h, &tone(4_000, 1.0), 8_000_000);
         assert!(e.play_to_end_of_stream(&mut d, &mut h));
         assert_eq!(d.samples().len(), FMT.bytes(7_100_000) / 2);
+    }
+
+    #[test]
+    fn a_short_file_keeps_the_lead_on_the_clock_of_the_remaining_repeats() {
+        let (mut e, mut d, mut h) = (TransitionEngine::new(), Down::default(), Host_::default());
+        let mut p = pickup_plan(3);
+        p.mixer.in_delay_ms = 500;
+        p.mixer.in_fade_start_ms = 500;
+        h.plans.insert("a".into(), p);
+        e.configure(&mut d, &mut h, stream("a", FMT));
+        // Only six of the planned seven seconds remain. Two repeats fit after the lead.
+        feed(&mut e, &mut d, &mut h, &tone(0, 7.0), 0);
+        d.taken.clear();
+        e.configure(&mut d, &mut h, stream("b", FMT));
+        e.handle_discontinuity(&mut d, &mut h);
+        e.set_output_stream_offset_us(7_000_000);
+        feed(&mut e, &mut d, &mut h, &tone(4_000, 4.0), 7_000_000);
+        assert!(e.play_to_end_of_stream(&mut d, &mut h));
+        assert_eq!(d.taken[0].1, 7_000_000 - 500_000 - 2 * 1_600_000);
+        assert!(d.taken.windows(2).all(|w| w[0].1 <= w[1].1));
     }
 
     #[test]

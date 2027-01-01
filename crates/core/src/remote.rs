@@ -2192,9 +2192,13 @@ impl Mirrored {
         let at = if rev == st.rev {
             rows.iter().position(|r| Some(r.index) == st.index)
         } else {
-            // From before an edit: the song playing, where it stood closest to where it is now.
+            // A held move can put another copy at the reported turn. Prefer the entry heard,
+            // keeping the nearest copy as a fallback for older players and replaced entries.
             st.entries.iter().chain(self.pages.iter().flatten()).find(|e| Some(e.index) == st.index).and_then(|now| {
-                rows.iter().enumerate().filter(|(_, r)| r.song.id == now.id && r.song.source == now.source).map(|(k, _)| k).min_by_key(|k| k.abs_diff(now.turn as usize))
+                rows.iter().enumerate()
+                    .filter(|(_, r)| r.song.id == now.id && r.song.source == now.source)
+                    .min_by_key(|(k, r)| (r.sequence != now.sequence, k.abs_diff(now.turn as usize)))
+                    .map(|(k, _)| k)
             })
         };
         let mirror = Mirror {
@@ -3490,7 +3494,8 @@ impl Remote {
             if stays {
                 return self.refused_by(d, Refusal::JamStaysHere);
             }
-            let connects = !cast && { let i = self.inner.lock(); i.apart.has(d) && i.devices.plays(d) };
+            // A jam hosted here moves with its queue, even to a device left playing.
+            let connects = !cast && { let i = self.inner.lock(); i.host.is_none() && i.apart.has(d) && i.devices.plays(d) };
             // First, for the profile it has open to find it when that opens here.
             self.choose_apart(d, false);
             if self.switch_first(d, AfterSwitch::Pick { cast }) {
@@ -5939,7 +5944,7 @@ impl Remote {
         let weak = Arc::downgrade(self);
         door.asked_first(move || {
             if let Some(r) = weak.upgrade() {
-                r.freshen();
+                r.freshen(&mut r.inner.lock());
             }
         });
         // My devices' profile sync comes through it too.
@@ -7455,14 +7460,13 @@ impl Remote {
     }
 
     /// Makes this device's state as it is now, if the player changed while nobody read it.
-    fn freshen(&self) {
-        let mut i = self.inner.lock();
+    fn freshen(&self, i: &mut Inner) {
         if !std::mem::take(&mut i.stale) {
             return;
         }
-        let state = self.state_now(&i);
+        let state = self.state_now(i);
         if i.unsaid || !i.published.as_ref().is_some_and(|(last, _)| same_but_time(last, &state)) {
-            self.renew(&mut i, state);
+            self.renew(i, state);
         }
     }
 
@@ -7549,9 +7553,9 @@ impl Remote {
     /// Tells `to` (a group id), or every device with this profile open, who this device is: with its
     /// state as last published while it serves. `ask`: the others that serve say theirs back.
     fn say_here(&self, to: Option<String>, ask: bool) {
-        self.freshen();
         let me = self.member();
         let mut i = self.inner.lock();
+        self.freshen(&mut i);
         let state = i.published.as_ref().filter(|_| i.serving).map(|(s, _)| self.published_state(DeviceState { library: i.library.clone(), ..s.clone() }));
         if let (Some(device), Some(s)) = (&to, &state) {
             if !i.routes.values().any(|d| d == device) {
@@ -7745,10 +7749,6 @@ impl Remote {
                 _ => {}
             }
         }
-        // Whether its introduction told a newcomer enough is judged by the state as it is now.
-        if matches!(said, GroupSaid::Here { .. }) {
-            self.freshen();
-        }
         let mut command = None;
         let mut greeting = None;
         let mut answered = None;
@@ -7792,6 +7792,9 @@ impl Remote {
                     }
                     returned = i.catalogs.announce(&device, catalogs);
                     i.catalogs.reached_at(&device, String::new(), Vec::new());
+                    // Refresh and register the reader under one lock so no update can be
+                    // deferred between checking the introduction and opening the route.
+                    self.freshen(&mut i);
                     again = i.reconnected(&member.id, &device, received);
                     if again.is_none() {
                         i.away.remove(&member.id);
@@ -8891,9 +8894,9 @@ mod tests {
             remote.clone().played(Playing { playing: true, volume: Some(volume), ..Default::default() });
         }
         assert_eq!((volume(), seq()), (None, 0), "nobody there: nothing made");
-        remote.freshen();
+        remote.freshen(&mut remote.inner.lock());
         assert_eq!((volume(), seq()), (Some(49), 1), "asked, it is as it is now");
-        remote.freshen();
+        remote.freshen(&mut remote.inner.lock());
         assert_eq!(seq(), 1, "nothing changed since");
         followed(&remote);
         remote.clone().played(Playing { playing: true, volume: Some(7), ..Default::default() });
@@ -9649,7 +9652,7 @@ mod tests {
         for volume in [Some(80), Some(0), None] {
             remote.clone().volume_changed(volume);
             remote.clone().played_read(|last| Playing { playing: true, volume: last, ..Default::default() });
-            remote.freshen();
+            remote.freshen(&mut remote.inner.lock());
             assert_eq!(remote.inner.lock().published.as_ref().unwrap().0.volume, volume);
         }
         remote.stop();
@@ -10265,6 +10268,45 @@ mod tests {
         assert_eq!(m.placed(8, Op::Move { from: 20, to: 10, rev: 1 }), None);
         m.page(2, 41, rows(&twice)[41..].to_vec(), None, None, 0);
         assert_eq!(m.released(), [(8, None)], "do not guess which copy to move");
+    }
+
+    #[test]
+    fn two_played_songs_moved_back_keep_the_playing_copy_marked() {
+        for shuffle in [false, true] {
+            let mut rows: Vec<_> = (0..300).map(|turn| Entry {
+                index: if shuffle { 299 - turn } else { turn }, turn, sequence: Some(u64::from(turn) + 1),
+                id: format!("s{turn}"), ..Default::default()
+            }).collect();
+            rows[1].id = "s2".into();
+            let state = |rows: &[Entry], rev, at: usize| DeviceState {
+                instance: Some(1), seq: rev, rev, shuffle, index: Some(rows[at].index), playing: true,
+                len: 300, entries: rows[..41].to_vec(), ..Default::default()
+            };
+            let mut m = Mirrored::new("desk".into(), 0);
+            m.heard(&state(&rows, 1, 2), 0, "me", None);
+            m.page(1, 41, rows[41..].to_vec(), None, None, 0);
+
+            // Drop both played rows just after the second copy of s2, before the first answer.
+            let drag = |from: usize| Op::Move { from: rows[from].index, to: rows[2].index, rev: 1 };
+            let first = m.placed(1, drag(0)).unwrap();
+            m.foresee(1, &first, 0);
+            assert_eq!(m.placed(2, drag(1)), None);
+
+            // The player has applied only the first move. Its current turn is now 1, where
+            // the controller already shows the other copy while it waits for the pages.
+            rows[..3].rotate_left(1);
+            for (turn, row) in rows[..3].iter_mut().enumerate() {
+                row.turn = turn as u32;
+                if !shuffle {
+                    row.index = row.turn;
+                }
+            }
+            m.heard(&state(&rows, 2, 1), 0, "me", None);
+            assert!(m.released().is_empty());
+            let (view, shown) = m.view("Desk".into(), DeviceKind::Desktop, None).unwrap();
+            assert_eq!((shown[0].sequence, shown[1].sequence), (Some(3), Some(2)));
+            assert_eq!((view.at, view.next), (Some(0), Some(1)));
+        }
     }
 
     #[test]

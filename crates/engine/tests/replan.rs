@@ -39,6 +39,7 @@ struct Rig {
     engine: common::Running,
     core: Arc<Core>,
     time: Stepper<Pull>,
+    card: Card,
     /// The mixes out said by [`Event::Mixes`], in order.
     mix_outs: Arc<Mutex<Vec<Option<MixSpan>>>>,
     /// Each queued song's length in seconds.
@@ -93,7 +94,7 @@ impl Rig {
         };
         let engine = common::Running(Engine::start_on(library, CoreApp::new(core.session.clone(), analyses), CoreQueue(core.session.clone()), Box::new(card.clone()), None, Config { memory_mb: 128, settings: settings(&prefs, Default::default()), ..Config::default() }, clock.clone(), tell));
         engine.queue_changed();
-        Rig { engine, core, time: Stepper::new(clock, card.pull.clone()), mix_outs, secs, _dir: dir }
+        Rig { engine, core, time: Stepper::new(clock, card.pull.clone()), card, mix_outs, secs, _dir: dir }
     }
 
     /// Stores the analysis of each of `ids`, queued in that order, as if measured before.
@@ -562,6 +563,41 @@ fn going_back_in_a_song_shows_no_mix_into_it() {
             false
         });
         assert!(rig.engine.status().position_ms < 10_000, "{:?}", rig.engine.status());
+    }
+}
+
+#[test]
+fn seeking_a_paused_mix_leaves_the_live_view_and_plays_the_shown_entry() {
+    use nori_core::mix_view::MixPage;
+    let ids = ["outgoing", "incoming"];
+    for index in [0, 1] {
+        let rig = Rig::new("replan-paused-mix", &ids, false).measured(&ids);
+        rig.engine.play_at(0, 20_000);
+        assert!(rig.until(SECS as u64, |r| {
+            let s = r.engine.status();
+            s.index == Some(index) && s.mix_clock().is_some()
+        }));
+        rig.engine.release_now();
+        assert!(rig.until(5, |r| r.engine.status().releases > 0));
+        let paused = rig.engine.status();
+        assert_eq!(paused.index, Some(index));
+        assert!(paused.mix_clock().is_some());
+        rig.engine.seek(3_000);
+        assert!(rig.until(5, |r| r.engine.status().mix_clock().is_none()), "{:?}", rig.engine.status());
+        let s = rig.engine.status();
+        assert_eq!((s.index, s.seq, s.position_ms), (Some(index), paused.seq, 3_000));
+        assert_eq!((s.mixing, s.mix_from, s.mix_position_ms, s.mix_in_ms), (false, None, 0, None));
+        assert_eq!(s.mix_out, paused.mix_out);
+        let from = s.mix_clock().map(|(i, _)| i as u32);
+        let screen = rig.core.session.mix_screen(index as u32, None, s.mix_out.is_some(), from).unwrap();
+        assert_eq!((Some(screen.seq), screen.page), (paused.seq, MixPage::Analysis));
+
+        rig.card.heard.lock().clear();
+        rig.engine.play();
+        assert!(rig.until(5, |r| r.card.secs() >= 2.0));
+        assert_eq!(rig.engine.status().seq, paused.seq);
+        let hz = rig.card.last_second_hz();
+        assert!((hz - (220.0 + index as f64 * 30.0)).abs() < 2.0, "entry {index} played {hz} Hz");
     }
 }
 

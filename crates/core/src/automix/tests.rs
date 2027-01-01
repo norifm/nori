@@ -106,6 +106,8 @@ fn what_the_model_read_stays() {
 /// The loudness by itself is what a whole analysis finds, and counts until either is out of date.
 #[test]
 fn loudness_alone_is_the_analysis_loudness() {
+    use nori_player::gain::{GainMode, GainPrefs};
+
     let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
     let id = ItemKey::own("s");
     let song = Synth::new(120.0);
@@ -119,7 +121,10 @@ fn loudness_alone_is_the_analysis_loudness() {
     let light = || hear(AnalysisStream::loudness(song.rate, 2, 0));
     let register = |ms: i64| core.session.register(vec![crate::Song { id: id.id.clone(), duration: (ms / 1000) as u32, ..Default::default() }]);
     let missing = || !core.loudness_missing(vec![id.clone()]).unwrap().is_empty();
+    let prefs = GainPrefs { mode: GainMode::Auto, target_lufs: -18.0 };
+    let gain = || core.session.queue_gain(None, Some(id.clone()), None, &prefs, false, false);
     register(ms);
+    let fallback = gain();
     assert!(missing());
     assert!(core.loudness_finish_whole(&id, light(), ms).unwrap());
     let alone = core.session.loudness(&id).expect("leveled by it");
@@ -127,14 +132,25 @@ fn loudness_alone_is_the_analysis_loudness() {
     assert_eq!(core.analysis_missing(vec![id.clone()]).unwrap(), std::slice::from_ref(&id), "all else is still to be measured");
     register(ms * 2);
     assert!(missing(), "of a recording of another length");
+    assert_eq!(core.session.loudness(&id), None);
+    assert_eq!(gain(), fallback, "do not level the replacement with the old recording");
     assert!(!core.loudness_finish_whole(&id, light(), ms * 2).unwrap(), "nor is part of a song stored");
     register(ms);
 
     let whole = core.analysis_finish_whole(&id, hear(AnalysisStream::new(song.rate, 2, 0)), ms).unwrap().unwrap();
     assert_eq!(core.session.loudness(&id), Some(alone), "to the bit");
     assert!(!missing());
+    // A replacement measured only for leveling must not mask the original when it returns.
+    register(ms * 2);
+    put_loudness(&core.db.lock(), &id.id, ms * 2, -40.0).unwrap();
+    assert_ne!(core.session.loudness(&id).unwrap(), alone);
+    assert_ne!(gain(), fallback);
+    register(ms);
+    assert!(!missing());
+    assert_eq!(core.session.loudness(&id), Some(alone));
     core.analysis_store(TrackAnalysis { analysis_version: 38, ..whole.track }).unwrap();
     assert!(missing(), "an analysis from before an update");
+    assert_eq!(core.session.loudness(&id), None);
 }
 
 /// A song decoded again for its ends takes the analysis stored, unless that is out of date or of another recording.
