@@ -313,29 +313,44 @@ private struct RoutePicker: UIViewRepresentable {
     var panel: Player.Panel?
 }
 
-/// A single detent keeps the header and footer in place as devices arrive or the Jam page changes.
-struct PlaybackSheet<Content: View>: View {
+/// A sheet as tall as its page. Only the content scrolls, and only once the screen has no more room for it.
+struct PlaybackSheet<Content: View, Footer: View>: View {
     let title: String
     var back: (() -> Void)?
     @ViewBuilder let content: Content
+    @ViewBuilder let footer: Footer
     @Environment(\.dismiss) private var dismiss
+    @State private var head: CGFloat = 58
+    @State private var page: CGFloat = 320
+    @State private var foot: CGFloat = 0
 
     var body: some View {
         let look = Theme.shared.look
         VStack(spacing: 0) {
-            Capsule().fill(look.line).frame(width: 36, height: 4).padding(.top, 10)
-            HStack(spacing: 0) {
-                if let back { GlyphButton(glyph: Iconoir.navArrowLeft, label: Say.setupBack, size: 21, action: back) }
-                Text(title).type(19, .semibold, most: 28).tracking(-0.2).lineLimit(2).accessibilityAddTraits(.isHeader)
-                    .padding(.leading, back == nil ? Space.gutter - Space.tight : 0)
-                Spacer(minLength: Space.tight)
-                GlyphButton(glyph: Iconoir.xmark, label: Say.close, size: 20, quiet: true) { dismiss() }
+            VStack(spacing: 0) {
+                Capsule().fill(look.line).frame(width: 36, height: 4).padding(.top, 10)
+                HStack(spacing: 0) {
+                    if let back { GlyphButton(glyph: Iconoir.navArrowLeft, label: Say.setupBack, size: 21, action: back) }
+                    Text(title).type(19, .semibold, most: 28).tracking(-0.2).lineLimit(2).accessibilityAddTraits(.isHeader)
+                        .padding(.leading, back == nil ? Space.gutter - Space.tight : 0)
+                    Spacer(minLength: Space.tight)
+                    GlyphButton(glyph: Iconoir.xmark, label: Say.close, size: 20, quiet: true) { dismiss() }
+                }
+                .padding(.horizontal, Space.tight)
             }
-            .padding(.horizontal, Space.tight)
-            content
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { head = $0 }
+            ScrollView {
+                VStack(spacing: 0) { content }.frame(maxWidth: .infinity)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { page = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            // Another page starts at its top.
+            .id(title)
+            VStack(spacing: 0) { footer }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { foot = $0 }
         }
         .padding(.bottom, Space.tight)
-        .presentationDetents([.height(420)])
+        .sheetHeight(head + page + foot + Space.tight)
         .presentationDragIndicator(.hidden)
         .sheetDepth()
         .presentationCornerRadius(Radius.sheet)
@@ -343,6 +358,12 @@ struct PlaybackSheet<Content: View>: View {
         .environment(\.inSheet, true)
         .environment(\.colorScheme, look.dark ? .dark : .light)
         .wearing(look)
+    }
+}
+
+extension PlaybackSheet where Footer == EmptyView {
+    init(title: String, back: (() -> Void)? = nil, @ViewBuilder content: () -> Content) {
+        self.init(title: title, back: back, content: content, footer: { EmptyView() })
     }
 }
 
@@ -393,27 +414,23 @@ struct DevicesSheet: View {
                 PlaybackSheet(title: opened.name, back: { page = nil }) { devicePage(opened) }
             } else {
                 PlaybackSheet(title: now.jam ? L("On this device") : L("Playing on")) {
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(rows) { output in
-                                if output.local && output.active { speakers(output) } else { place(output) }
+                    ForEach(rows) { output in
+                        if output.local && output.active { speakers(output) } else { place(output) }
+                    }
+                    .padding(.horizontal, Space.gutter - Space.groupInset)
+                    if !now.jam {
+                        PluginDevices()
+                        if !hosted.on, showJam,
+                           let nearby = sync.jams.first, let link = nearby["link"] as? String {
+                            HStack {
+                                PlaceRow(title: Say.nearbyJam(nearby["host"] as? String ?? ""), glyph: Iconoir.community, detail: joining == link ? Say.joining : nil) { join(link) }
+                                Button(L("Join")) { join(link) }.padding(.trailing, Space.groupInset)
                             }
                             .padding(.horizontal, Space.gutter - Space.groupInset)
-                            if !now.jam {
-                                PluginDevices()
-                                if !hosted.on, showJam,
-                                   let nearby = sync.jams.first, let link = nearby["link"] as? String {
-                                    HStack {
-                                        PlaceRow(title: Say.nearbyJam(nearby["host"] as? String ?? ""), glyph: Iconoir.community, detail: joining == link ? Say.joining : nil) { join(link) }
-                                        Button(L("Join")) { join(link) }.padding(.trailing, Space.groupInset)
-                                    }
-                                    .padding(.horizontal, Space.gutter - Space.groupInset)
-                                }
-                            }
-                            if let failed { Text(failed).type(15).foregroundStyle(Color.wrong).padding(Space.groupInset) }
                         }
                     }
-                    .scrollBounceBehavior(.basedOnSize)
+                    if let failed { Text(failed).type(15).foregroundStyle(Color.wrong).padding(Space.groupInset) }
+                } footer: {
                     if !now.jam {
                         let pair = snapshot["pair"] as? Bool == true && sync.devices.isEmpty
                         PlaceRow(title: pair ? Say.syncPair : L("Manage devices"), glyph: pair ? Iconoir.plus : Iconoir.settings, chevron: true) {
@@ -453,33 +470,30 @@ struct DevicesSheet: View {
 
     /// Another device's page: what plays there, and leaving it or controlling it.
     private func devicePage(_ output: OutputPlace) -> some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                HStack(spacing: Space.groupInset) {
-                    Cover(id: output.text("cover"), side: 52)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(output.text("title")).type(16, .semibold).foregroundStyle(look.text).lineLimit(1)
-                        Text(output.text("artist")).type(13).foregroundStyle(look.soft).lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
+        VStack(spacing: 0) {
+            HStack(spacing: Space.groupInset) {
+                Cover(id: output.text("cover"), side: 52)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(output.text("title")).type(16, .semibold).foregroundStyle(look.text).lineLimit(1)
+                    Text(output.text("artist")).type(13).foregroundStyle(look.soft).lineLimit(1)
                 }
-                .padding(.horizontal, Space.groupInset).padding(.top, 6).padding(.bottom, 10)
-                .accessibilityElement(children: .combine)
-                if output.page == "Disconnect" {
-                    PlaceRow(title: Say.disconnect, glyph: Iconoir.linkSlash, detail: Say.disconnectDetail(playing: output.playing)) {
-                        nori_ios_remote_disconnect(output.text("id"))
-                        page = nil
-                    }
-                } else {
-                    PlaceRow(title: Say.connect, glyph: Iconoir.link, detail: Say.connectDetail) {
-                        nori_ios_remote_connect(output.text("id"))
-                        page = nil
-                    }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Space.groupInset).padding(.top, 6).padding(.bottom, 10)
+            .accessibilityElement(children: .combine)
+            if output.page == "Disconnect" {
+                PlaceRow(title: Say.disconnect, glyph: Iconoir.linkSlash, detail: Say.disconnectDetail(playing: output.playing)) {
+                    nori_ios_remote_disconnect(output.text("id"))
+                    page = nil
+                }
+            } else {
+                PlaceRow(title: Say.connect, glyph: Iconoir.link, detail: Say.connectDetail) {
+                    nori_ios_remote_connect(output.text("id"))
+                    page = nil
                 }
             }
-            .padding(.horizontal, Space.gutter - Space.groupInset)
         }
-        .scrollBounceBehavior(.basedOnSize)
+        .padding(.horizontal, Space.gutter - Space.groupInset)
     }
 
     /// This iPhone while it plays: a tap opens the system's outputs.

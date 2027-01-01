@@ -225,17 +225,13 @@ struct JamSheet: View {
 
     var body: some View {
         PlaybackSheet(title: title, back: inviting ? { inviting = false } : back) {
-            ScrollView {
-                switch inviting ? .invite : way {
-                case .start: JamStartPage()
-                case .invite: JamInvite()
-                case .guest: GuestPeople()
-                case .join: JamJoin()
-                case .people: JamDetails { inviting = true }
-                }
+            switch inviting ? .invite : way {
+            case .start: JamStartPage()
+            case .invite: JamInvite()
+            case .guest: GuestPeople()
+            case .join: JamJoin()
+            case .people: JamDetails { inviting = true }
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .id(inviting)
         }
     }
 }

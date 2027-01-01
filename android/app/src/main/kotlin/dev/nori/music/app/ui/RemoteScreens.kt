@@ -190,7 +190,7 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
         val tallest = with(density) { (window - statusBarRoom.getTop(density) - gestureBarRoom.getBottom(density)).toDp() } - SHEET_ROOM
         val paper = MaterialTheme.colorScheme.surfaceContainer
         androidx.compose.animation.AnimatedContent(
-            showing, Modifier.windowInsetsPadding(gestureBarRoom).heightIn(max = tallest.coerceIn(0.dp, 390.dp)),
+            showing, Modifier.windowInsetsPadding(gestureBarRoom).heightIn(max = tallest.coerceAtLeast(0.dp)),
             transitionSpec = {
                 (AppMotion.appear() togetherWith AppMotion.vanish()).using(SizeTransform { _, _ -> AppMotion.move() })
             },
@@ -222,9 +222,8 @@ fun DevicesSheet(open: Boolean, onJam: Boolean, onDismiss: () -> Unit, onOutput:
                     if (p != first) GlyphButton(Iconoir.ArrowLeft, say.setupBack, Modifier.padding(start = SHEET_SIDE), onClick = back)
                     Box(Modifier.weight(1f).padding(top = 8.dp)) { SheetTitle(title) }
                 }
-                // Let the list grow with discovery. Only scroll once the title and footer leave no more room.
-                // Another device's page is two rows: filled, it would stand taller than the list it came from.
-                val body = if (compact) Modifier else Modifier.weight(1f, fill = p != RoomPage.Main && p !is RoomPage.Remote).then(scrolling)
+                // Every page is as tall as what it holds. Only scroll once the title and footer leave no more room.
+                val body = if (compact) Modifier else Modifier.weight(1f, fill = false).then(scrolling)
                 Column(body.padding(horizontal = if (p == RoomPage.Main) SHEET_SIDE else 0.dp)) {
                     if (shownDevice != null) {
                         ControlledDevicePage(plugins, shownDevice)
