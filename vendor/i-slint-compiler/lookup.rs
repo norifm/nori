@@ -232,11 +232,11 @@ impl LookupResult {
 pub trait LookupObject {
     /// Will call the function for each entry (useful for completion)
     /// If the function return Some, it will immediately be returned and not called further
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R>;
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult>;
 
     /// Perform a lookup of a given identifier.
     /// One does not have to re-implement unless we can make it faster
@@ -246,11 +246,11 @@ pub trait LookupObject {
 }
 
 impl<T1: LookupObject, T2: LookupObject> LookupObject for (T1, T2) {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         self.0.for_each_entry(ctx, f).or_else(|| self.1.for_each_entry(ctx, f))
     }
 
@@ -260,11 +260,11 @@ impl<T1: LookupObject, T2: LookupObject> LookupObject for (T1, T2) {
 }
 
 impl LookupObject for LookupResult {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         match self {
             LookupResult::Expression { expression, .. } => expression.for_each_entry(ctx, f),
             LookupResult::Enumeration(e) => e.for_each_entry(ctx, f),
@@ -315,11 +315,11 @@ impl LookupObject for LookupResult {
 
 struct LocalVariableLookup;
 impl LookupObject for LocalVariableLookup {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         for scope in ctx.local_variables.iter().rev() {
             for (name, ty) in scope.iter().rev() {
                 if let Some(r) = f(
@@ -337,11 +337,11 @@ impl LookupObject for LocalVariableLookup {
 
 struct ArgumentsLookup;
 impl LookupObject for ArgumentsLookup {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let args = match &ctx.property_type {
             Type::Callback(f) | Type::Function(f) => &f.args,
             _ => return None,
@@ -359,11 +359,11 @@ impl LookupObject for ArgumentsLookup {
 
 struct SpecialIdLookup;
 impl LookupObject for SpecialIdLookup {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let last = ctx.component_scope.last();
         let mut f = |n, e: Expression| f(&SmolStr::new_static(n), e.into());
         None.or_else(|| f("self", Expression::ElementReference(Rc::downgrade(last?))))
@@ -386,15 +386,15 @@ impl LookupObject for SpecialIdLookup {
 
 struct IdLookup;
 impl LookupObject for IdLookup {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
-        fn visit<R>(
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
+        fn visit(
             root: &ElementRc,
-            f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-        ) -> Option<R> {
+            f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+        ) -> Option<LookupResult> {
             let mut stack = vec![root.clone()];
             while let Some(elem) = stack.pop() {
                 let elem_ref = elem.borrow();
@@ -478,16 +478,16 @@ impl InScopeLookup {
     }
 }
 impl LookupObject for InScopeLookup {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let f = RefCell::new(f);
         Self::visit_scope(
             ctx,
             |str, r| f.borrow_mut()(str, r),
-            |elem| elem.for_each_entry(ctx, *f.borrow_mut()),
+            |elem| elem.for_each_entry(ctx, &mut **f.borrow_mut()),
             |elem| {
                 for (internal_name, prop) in &elem.borrow().property_declarations {
                     let e = expression_from_reference(
@@ -527,11 +527,11 @@ impl LookupObject for InScopeLookup {
 }
 
 impl LookupObject for ElementRc {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         for (internal_name, prop) in &self.borrow().property_declarations {
             let name = prop.declared_name(internal_name);
             let r = expression_from_reference(
@@ -668,11 +668,11 @@ fn expression_from_reference(
 /// Lookup for Globals and Enum.
 struct LookupType;
 impl LookupObject for LookupType {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         for (name, ty) in ctx.type_register.all_types() {
             if let Some(r) = Self::from_type(ty).and_then(|e| f(&name, e)) {
                 return Some(r);
@@ -722,11 +722,11 @@ impl LookupType {
 /// Lookup for things specific to the expected type (eg: colors or enums)
 pub struct TypeSpecificLookup;
 impl LookupObject for TypeSpecificLookup {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let sc = ctx.diag.is_slint_sc();
         match &ctx.expected_type {
             Type::Color | Type::Brush if !sc => ColorSpecific.for_each_entry(ctx, f),
@@ -767,11 +767,11 @@ impl TypeSpecificLookup {
 
 struct ColorSpecific;
 impl LookupObject for ColorSpecific {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         _ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         for (name, c) in named_colors().iter() {
             if let Some(r) = f(&SmolStr::new_static(name), Self::as_result(*c)) {
                 return Some(r);
@@ -825,7 +825,7 @@ pub fn did_you_mean_entry(ctx: &LookupCtx, lookup: &impl LookupObject, name: &st
         if result.deprecated().is_none() {
             candidates.push(entry.clone());
         }
-        None::<()>
+        None
     });
     did_you_mean(name, candidates)
 }
@@ -930,16 +930,15 @@ pub struct KeysLookup;
 macro_rules! special_keys_lookup {
     ($($char:literal # $name:ident # $($shifted:ident)? $(=> $($_muda:ident)? # $($qt:ident)|* # $($winit:ident $(($_pos:ident))?)|* # $($_xkb:ident)|*)? ;)*) => {
         impl LookupObject for KeysLookup {
-            fn for_each_entry<R>(
+            fn for_each_entry(
                 &self,
                 _ctx: &LookupCtx,
-                f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-            ) -> Option<R> {
-                None
-                $(.or_else(|| {
+                f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+            ) -> Option<LookupResult> {
+                [$((stringify!($name), $char)),*].into_iter().find_map(|(name, char)| {
                     let mut tmp = [0; 4];
-                    f(&SmolStr::new_static(stringify!($name)), Expression::StringLiteral(SmolStr::new_inline($char.encode_utf8(&mut tmp))).into())
-                }))*
+                    f(&SmolStr::new_static(name), Expression::StringLiteral(SmolStr::new_inline(char.encode_utf8(&mut tmp))).into())
+                })
             }
         }
     };
@@ -949,46 +948,48 @@ i_slint_common::for_each_keys!(special_keys_lookup);
 
 struct EasingSpecific;
 impl LookupObject for EasingSpecific {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         _ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         use EasingCurve::CubicBezier;
-        let mut curve = |n, e| f(&SmolStr::new_static(n), Expression::EasingCurve(e).into());
-        let r = None
-            .or_else(|| curve("linear", EasingCurve::Linear))
-            .or_else(|| curve("ease-in-quad", CubicBezier(0.11, 0.0, 0.5, 0.0)))
-            .or_else(|| curve("ease-out-quad", CubicBezier(0.5, 1.0, 0.89, 1.0)))
-            .or_else(|| curve("ease-in-out-quad", CubicBezier(0.45, 0.0, 0.55, 1.0)))
-            .or_else(|| curve("ease", CubicBezier(0.25, 0.1, 0.25, 1.0)))
-            .or_else(|| curve("ease-in", CubicBezier(0.42, 0.0, 1.0, 1.0)))
-            .or_else(|| curve("ease-in-out", CubicBezier(0.42, 0.0, 0.58, 1.0)))
-            .or_else(|| curve("ease-out", CubicBezier(0.0, 0.0, 0.58, 1.0)))
-            .or_else(|| curve("ease-in-quart", CubicBezier(0.5, 0.0, 0.75, 0.0)))
-            .or_else(|| curve("ease-out-quart", CubicBezier(0.25, 1.0, 0.5, 1.0)))
-            .or_else(|| curve("ease-in-out-quart", CubicBezier(0.76, 0.0, 0.24, 1.0)))
-            .or_else(|| curve("ease-in-quint", CubicBezier(0.64, 0.0, 0.78, 0.0)))
-            .or_else(|| curve("ease-out-quint", CubicBezier(0.22, 1.0, 0.36, 1.0)))
-            .or_else(|| curve("ease-in-out-quint", CubicBezier(0.83, 0.0, 0.17, 1.0)))
-            .or_else(|| curve("ease-in-expo", CubicBezier(0.7, 0.0, 0.84, 0.0)))
-            .or_else(|| curve("ease-out-expo", CubicBezier(0.16, 1.0, 0.3, 1.0)))
-            .or_else(|| curve("ease-in-out-expo", CubicBezier(0.87, 0.0, 0.13, 1.0)))
-            .or_else(|| curve("ease-in-back", CubicBezier(0.36, 0.0, 0.66, -0.56)))
-            .or_else(|| curve("ease-out-back", CubicBezier(0.34, 1.56, 0.64, 1.0)))
-            .or_else(|| curve("ease-in-out-back", CubicBezier(0.68, -0.6, 0.32, 1.6)))
-            .or_else(|| curve("ease-in-sine", CubicBezier(0.12, 0.0, 0.39, 0.0)))
-            .or_else(|| curve("ease-out-sine", CubicBezier(0.61, 1.0, 0.88, 1.0)))
-            .or_else(|| curve("ease-in-out-sine", CubicBezier(0.37, 0.0, 0.63, 1.0)))
-            .or_else(|| curve("ease-in-circ", CubicBezier(0.55, 0.0, 1.0, 0.45)))
-            .or_else(|| curve("ease-out-circ", CubicBezier(0.0, 0.55, 0.45, 1.0)))
-            .or_else(|| curve("ease-in-out-circ", CubicBezier(0.85, 0.0, 0.15, 1.0)))
-            .or_else(|| curve("ease-in-elastic", EasingCurve::EaseInElastic))
-            .or_else(|| curve("ease-out-elastic", EasingCurve::EaseOutElastic))
-            .or_else(|| curve("ease-in-out-elastic", EasingCurve::EaseInOutElastic))
-            .or_else(|| curve("ease-in-bounce", EasingCurve::EaseInBounce))
-            .or_else(|| curve("ease-out-bounce", EasingCurve::EaseOutBounce))
-            .or_else(|| curve("ease-in-out-bounce", EasingCurve::EaseInOutBounce));
+        let r = [
+            ("linear", EasingCurve::Linear),
+            ("ease-in-quad", CubicBezier(0.11, 0.0, 0.5, 0.0)),
+            ("ease-out-quad", CubicBezier(0.5, 1.0, 0.89, 1.0)),
+            ("ease-in-out-quad", CubicBezier(0.45, 0.0, 0.55, 1.0)),
+            ("ease", CubicBezier(0.25, 0.1, 0.25, 1.0)),
+            ("ease-in", CubicBezier(0.42, 0.0, 1.0, 1.0)),
+            ("ease-in-out", CubicBezier(0.42, 0.0, 0.58, 1.0)),
+            ("ease-out", CubicBezier(0.0, 0.0, 0.58, 1.0)),
+            ("ease-in-quart", CubicBezier(0.5, 0.0, 0.75, 0.0)),
+            ("ease-out-quart", CubicBezier(0.25, 1.0, 0.5, 1.0)),
+            ("ease-in-out-quart", CubicBezier(0.76, 0.0, 0.24, 1.0)),
+            ("ease-in-quint", CubicBezier(0.64, 0.0, 0.78, 0.0)),
+            ("ease-out-quint", CubicBezier(0.22, 1.0, 0.36, 1.0)),
+            ("ease-in-out-quint", CubicBezier(0.83, 0.0, 0.17, 1.0)),
+            ("ease-in-expo", CubicBezier(0.7, 0.0, 0.84, 0.0)),
+            ("ease-out-expo", CubicBezier(0.16, 1.0, 0.3, 1.0)),
+            ("ease-in-out-expo", CubicBezier(0.87, 0.0, 0.13, 1.0)),
+            ("ease-in-back", CubicBezier(0.36, 0.0, 0.66, -0.56)),
+            ("ease-out-back", CubicBezier(0.34, 1.56, 0.64, 1.0)),
+            ("ease-in-out-back", CubicBezier(0.68, -0.6, 0.32, 1.6)),
+            ("ease-in-sine", CubicBezier(0.12, 0.0, 0.39, 0.0)),
+            ("ease-out-sine", CubicBezier(0.61, 1.0, 0.88, 1.0)),
+            ("ease-in-out-sine", CubicBezier(0.37, 0.0, 0.63, 1.0)),
+            ("ease-in-circ", CubicBezier(0.55, 0.0, 1.0, 0.45)),
+            ("ease-out-circ", CubicBezier(0.0, 0.55, 0.45, 1.0)),
+            ("ease-in-out-circ", CubicBezier(0.85, 0.0, 0.15, 1.0)),
+            ("ease-in-elastic", EasingCurve::EaseInElastic),
+            ("ease-out-elastic", EasingCurve::EaseOutElastic),
+            ("ease-in-out-elastic", EasingCurve::EaseInOutElastic),
+            ("ease-in-bounce", EasingCurve::EaseInBounce),
+            ("ease-out-bounce", EasingCurve::EaseOutBounce),
+            ("ease-in-out-bounce", EasingCurve::EaseInOutBounce),
+        ]
+        .into_iter()
+        .find_map(|(n, e)| f(&SmolStr::new_static(n), Expression::EasingCurve(e).into()));
         r.or_else(|| {
             f(&SmolStr::new_static("cubic-bezier"), BuiltinMacroFunction::CubicBezier.into())
         })
@@ -998,11 +999,11 @@ impl LookupObject for EasingSpecific {
 
 struct FontWeightLookup;
 impl LookupObject for FontWeightLookup {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         _ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let mut weight =
             |n, v: f64| f(&SmolStr::new_static(n), Expression::NumberLiteral(v, Unit::None).into());
         None.or_else(|| weight("thin", 100.0))
@@ -1018,11 +1019,11 @@ impl LookupObject for FontWeightLookup {
 }
 
 impl LookupObject for Arc<Enumeration> {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         // Builtin enums are not in the Slint SC subset.
         if ctx.diag.is_slint_sc() && self.node.is_none() {
             return None;
@@ -1061,11 +1062,11 @@ impl LookupObject for Arc<Enumeration> {
 
 struct MathFunctions;
 impl LookupObject for MathFunctions {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         _ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let mut f = |n, e| f(&SmolStr::new_static(n), e);
         let b = |b| LookupResult::from(Callable::Builtin(b));
         None.or_else(|| f("mod", BuiltinMacroFunction::Mod.into()))
@@ -1094,11 +1095,11 @@ impl LookupObject for MathFunctions {
 
 struct MouseCursorSpecific;
 impl LookupObject for MouseCursorSpecific {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let e = crate::typeregister::BUILTIN.enums.BuiltInMouseCursor.clone();
         let mut cursor = |n, e| f(n, Expression::MouseCursor(MouseCursorInner::BuiltIn(e)).into());
         let mut r = None;
@@ -1123,11 +1124,11 @@ impl LookupObject for MouseCursorSpecific {
 
 struct SlintInternal;
 impl LookupObject for SlintInternal {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let sl = || ctx.current_token.as_ref().map(|t| t.to_source_location());
         let mut f = |n, e: LookupResult| f(&SmolStr::new_static(n), e);
         let b = |b| LookupResult::from(Callable::Builtin(b));
@@ -1184,11 +1185,11 @@ impl LookupObject for SlintInternal {
 
 struct ColorFunctions;
 impl LookupObject for ColorFunctions {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         _ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let mut f = |n, m| f(&SmolStr::new_static(n), LookupResult::from(m));
         None.or_else(|| f("rgb", BuiltinMacroFunction::Rgb))
             .or_else(|| f("rgba", BuiltinMacroFunction::Rgb))
@@ -1199,11 +1200,11 @@ impl LookupObject for ColorFunctions {
 
 struct BuiltinFunctionLookup;
 impl LookupObject for BuiltinFunctionLookup {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         if ctx.diag.is_slint_sc() {
             return None;
         }
@@ -1218,11 +1219,11 @@ impl LookupObject for BuiltinFunctionLookup {
 
 struct BuiltinNamespaceLookup;
 impl LookupObject for BuiltinNamespaceLookup {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         if ctx.diag.is_slint_sc() {
             return None;
         }
@@ -1266,11 +1267,11 @@ pub fn global_lookup() -> impl LookupObject {
 }
 
 impl LookupObject for Expression {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         match self {
             Expression::ElementReference(e) => e.upgrade().unwrap().for_each_entry(ctx, f),
             _ => match self.ty() {
@@ -1338,11 +1339,11 @@ impl LookupObject for Expression {
 
 struct StringExpression<'a>(&'a Expression);
 impl LookupObject for StringExpression<'_> {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let member_function = builtin_member_function_generator(self.0, ctx);
         let function_call = |f: BuiltinFunction| {
             LookupResult::from(Expression::FunctionCall {
@@ -1367,11 +1368,11 @@ impl LookupObject for StringExpression<'_> {
 
 struct ColorExpression<'a>(&'a Expression);
 impl LookupObject for ColorExpression<'_> {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let member_function = |f: BuiltinFunction| {
             let base = if (f == BuiltinFunction::ColorHsvaStruct
                 || f == BuiltinFunction::ColorOklchStruct)
@@ -1420,11 +1421,11 @@ impl LookupObject for ColorExpression<'_> {
 
 struct ImageExpression<'a>(&'a Expression);
 impl LookupObject for ImageExpression<'_> {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let field_access = |f: &str| {
             LookupResult::from(Expression::StructFieldAccess {
                 base: Box::new(Expression::FunctionCall {
@@ -1443,11 +1444,11 @@ impl LookupObject for ImageExpression<'_> {
 
 struct ArrayExpression<'a>(&'a Expression);
 impl LookupObject for ArrayExpression<'_> {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let member_function = |f: BuiltinFunction| {
             LookupResult::Callable(LookupResultCallable::MemberFunction {
                 base: self.0.clone(),
@@ -1489,11 +1490,11 @@ impl LookupObject for ArrayExpression<'_> {
 /// An expression of type int or float
 struct NumberExpression<'a>(&'a Expression);
 impl LookupObject for NumberExpression<'_> {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let member_function = builtin_member_function_generator(self.0, ctx);
         let mut member_macro = member_macro_generator(self.0.clone(), ctx.current_token.clone());
 
@@ -1548,11 +1549,11 @@ fn member_macro_generator(
 /// An expression of any numerical value with an unit
 struct NumberWithUnitExpression<'a>(&'a Expression);
 impl LookupObject for NumberWithUnitExpression<'_> {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let mut member_macro = member_macro_generator(self.0.clone(), ctx.current_token.clone());
         let member_function = builtin_member_function_generator(self.0, ctx);
         let mut f = |s, res| f(&SmolStr::new_static(s), res);
@@ -1575,11 +1576,11 @@ impl LookupObject for NumberWithUnitExpression<'_> {
 struct KeysExpression<'a>(&'a Expression);
 
 impl LookupObject for KeysExpression<'_> {
-    fn for_each_entry<R>(
+    fn for_each_entry(
         &self,
         ctx: &LookupCtx,
-        f: &mut impl FnMut(&SmolStr, LookupResult) -> Option<R>,
-    ) -> Option<R> {
+        f: &mut dyn FnMut(&SmolStr, LookupResult) -> Option<LookupResult>,
+    ) -> Option<LookupResult> {
         let member_function = builtin_member_function_generator(self.0, ctx);
         None.or_else(|| {
             f(&SmolStr::new_static("to-string"), member_function(BuiltinFunction::KeysToString))

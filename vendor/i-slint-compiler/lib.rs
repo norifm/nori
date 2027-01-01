@@ -68,6 +68,7 @@ pub mod parser;
 #[cfg(feature = "std")]
 pub mod project_file;
 pub mod property_analysis;
+pub mod sorted_map;
 pub mod source_path;
 #[cfg(feature = "std")]
 pub mod symbol_counters;
@@ -248,9 +249,6 @@ pub struct CompilerConfiguration {
     /// Do not generate the hook to create native menus
     pub no_native_menu: bool,
 
-    /// C++ namespace
-    pub cpp_namespace: Option<String>,
-
     /// When true, fail the build when a binding loop is detected with a window layout property
     /// (otherwise this is a compatibility warning)
     pub error_on_binding_loop_with_window_layout: bool,
@@ -372,15 +370,6 @@ impl CompilerConfiguration {
         #[cfg(feature = "slint-sc")]
         let slint_sc = matches!(output_format, OutputFormat::SlintSc);
 
-        let cpp_namespace = match output_format {
-            #[cfg(feature = "cpp")]
-            OutputFormat::Cpp(config) => match config.namespace {
-                Some(namespace) => Some(namespace),
-                None => std::env::var("SLINT_CPP_NAMESPACE").ok(),
-            },
-            _ => None,
-        };
-
         let style = std::env::var("SLINT_STYLE").ok();
 
         Self {
@@ -402,7 +391,6 @@ impl CompilerConfiguration {
             translation_domain: None,
             default_translation_context: DefaultTranslationContext::ComponentName,
             no_native_menu: false,
-            cpp_namespace,
             error_on_binding_loop_with_window_layout: false,
             debug_info,
             coverage: false,

@@ -968,7 +968,7 @@ fn process_property(
 fn recurse_expression(
     elem: &ElementRc,
     expr: &Expression,
-    vis: &mut impl FnMut(&PropertyPath, ReadType),
+    vis: &mut dyn FnMut(&PropertyPath, ReadType),
 ) {
     expr.visit(|sub| recurse_expression(elem, sub, vis));
     visit_expression_reads(elem, expr, vis);
@@ -977,7 +977,7 @@ fn recurse_expression(
 fn visit_expression_reads(
     elem: &ElementRc,
     expr: &Expression,
-    vis: &mut impl FnMut(&PropertyPath, ReadType),
+    vis: &mut dyn FnMut(&PropertyPath, ReadType),
 ) {
     const P: ReadType = ReadType::PropertyRead;
     match expr {
@@ -997,7 +997,7 @@ fn visit_expression_reads(
                 vis(&nr.clone().into(), P);
             }
             visit_layout_items_dependencies(
-                l.elems.iter(),
+                &mut l.elems.iter(),
                 *o,
                 layout_cells_cross_size(expr),
                 l.is_synthesized_repeated_merge,
@@ -1074,7 +1074,7 @@ fn visit_expression_reads(
                             vis(&nr.clone().into(), P);
                         }
                         visit_layout_items_layoutinfo_cross_axis_dependencies(
-                            layout.elems.iter(),
+                            &mut layout.elems.iter(),
                             Orientation::Vertical,
                             vis,
                         );
@@ -1084,7 +1084,7 @@ fn visit_expression_reads(
                             vis(&nr.clone().into(), P);
                         }
                         visit_layout_items_layoutinfo_cross_axis_dependencies(
-                            layout.elems.iter(),
+                            &mut layout.elems.iter(),
                             Orientation::Horizontal,
                             vis,
                         );
@@ -1098,12 +1098,12 @@ fn visit_expression_reads(
                             vis(&nr.clone().into(), P);
                         }
                         visit_layout_items_layoutinfo_cross_axis_dependencies(
-                            layout.elems.iter(),
+                            &mut layout.elems.iter(),
                             Orientation::Horizontal,
                             vis,
                         );
                         visit_layout_items_layoutinfo_cross_axis_dependencies(
-                            layout.elems.iter(),
+                            &mut layout.elems.iter(),
                             Orientation::Vertical,
                             vis,
                         );
@@ -1116,7 +1116,7 @@ fn visit_expression_reads(
                     FlexboxAxisRelation::MainAxis => {
                         // Main axis: only visit same-axis item dependencies
                         visit_layout_items_dependencies(
-                            layout.elems.iter(),
+                            &mut layout.elems.iter(),
                             orientation,
                             CrossAxisSize::GivenByLayout,
                             false,
@@ -1137,14 +1137,14 @@ fn visit_expression_reads(
                             vis(&nr.clone().into(), P);
                         }
                         visit_layout_items_dependencies(
-                            layout.elems.iter(),
+                            &mut layout.elems.iter(),
                             Orientation::Horizontal,
                             CrossAxisSize::GivenByLayout,
                             false,
                             vis,
                         );
                         visit_layout_items_dependencies(
-                            layout.elems.iter(),
+                            &mut layout.elems.iter(),
                             Orientation::Vertical,
                             CrossAxisSize::GivenByLayout,
                             false,
@@ -1156,14 +1156,14 @@ fn visit_expression_reads(
                         // dependencies but NOT perpendicular dimensions (adding
                         // those leads to binding loops for runtime direction).
                         visit_layout_items_dependencies(
-                            layout.elems.iter(),
+                            &mut layout.elems.iter(),
                             Orientation::Horizontal,
                             CrossAxisSize::GivenByLayout,
                             false,
                             vis,
                         );
                         visit_layout_items_dependencies(
-                            layout.elems.iter(),
+                            &mut layout.elems.iter(),
                             Orientation::Vertical,
                             CrossAxisSize::GivenByLayout,
                             false,
@@ -1197,7 +1197,7 @@ fn visit_expression_reads(
             }
             vis(&layout_organized_data_prop.clone().into(), P);
             visit_layout_items_dependencies(
-                layout.elems.iter().map(|it| &it.item),
+                &mut layout.elems.iter().map(|it| &it.item),
                 *orientation,
                 layout_cells_cross_size(expr),
                 false,
@@ -1336,11 +1336,11 @@ fn layout_cells_cross_size(expr: &Expression) -> CrossAxisSize {
 /// repeated cell's *model* expression isn't a dependency there, unlike for a
 /// real layout.
 fn visit_layout_items_dependencies<'a>(
-    items: impl Iterator<Item = &'a LayoutItem>,
+    items: &mut dyn Iterator<Item = &'a LayoutItem>,
     orientation: Orientation,
     cross_size: CrossAxisSize,
     skip_model_dependency: bool,
-    vis: &mut impl FnMut(&PropertyPath, ReadType),
+    vis: &mut dyn FnMut(&PropertyPath, ReadType),
 ) {
     for it in items {
         let mut element = it.element.clone();
@@ -1413,9 +1413,9 @@ fn visit_layout_items_dependencies<'a>(
 /// the property dependency only exists at runtime for cells without that
 /// function — mirror that here.
 fn visit_layout_items_layoutinfo_cross_axis_dependencies<'a>(
-    items: impl Iterator<Item = &'a LayoutItem>,
+    items: &mut dyn Iterator<Item = &'a LayoutItem>,
     cross_axis: Orientation,
-    vis: &mut impl FnMut(&PropertyPath, ReadType),
+    vis: &mut dyn FnMut(&PropertyPath, ReadType),
 ) {
     for it in items {
         let element = it.element.clone();
@@ -1526,7 +1526,7 @@ fn constraint_reads_own_geometry(nr: &NamedReference) -> bool {
 fn visit_cell_cross_axis_implicit_dependency(
     cross_axis: Orientation,
     item: &ElementRc,
-    vis: &mut impl FnMut(&PropertyPath, ReadType),
+    vis: &mut dyn FnMut(&PropertyPath, ReadType),
 ) {
     if item.borrow().builtin_type().is_some_and(|b| {
         matches!(b.name.as_str(), "Image" | "ClippedImage" | "Text" | "TextInput" | "StyledText")
@@ -1569,7 +1569,7 @@ fn visit_implicit_layout_info_dependencies(
     orientation: crate::expression_types::Orientation,
     cross_size: CrossAxisSize,
     item: &ElementRc,
-    vis: &mut impl FnMut(&PropertyPath, ReadType),
+    vis: &mut dyn FnMut(&PropertyPath, ReadType),
 ) {
     let Some(builtin) = item.borrow().builtin_type() else { return };
     const N: ReadType = ReadType::NativeRead;

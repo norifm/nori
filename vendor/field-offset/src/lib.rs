@@ -159,7 +159,7 @@ impl<T, U, PinFlag> FieldOffset<T, U, PinFlag> {
     /// [`preserves_alignment`]: #method.preserves_alignment
     #[inline]
     pub fn apply<'a>(self, x: &'a T) -> &'a U {
-        let ptr = self.apply_ptr(x);
+        let ptr = (x as *const T).wrapping_byte_add(self.0) as *const U;
         assert_aligned(ptr);
         unsafe { &*ptr }
     }
@@ -302,7 +302,9 @@ impl<T, U> FieldOffset<T, U, AllowPin> {
     /// reference to the field
     #[inline]
     pub fn apply_pin<'a>(self, x: Pin<&'a T>) -> Pin<&'a U> {
-        unsafe { x.map_unchecked(|x| self.apply(x)) }
+        // SAFETY: AllowPin guarantees structural pinning of this field. Applying the
+        // offset borrows the same field for the same lifetime and never moves it.
+        unsafe { Pin::new_unchecked(self.apply(x.get_ref())) }
     }
     /// Apply the field offset to a pinned mutable reference and return a
     /// pinned mutable reference to the field
@@ -574,6 +576,23 @@ mod tests {
             offset_of!(SomeStruct => b).get_byte_offset(),
             STATIC_FIELD_OFFSET.get_byte_offset()
         );
+    }
+
+    #[test]
+    fn shared_projection_keeps_a_pinned_field_at_the_same_address() {
+        use alloc::boxed::Box;
+        use core::marker::PhantomPinned;
+
+        struct Field(u32, PhantomPinned);
+        struct Outer {
+            field: Field,
+        }
+        let outer = Box::pin(Outer { field: Field(42, PhantomPinned) });
+        // SAFETY: Outer never moves the pinned field, including during drop.
+        let offset = unsafe { offset_of!(Outer => field).as_pinned_projection() };
+        let field = offset.apply_pin(outer.as_ref());
+        assert_eq!(field.0, 42);
+        assert!(core::ptr::eq(field.get_ref(), &outer.field));
     }
 
     #[test]

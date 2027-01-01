@@ -12,9 +12,9 @@ use crate::expression_types::{Orientation, Unit};
 use crate::langtype::Type;
 use crate::namedreference::NamedReference;
 use crate::object_tree::*;
+use crate::sorted_map::SortedMap as BTreeMap;
 use smol_str::SmolStr;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
 pub fn materialize_fake_properties(component: &Rc<Component>) {

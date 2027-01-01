@@ -3,7 +3,7 @@
 
 //! Module containing interfaces related types and functions.
 
-use std::collections::BTreeMap;
+use crate::sorted_map::SortedMap as BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 

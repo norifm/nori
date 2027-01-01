@@ -4,7 +4,7 @@
 use super::{EvaluationContext, EvaluationScope, Expression, ParentScope};
 use crate::langtype::Type;
 use crate::native_class::NativeClass;
-use alloc::collections::BTreeMap;
+use crate::sorted_map::SortedMap as BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;

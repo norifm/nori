@@ -23,12 +23,13 @@ use crate::object_tree::*;
 use crate::parser::{
     NodeOrToken, SyntaxKind, SyntaxNode, TextRange, identifier_text, syntax_nodes,
 };
+use crate::sorted_map::SortedMap as BTreeMap;
 use crate::source_path::SourcePath;
 use crate::symbol_counters::SymbolCounters;
 use crate::typeregister::TypeRegister;
 use core::num::IntErrorKind;
 use smol_str::{SmolStr, ToSmolStr};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
@@ -2598,68 +2599,66 @@ impl Expression {
     /// to a type that captures most aspects. For example for an array of object literals the result is a merge of
     /// all seen fields.
     pub fn common_target_type_for_type_list(types: impl Iterator<Item = Type>) -> Type {
-        types.fold(Type::Invalid, |target_type, expr_ty| {
-            if target_type == expr_ty {
-                target_type
-            } else if target_type == Type::Invalid {
-                expr_ty
-            } else {
-                match (target_type, expr_ty) {
-                    (Type::Struct(ref result), Type::Struct(ref elem)) => {
-                        let mut fields = result.fields.clone();
-                        for (elem_name, elem_ty) in elem.fields.iter() {
-                            match fields.entry(elem_name.clone()) {
-                                std::collections::btree_map::Entry::Vacant(free_entry) => {
-                                    free_entry.insert(elem_ty.clone());
-                                }
-                                std::collections::btree_map::Entry::Occupied(
-                                    mut existing_field,
-                                ) => {
-                                    *existing_field.get_mut() =
-                                        Self::common_target_type_for_type_list(
-                                            [existing_field.get().clone(), elem_ty.clone()]
-                                                .into_iter(),
-                                        );
-                                }
+        types.fold(Type::Invalid, Self::common_target_type)
+    }
+
+    fn common_target_type(target_type: Type, expr_ty: Type) -> Type {
+        if target_type == expr_ty {
+            target_type
+        } else if target_type == Type::Invalid {
+            expr_ty
+        } else {
+            match (target_type, expr_ty) {
+                (Type::Struct(ref result), Type::Struct(ref elem)) => {
+                    let mut fields = result.fields.clone();
+                    for (elem_name, elem_ty) in elem.fields.iter() {
+                        match fields.entry(elem_name.clone()) {
+                            crate::sorted_map::Entry::Vacant(free_entry) => {
+                                free_entry.insert(elem_ty.clone());
+                            }
+                            crate::sorted_map::Entry::Occupied(mut existing_field) => {
+                                *existing_field.get_mut() = Self::common_target_type_for_type_list(
+                                    [existing_field.get().clone(), elem_ty.clone()].into_iter(),
+                                );
                             }
                         }
-                        // The field defaults must come from the same struct as the name
-                        let source = if result.name.is_some() { &result } else { &elem };
-                        Type::Struct(Arc::new(Struct {
-                            fields,
-                            field_defaults: source.field_defaults.clone(),
-                            name: source.name.clone(),
-                        }))
                     }
-                    (Type::Array(lhs), Type::Array(rhs)) => Type::Array(if *lhs == Type::Void {
-                        rhs
-                    } else if *rhs == Type::Void {
-                        lhs
+                    // The field defaults must come from the same struct as the name
+                    let source = if result.name.is_some() { &result } else { &elem };
+                    Type::Struct(Arc::new(Struct {
+                        fields,
+                        field_defaults: source.field_defaults.clone(),
+                        name: source.name.clone(),
+                    }))
+                }
+                (Type::Array(lhs), Type::Array(rhs)) => Type::Array(if *lhs == Type::Void {
+                    rhs
+                } else if *rhs == Type::Void {
+                    lhs
+                } else {
+                    Self::common_target_type_for_type_list(
+                        [(*lhs).clone(), (*rhs).clone()].into_iter(),
+                    )
+                    .into()
+                }),
+                (Type::Color, Type::Brush) | (Type::Brush, Type::Color) => Type::Brush,
+                (Type::Float32, Type::Int32) | (Type::Int32, Type::Float32) => Type::Float32,
+                (target_type, expr_ty) => {
+                    if expr_ty.can_convert(&target_type) {
+                        target_type
+                    } else if target_type.can_convert(&expr_ty)
+                        || (expr_ty.default_unit().is_some()
+                            && matches!(target_type, Type::Float32 | Type::Int32))
+                    {
+                        // in the or case: The `0` literal.
+                        expr_ty
                     } else {
-                        Self::common_target_type_for_type_list(
-                            [(*lhs).clone(), (*rhs).clone()].into_iter(),
-                        )
-                        .into()
-                    }),
-                    (Type::Color, Type::Brush) | (Type::Brush, Type::Color) => Type::Brush,
-                    (Type::Float32, Type::Int32) | (Type::Int32, Type::Float32) => Type::Float32,
-                    (target_type, expr_ty) => {
-                        if expr_ty.can_convert(&target_type) {
-                            target_type
-                        } else if target_type.can_convert(&expr_ty)
-                            || (expr_ty.default_unit().is_some()
-                                && matches!(target_type, Type::Float32 | Type::Int32))
-                        {
-                            // in the or case: The `0` literal.
-                            expr_ty
-                        } else {
-                            // otherwise, use the target type and let further conversion report an error
-                            target_type
-                        }
+                        // otherwise, use the target type and let further conversion report an error
+                        target_type
                     }
                 }
             }
-        })
+        }
     }
 }
 

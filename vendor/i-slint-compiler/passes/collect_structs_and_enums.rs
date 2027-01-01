@@ -6,8 +6,8 @@
 use crate::expression_tree::Expression;
 use crate::langtype::{StructName, Type};
 use crate::object_tree::*;
+use crate::sorted_map::SortedMap as BTreeMap;
 use smol_str::SmolStr;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// Fill the root_component's used_types.structs

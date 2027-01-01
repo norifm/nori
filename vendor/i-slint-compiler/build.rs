@@ -16,13 +16,9 @@ fn main() -> std::io::Result<()> {
         .join(Path::new("included_library").with_extension("rs"));
 
     let mut file = BufWriter::new(std::fs::File::create(&output_file_path)?);
-    write!(
-        file,
-        r#"
-fn widget_library() -> &'static [(&'static str, &'static BuiltinDirectory<'static>)] {{
-    &[
-"#
-    )?;
+    // Expand include_bytes! in fileaccess.rs so paths are relative to the source
+    // tree. Embedding the manifest directory makes each checkout a cache miss.
+    writeln!(file, "macro_rules! builtin_widgets {{ () => {{ &[")?;
 
     // Sorted so the generated code, and with it the binaries, don't depend on
     // the file system's directory order.
@@ -43,7 +39,7 @@ fn widget_library() -> &'static [(&'static str, &'static BuiltinDirectory<'stati
         )?;
     }
 
-    writeln!(file, "]\n}}")?;
+    writeln!(file, "] }} }}")?;
     file.flush()?;
 
     println!("cargo:rustc-env=SLINT_WIDGETS_LIBRARY={}", output_file_path.display());
@@ -77,7 +73,7 @@ fn process_style(cargo_manifest_dir: &Path, path: &Path) -> std::io::Result<Stri
         .iter()
         .map(|file| {
             format!(
-                "&BuiltinFile {{path: r#\"{}\"# , contents: include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), r#\"/{}\"#))}}",
+                "&BuiltinFile {{path: r#\"{}\"#, contents: include_bytes!(r#\"{}\"#)}}",
                 file.file_name().unwrap().to_string_lossy(),
                 file.strip_prefix(cargo_manifest_dir).unwrap().display()
             )

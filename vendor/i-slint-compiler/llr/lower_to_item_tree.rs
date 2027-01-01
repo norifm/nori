@@ -16,8 +16,9 @@ use crate::namedreference::NamedReference;
 use crate::native_class::{NativeClass, PropertyVisibility};
 use crate::object_tree::{self, Component, ElementRc};
 use crate::property_analysis::PropertyAnalysis;
+use crate::sorted_map::SortedMap as BTreeMap;
 use smol_str::{SmolStr, format_smolstr};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use typed_index_collections::TiVec;
 

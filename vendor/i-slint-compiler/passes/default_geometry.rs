@@ -25,9 +25,10 @@ use crate::layout::{
 };
 use crate::object_tree::{Component, Document, Element, ElementRc};
 use crate::project_file::SlintEdition;
+use crate::sorted_map::SortedMap as BTreeMap;
 use crate::symbol_counters::SymbolCounters;
 use smol_str::{SmolStr, format_smolstr};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 pub fn default_geometry(
     root_component: &Rc<Component>,

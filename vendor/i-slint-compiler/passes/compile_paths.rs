@@ -92,7 +92,7 @@ pub fn compile_paths(
                             &*child.borrow(),
                         );
                     } else {
-                        let mut bindings = std::collections::BTreeMap::new();
+                        let mut bindings = crate::sorted_map::SortedMap::new();
                         {
                             let mut child = child.borrow_mut();
                             for k in element_type.properties.keys() {

@@ -12,9 +12,10 @@ use crate::object_tree::{
     visit_all_named_references,
 };
 use crate::parser::normalize_identifier;
+use crate::sorted_map::SortedMap as BTreeMap;
 use crate::typeregister::TypeRegister;
 use smol_str::SmolStr;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub(super) fn prepare(component: &Rc<Component>, tr: &TypeRegister) {

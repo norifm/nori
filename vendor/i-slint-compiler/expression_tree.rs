@@ -13,12 +13,12 @@ use crate::lookup::{LookupCtx, TypeSpecificLookup};
 use crate::native_class::{BuiltinPropertyDefault, PropertyVisibility};
 use crate::object_tree::*;
 use crate::parser::{NodeOrToken, SyntaxKind, SyntaxNode};
+use crate::sorted_map::SortedMap as BTreeMap;
 use crate::symbol_counters::SymbolCounters;
 use crate::typeregister;
 use core::cell::RefCell;
 use smol_str::{SmolStr, format_smolstr};
 use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 

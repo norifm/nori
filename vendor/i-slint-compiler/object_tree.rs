@@ -18,6 +18,8 @@ use crate::namedreference::NamedReference;
 use crate::native_class::PropertyVisibility;
 use crate::parser::{SyntaxKind, SyntaxNode, syntax_nodes};
 use crate::property_analysis::PropertyAnalysis;
+use crate::sorted_map::Entry;
+use crate::sorted_map::SortedMap as BTreeMap;
 use crate::source_path::SourcePath;
 use crate::typeloader::{ImportKind, ImportedTypes, LibraryInfo};
 use crate::typeregister::{self, TypeRegister};
@@ -26,8 +28,7 @@ use interfaces::ImplementedInterface;
 use itertools::Either;
 use smol_str::{SmolStr, ToSmolStr, format_smolstr};
 use std::cell::{Cell, OnceCell, Ref, RefCell, RefMut};
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -351,6 +352,10 @@ impl Document {
 
     /// visit all root and used component (including globals)
     pub fn visit_all_used_components(&self, mut v: impl FnMut(&Rc<Component>)) {
+        self.visit_all_used_components_dyn(&mut v)
+    }
+
+    fn visit_all_used_components_dyn(&self, v: &mut dyn FnMut(&Rc<Component>)) {
         let used_types = self.used_types.borrow();
         for c in &used_types.sub_components {
             v(c);
@@ -1930,14 +1935,15 @@ impl Element {
         }
 
         r.parse_bindings(
-            node.Binding().filter_map(|b| {
+            &mut node.Binding().filter_map(|b| {
                 Some((b.child_token(SyntaxKind::Identifier)?, b.BindingExpression().into()))
             }),
             is_legacy_syntax,
             diag,
         );
         r.parse_bindings(
-            node.TwoWayBinding()
+            &mut node
+                .TwoWayBinding()
                 .filter_map(|b| Some((b.child_token(SyntaxKind::Identifier)?, b.into()))),
             is_legacy_syntax,
             diag,
@@ -2463,7 +2469,7 @@ impl Element {
 
     fn parse_bindings(
         &mut self,
-        bindings: impl Iterator<Item = (crate::parser::SyntaxToken, SyntaxNode)>,
+        bindings: &mut dyn Iterator<Item = (crate::parser::SyntaxToken, SyntaxNode)>,
         is_in_legacy_component: bool,
         diag: &mut BuildDiagnostics,
     ) {
@@ -2903,6 +2909,16 @@ impl Element {
         &mut self,
         property_name: SmolStr,
         expression_fn: impl FnOnce() -> Expression,
+    ) -> bool {
+        let mut expression_fn = Some(expression_fn);
+        self.set_binding_if_not_set_dyn(property_name, &mut || expression_fn.take().unwrap()())
+    }
+
+    /// Compiled once, not for each closure. Calls `expression_fn` at most once.
+    fn set_binding_if_not_set_dyn(
+        &mut self,
+        property_name: SmolStr,
+        expression_fn: &mut dyn FnMut() -> Expression,
     ) -> bool {
         // A state leaves a binding behind whose value while no state applies is the type
         // default, so put the default there instead of skipping the property (#8852).
@@ -3347,7 +3363,7 @@ fn build_animation_element(
 ) -> ElementRc {
     let mut anim_element = Element { id: "".into(), base_type: anim_type, ..Default::default() };
     anim_element.parse_bindings(
-        anim.Binding().filter_map(|b| {
+        &mut anim.Binding().filter_map(|b| {
             Some((b.child_token(SyntaxKind::Identifier)?, b.BindingExpression().into()))
         }),
         false,
@@ -3606,6 +3622,13 @@ pub fn visit_repeater_model_expression(
     elem: &ElementRc,
     mut vis: impl FnMut(&mut Expression, Option<&str>, &dyn Fn() -> Type),
 ) {
+    visit_repeater_model_expression_dyn(elem, &mut vis)
+}
+
+fn visit_repeater_model_expression_dyn(
+    elem: &ElementRc,
+    vis: &mut dyn FnMut(&mut Expression, Option<&str>, &dyn Fn() -> Type),
+) {
     let repeated = elem
         .borrow_mut()
         .repeated
@@ -3719,12 +3742,12 @@ pub fn visit_element_expressions(
 pub fn visit_element_expressions_with_location(
     elem: &ElementRc,
     fallback: &SourceLocation,
-    vis: &mut impl FnMut(&Expression, &SourceLocation),
+    vis: &mut dyn FnMut(&Expression, &SourceLocation),
 ) {
     fn visit(
         expr: &Expression,
         location: &SourceLocation,
-        vis: &mut impl FnMut(&Expression, &SourceLocation),
+        vis: &mut dyn FnMut(&Expression, &SourceLocation),
     ) {
         match expr {
             Expression::FunctionCall { source_location: Some(location), .. } => {

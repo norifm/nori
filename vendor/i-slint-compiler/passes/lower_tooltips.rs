@@ -107,7 +107,7 @@ fn build_tooltip_content(
     tooltip_text: Option<NamedReference>,
     children: Vec<ElementRc>,
 ) -> ElementRc {
-    let mut bindings = std::collections::BTreeMap::new();
+    let mut bindings = crate::sorted_map::SortedMap::new();
     if let Some(tooltip_text) = tooltip_text {
         bindings.insert(
             SmolStr::new_static("text"),

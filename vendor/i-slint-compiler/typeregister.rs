@@ -3,7 +3,7 @@
 
 // cSpell: ignore imum noarg strarg
 
-use alloc::collections::BTreeMap;
+use crate::sorted_map::SortedMap as BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;

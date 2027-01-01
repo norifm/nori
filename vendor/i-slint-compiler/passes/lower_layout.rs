@@ -1367,7 +1367,7 @@ fn single_cell_layout_info_binding(
     // Literal fields for built-ins with static info; otherwise a local holding
     // the cell's layout info property, stored only when a field is read.
     enum Implicit {
-        Literal(std::collections::BTreeMap<SmolStr, Expression>),
+        Literal(crate::sorted_map::SortedMap<SmolStr, Expression>),
         Prop(Expression),
         Expensive,
     }

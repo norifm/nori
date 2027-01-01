@@ -20,10 +20,6 @@ use crate::object_tree::{Component, Document, ElementRc};
 
 pub mod accessor_names;
 
-#[cfg(feature = "cpp")]
-pub mod cpp;
-#[cfg(feature = "cpp")]
-pub mod cpp_live_preview;
 #[cfg(feature = "rust")]
 pub mod rust;
 #[cfg(feature = "rust")]
@@ -33,16 +29,8 @@ pub mod rust_live_preview;
 #[cfg(feature = "slint-sc")]
 pub mod slint_sc;
 
-#[cfg(feature = "python")]
-pub mod python;
-
-#[cfg(feature = "typescript")]
-pub mod typescript;
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum OutputFormat {
-    #[cfg(feature = "cpp")]
-    Cpp(cpp::Config),
     #[cfg(feature = "rust")]
     Rust,
     /// Safety-critical subset of Slint.  Generates minimal Rust code
@@ -51,25 +39,13 @@ pub enum OutputFormat {
     SlintSc,
     Interpreter,
     Llr,
-    #[cfg(feature = "python")]
-    Python,
-    #[cfg(feature = "typescript")]
-    TypeScript,
 }
 
 impl OutputFormat {
     pub fn guess_from_extension(path: &std::path::Path) -> Option<Self> {
         match path.extension().and_then(|ext| ext.to_str()) {
-            #[cfg(feature = "cpp")]
-            Some("cpp") | Some("cxx") | Some("h") | Some("hpp") => {
-                Some(Self::Cpp(cpp::Config::default()))
-            }
             #[cfg(feature = "rust")]
             Some("rs") => Some(Self::Rust),
-            #[cfg(feature = "python")]
-            Some("py") => Some(Self::Python),
-            #[cfg(feature = "typescript")]
-            Some("ts") => Some(Self::TypeScript),
             _ => None,
         }
     }
@@ -79,17 +55,11 @@ impl std::str::FromStr for OutputFormat {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
-            #[cfg(feature = "cpp")]
-            "cpp" => Ok(Self::Cpp(cpp::Config::default())),
             #[cfg(feature = "rust")]
             "rust" => Ok(Self::Rust),
             #[cfg(feature = "slint-sc")]
             "slint-sc" | "rust-sc" => Ok(Self::SlintSc),
             "llr" => Ok(Self::Llr),
-            #[cfg(feature = "python")]
-            "python" => Ok(Self::Python),
-            #[cfg(feature = "typescript")]
-            "typescript" => Ok(Self::TypeScript),
             _ => Err(format!("Unknown output format {s}")),
         }
     }
@@ -106,11 +76,6 @@ pub fn generate(
     #![allow(unreachable_code)]
 
     match format {
-        #[cfg(feature = "cpp")]
-        OutputFormat::Cpp(config) => {
-            let output = cpp::generate(doc, config, compiler_config)?;
-            write!(destination, "{output}")?;
-        }
         #[cfg(feature = "rust")]
         OutputFormat::Rust => {
             let output = rust::generate(doc, compiler_config)?;
@@ -134,16 +99,6 @@ pub fn generate(
             let root = crate::llr::lower_to_item_tree::lower_to_item_tree(doc, compiler_config);
             let mut output = String::new();
             crate::llr::pretty_print::pretty_print(&root, &mut output).unwrap();
-            write!(destination, "{output}")?;
-        }
-        #[cfg(feature = "python")]
-        OutputFormat::Python => {
-            let output = python::generate(doc, compiler_config, destination_path)?;
-            write!(destination, "{output}")?;
-        }
-        #[cfg(feature = "typescript")]
-        OutputFormat::TypeScript => {
-            let output = typescript::generate(doc, compiler_config)?;
             write!(destination, "{output}")?;
         }
     }

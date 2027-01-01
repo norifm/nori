@@ -3,7 +3,7 @@
 
 //! The classes of the native items of the run-time, and the properties they declare
 
-use alloc::collections::BTreeMap;
+use crate::sorted_map::SortedMap as BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;

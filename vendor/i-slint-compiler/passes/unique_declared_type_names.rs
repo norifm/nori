@@ -13,9 +13,10 @@ use crate::diagnostics::SourceLocation;
 use crate::expression_tree::Expression;
 use crate::langtype::{Struct, StructName, Type, visit_declared_types};
 use crate::object_tree::*;
+use crate::sorted_map::SortedMap as BTreeMap;
 use smol_str::{SmolStr, format_smolstr};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// Identifies a declaration by its source location, so two references to the same declared type

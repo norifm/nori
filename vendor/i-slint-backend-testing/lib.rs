@@ -19,12 +19,6 @@ pub use testing_backend::{TestingBackend, TestingBackendOptions};
 pub use testing_backend::{TestingWindow, mock_elapsed_time};
 #[cfg(all(feature = "ffi", not(test)))]
 mod ffi;
-#[cfg(any(feature = "system-testing", feature = "mcp"))]
-pub(crate) mod introspection;
-#[cfg(feature = "mcp")]
-pub mod mcp_server;
-#[cfg(feature = "system-testing")]
-pub mod systest;
 
 /// Initialize the testing backend without support for event loop.
 /// This means that each test thread can use its own backend, but global functions that needs

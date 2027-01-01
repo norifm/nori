@@ -11,8 +11,9 @@ use crate::embedded_resources::{BitmapFont, BitmapGlyph, BitmapGlyphs};
 use crate::expression_tree::Expression;
 use crate::expression_types::Unit;
 use crate::object_tree::*;
+use crate::sorted_map::SortedMap as BTreeMap;
 use crate::source_path::SourcePath;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use i_slint_common::sharedfontique::{self, fontique, skrifa};

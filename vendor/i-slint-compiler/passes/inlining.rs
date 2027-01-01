@@ -11,10 +11,10 @@ use crate::expression_tree::{BindingExpression, Expression, NamedReference};
 use crate::langtype::Type;
 use crate::native_class::PropertyVisibility;
 use crate::object_tree::*;
+use crate::sorted_map::Entry;
 use by_address::ByAddress;
 use smol_str::SmolStr;
 use std::cell::RefCell;
-use std::collections::btree_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
@@ -511,10 +511,10 @@ fn inline_element(
     }
     for (k, val) in inlined_component.root_element.borrow().change_callbacks.iter() {
         match elem_mut.change_callbacks.entry(k.clone()) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
+            crate::sorted_map::Entry::Vacant(entry) => {
                 entry.insert(val.clone());
             }
-            std::collections::btree_map::Entry::Occupied(mut entry) => {
+            crate::sorted_map::Entry::Occupied(mut entry) => {
                 entry.get_mut().get_mut().splice(0..0, val.borrow().iter().cloned());
             }
         }

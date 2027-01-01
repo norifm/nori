@@ -3,8 +3,8 @@
 
 //! The base type of an element, and the lookup of its properties
 
+use crate::sorted_map::SortedMap as BTreeMap;
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::rc::Rc;
 use std::sync::Arc;

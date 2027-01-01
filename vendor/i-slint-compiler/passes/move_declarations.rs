@@ -8,10 +8,11 @@
 use crate::element_type::ElementType;
 use crate::expression_tree::{Expression, NamedReference};
 use crate::object_tree::*;
+use crate::sorted_map::SortedMap as BTreeMap;
 use by_address::ByAddress;
 use core::cell::RefCell;
 use smol_str::{SmolStr, format_smolstr};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// The root-level name of each declaration that is going to be moved, keyed by the

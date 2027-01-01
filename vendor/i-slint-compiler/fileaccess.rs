@@ -85,6 +85,10 @@ pub fn write_file_if_changed(path: &std::path::Path, content: &[u8]) -> std::io:
 mod builtin_library {
     include!(env!("SLINT_WIDGETS_LIBRARY"));
 
+    fn widget_library() -> &'static [(&'static str, &'static BuiltinDirectory<'static>)] {
+        builtin_widgets!()
+    }
+
     pub type BuiltinDirectory<'a> = [&'a BuiltinFile<'a>];
 
     pub struct BuiltinFile<'a> {

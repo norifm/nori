@@ -11,8 +11,8 @@ use crate::expression_types::{
     EasingCurve, ImageReference, MinMaxOp, OperatorClass, Orientation, operator_class,
 };
 use crate::langtype::{ConstantExpression, Keys, Type};
+use crate::sorted_map::SortedMap as BTreeMap;
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
@@ -803,7 +803,7 @@ macro_rules! visit_impl {
                 });
             }
             Expression::FlexboxLayoutInfoCrossAxisWithMeasure { arguments, measure_cells } => {
-                arguments.$iter().for_each(&mut $visitor);
+                arguments.$iter().for_each(|e| $visitor(e));
                 measure_cells.$iter().for_each(|x| {
                     if let FlexboxMeasureCell::Static { v_info } = x {
                         $visitor(v_info);
@@ -838,12 +838,18 @@ macro_rules! visit_impl {
 impl Expression {
     /// Call the visitor for each sub-expression (not recursive)
     pub fn visit(&self, mut visitor: impl FnMut(&Self)) {
-        visit_impl!(self, visitor, as_ref, iter, values)
+        fn visit(this: &Expression, visitor: &mut dyn FnMut(&Expression)) {
+            visit_impl!(this, visitor, as_ref, iter, values)
+        }
+        visit(self, &mut visitor)
     }
 
     /// Call the visitor for each sub-expression (not recursive)
     pub fn visit_mut(&mut self, mut visitor: impl FnMut(&mut Self)) {
-        visit_impl!(self, visitor, as_mut, iter_mut, values_mut)
+        fn visit(this: &mut Expression, visitor: &mut dyn FnMut(&mut Expression)) {
+            visit_impl!(this, visitor, as_mut, iter_mut, values_mut)
+        }
+        visit(self, &mut visitor)
     }
 
     /// Visit itself and each sub expression recursively

@@ -6,9 +6,10 @@
 use crate::expression_tree::*;
 use crate::langtype::Type;
 use crate::object_tree::*;
+use crate::sorted_map::SortedMap as BTreeMap;
 use smol_str::{SmolStr, format_smolstr};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 pub fn deduplicate_property_read(component: &Component) {
     visit_all_expressions(component, |expr, ty| {

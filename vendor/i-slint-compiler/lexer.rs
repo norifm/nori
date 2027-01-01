@@ -190,9 +190,10 @@ pub fn lex_identifier(text: &str, _: &mut LexState) -> usize {
     let mut len = 0;
     for c in text.chars() {
         let valid = if len == 0 {
-            c == '_' || xid_start.contains(c)
+            c == '_' || if c.is_ascii() { c.is_ascii_alphabetic() } else { xid_start.contains(c) }
         } else {
-            c == '-' || xid_continue.contains(c)
+            matches!(c, '-' | '_')
+                || if c.is_ascii() { c.is_ascii_alphanumeric() } else { xid_continue.contains(c) }
         };
         if !valid {
             break;
