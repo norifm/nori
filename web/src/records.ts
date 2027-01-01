@@ -1,17 +1,6 @@
 // Named fields let Rust omit optional values. MessagePack retains integer timestamps and file sizes
 // beyond 32 bits when the page sends a song back to the worker.
-import { Decoder, Encoder } from "@msgpack/msgpack";
-
-const encoder = new Encoder({ ignoreUndefined: true });
-const decoder = new Decoder();
-
-export function pack(value: unknown): Uint8Array<ArrayBuffer> {
-  return encoder.encode(value);
-}
-
-export function unpack<T>(bytes: Uint8Array): T {
-  return decoder.decode(bytes) as T;
-}
+export { pack, unpack } from "./packed.ts";
 
 /** Small status records and page arguments, whose identity survives an unchanged reply. */
 export function same(a: unknown, b: unknown): boolean {

@@ -165,7 +165,7 @@
             {#if qr}
               <svg class="qr" id="pair-code" viewBox="-2 -2 {qr.size + 4} {qr.size + 4}" role="img" aria-label={W.syncLink}><rect x="-2" y="-2" width={qr.size + 4} height={qr.size + 4} fill="white" /><path d={qr.path} fill="black" /></svg>
             {/if}
-            {#if shownShort}<p class="short" id="pair-short" aria-label={shownShort.split("").join(" ")}>{shownShort}</p>{/if}
+            {#if shownShort}<output class="short" id="pair-short" aria-label={shownShort.split("").join(" ")}>{shownShort}</output>{/if}
             {#if waitsOn}<p class="error edge">{refused}</p>{/if}
             <p class="sub edge">{#if showSteps}{W.settings} → {W.yourDevices} → {W.syncPair}<br />{/if}{shownShort ? W.syncCodeType : W.syncCodeLasts}</p>
             {#if copy === "manual"}
