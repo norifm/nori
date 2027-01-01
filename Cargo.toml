@@ -340,12 +340,11 @@ incremental = true
 inherits = "release"
 debug = "line-tables-only"
 
-# What ships (tools/release.sh: the APK, desktop packages, the iPhone app): whole-program optimized, minutes
-# to link.
+# Shipping builds use ThinLTO so LLVM can optimize the final link across cores.
 [profile.dist]
 inherits = "release"
 opt-level = "s"
-lto = "fat"
+lto = "thin"
 codegen-units = 1
 incremental = false
 # Unwind, not abort: a panic in the core reached through uniffi then comes out in Kotlin as an exception
@@ -389,11 +388,10 @@ symphonia-core = { path = "vendor/symphonia-core" }
 symphonia-format-isomp4 = { path = "vendor/symphonia-format-isomp4" }
 symphonia-format-ogg = { path = "vendor/symphonia-format-ogg" }
 
-# The web client's wasm (web/build.sh): small over fast, and a panic ends the worker (wasm has no unwinding).
 # What ships is small by default: most of the code runs on a tap (pages, the database, remote control,
 # lyrics, settings, the bindings), where its size costs more than its speed saves. The code the music,
 # its analysis and the covers run through stays fast: the player, the engine and the stretcher,
-# Android's AudioTrack writer, the decoders, the FFT, image decoding, and wasmtime's calls
+# the decoders, the FFT, image decoding, and wasmtime's calls
 # into plugins (their sound stages). The plugin compiler (Cranelift) runs only at install, so it is small too.
 [profile.dist.package.nori-audio]
 opt-level = 3
@@ -412,12 +410,6 @@ opt-level = 3
 [profile.dist.package.nori-desktop-ui]
 opt-level = "z"
 codegen-units = 16
-
-[profile.dist.package.nori-android]
-opt-level = 3
-# The library links here: with an override of its own Cargo leaves out the profile's `strip`, and the APK
-# carried 11 MB of symbol table.
-strip = true
 
 [profile.dist.package.nori-stretch]
 opt-level = 3
@@ -515,8 +507,10 @@ opt-level = 3
 [profile.dist.package.wasmtime]
 opt-level = 3
 
+# Keep the web client's wasm small. A panic ends the worker (wasm has no unwinding).
 [profile.web]
 inherits = "dist"
+lto = "fat"
 opt-level = "z"
 panic = "abort"
 # wasm-bindgen needs target_features. Binaryen strips the remaining names after binding.

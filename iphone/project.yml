@@ -50,7 +50,11 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": "$(SRCROOT)/../build/iphone/lib/iphoneos"
         "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(SRCROOT)/../build/iphone/lib/iphonesimulator"
-        OTHER_LDFLAGS: ["-lnori_ios", "-lc++"]
+        OTHER_LDFLAGS: ["-lnori_ios", "-lc++", "$(NORI_RELEASE_LDFLAGS)"]
+      configs:
+        Release:
+          # ThinLTO leaves Rust symbols global across object files. Keep the C entry points.
+          NORI_RELEASE_LDFLAGS: "-Wl,-x,-unexported_symbol,__R*"
     dependencies:
       - target: noriWidgets
       - sdk: AVFoundation.framework

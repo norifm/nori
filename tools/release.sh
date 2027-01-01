@@ -320,8 +320,7 @@ fi
 
 # The steps run in lanes side by side, each lane one step after another: the tests and then the APK
 # (this checkout's target directory); the iPhone app and Mac packages (separate target directories, so neither
-# waits for the other's lock); the Linux packages (Docker). Shipping builds spend most of their
-# time in fat LTO on one core, so the lanes share the machine instead of waiting in a row. Each step's
+# waits for the other's lock); the Linux packages (Docker). Each step's
 # output goes to $out/logs/<step>.log; what failed is said when every lane is done. Steps chain with &&:
 # a function run as a condition does not stop at a failing command.
 logs="$out/logs"

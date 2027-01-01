@@ -80,8 +80,8 @@ The workspace defines these profiles in `Cargo.toml`:
 | `android-dev` | Debug APKs | Inherits `dev` with `nori-android` at `-O0` so debug APKs compile and link quickly while audio and codecs stay optimized |
 | `release` | `cargo run --release` | Optimized and incremental, so an edit rebuilds in seconds |
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
-| `dist` | Release, perf and nightly APKs, desktop packages, the iPhone app | Built for size but for the hot crates, fat LTO, one codegen unit, stripped. Desktop and terminal packages use thin LTO |
-| `web` | `web/build.sh` | `dist` with `opt-level = "z"` and `panic = "abort"` |
+| `dist` | Release, perf and nightly APKs, desktop packages, the iPhone app | ThinLTO, stripped, optimized for size except in the hot crates |
+| `web` | `web/build.sh` | `dist` with fat LTO, `opt-level = "z"` and `panic = "abort"` |
 
 The development profile turns off link-time optimization. Keep the same profile across
 edits to reuse dependencies. To test AutoMix on its own, run `tools/check.sh rust -p nori-mix`.

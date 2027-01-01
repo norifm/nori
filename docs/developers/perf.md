@@ -99,9 +99,8 @@ It also takes the case `stage`, a plugin's sound stage through wasmtime. The out
 
 ### Profile the shipping build
 
-`release` is not what ships. `dist` adds fat LTO, builds most code for size and the hot crates at
-opt-level 3. Check a change that depends on inlining or the optimization level with `--profile dist`,
-and with `CARGO_PROFILE_DIST_LTO=thin` for the desktop and terminal apps, which ship with thin LTO.
+Check a change that depends on inlining or the optimization level with `--profile dist`.
+Native packages use ThinLTO and build most code for size, with the hot crates at opt-level 3.
 Release builds have no LTO, so a non-generic `pub fn` that a hot loop calls in another crate needs
 `#[inline]`.
 
