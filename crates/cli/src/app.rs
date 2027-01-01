@@ -1972,6 +1972,13 @@ pub enum WelcomeLine {
     More { selected: usize },
 }
 
+impl WelcomeLine {
+    /// Whether `other` is this row. More stays the same one as its count changes.
+    pub fn same(&self, other: &Self) -> bool {
+        self == other || matches!((self, other), (Self::More { .. }, Self::More { .. }))
+    }
+}
+
 /// A line of the first screen.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProviderLine {
@@ -5695,7 +5702,7 @@ impl App {
             KeyCode::Enter | KeyCode::Char(' ') if at == lines => self.welcome_on(WelcomeEvent::Continue),
             KeyCode::Enter | KeyCode::Char(' ') => {
                 // Ignore a click on a source that disappeared before the redraw.
-                if let Some(row) = rows.get(at).filter(|row| current.contains(row)) {
+                if let Some(row) = rows.get(at).filter(|row| current.iter().any(|line| line.same(row))) {
                     self.welcome_line(row.clone());
                 }
             }

@@ -3214,7 +3214,7 @@ fn welcome(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     if let Some(previous) = &app.login.welcome_rows {
         if sel.at == previous.len() {
             sel.at = lines.len();
-        } else if let Some(at) = previous.get(sel.at).and_then(|row| lines.iter().position(|line| line == row)) {
+        } else if let Some(at) = previous.get(sel.at).and_then(|row| lines.iter().position(|line| line.same(row))) {
             sel.at = at;
         }
     }

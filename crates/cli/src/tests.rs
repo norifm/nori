@@ -6484,6 +6484,15 @@ fn welcome_catalog_keeps_the_highlighted_source() {
     a.settings.own.shelf = Shelf::Read(nori_plugins::Offers { offers: vec![provider("Audio"), provider("Music"), provider("Video")], failed: vec![] });
     key(&mut a, KeyCode::Enter);
     assert!(a.welcome.picked.is_empty(), "a vanished source cannot select its replacement");
+
+    // Picking a source changes More's count, not which row it is.
+    a.login.choice.at = a.welcome_lines().1.iter().position(|row| matches!(row, crate::app::WelcomeLine::More { .. })).unwrap() + 1;
+    draw(&mut a, 90, 30);
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Up);
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.welcome.picked.len(), 1);
+    assert!(!a.more_plugins, "More closes before the count is redrawn");
 }
 
 /// A third provider stays behind More even when installed, and collapsing keeps the pick.
