@@ -182,7 +182,7 @@ pub(crate) fn syncing(settings: Arc<Settings>, tell: js_sys::Function) -> Arc<Sy
 
 /// The page's words for the kinds of device, from its record.
 pub(crate) fn kind_words(bytes: &[u8]) -> nori_core::remote::KindWords {
-    let k: Kinds = rmp_serde::from_slice(bytes).unwrap_or_default();
+    let k: Kinds = nori_pack::from_slice(bytes).unwrap_or_default();
     nori_core::remote::KindWords { phone: k.phone, desktop: k.desktop, terminal: k.terminal, guest: k.guest, tv: k.tv, browser: k.browser }
 }
 

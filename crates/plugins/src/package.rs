@@ -327,7 +327,7 @@ fn stage(from: &Path, root: &Path, key: Option<&str>, repo: Option<&str>, shown:
     let get = |n: &str| files.iter().find(|(name, _)| name == n).map(|(_, b)| b);
     let wasm = get("plugin.wasm").ok_or_else(|| Refusal::Unreadable("The plugin package is missing plugin.wasm".into()))?;
     let section = Manifest::section(wasm)?;
-    let manifest = Manifest::of_section(&section)?;
+    let manifest = Manifest::of_section(section)?;
     if manifest.extends("sound-stage") && manifest.stage.is_none() {
         return Err(Refusal::Unreadable("The plugin manifest is missing the sound stage slot".into()));
     }
@@ -352,7 +352,7 @@ fn stage(from: &Path, root: &Path, key: Option<&str>, repo: Option<&str>, shown:
         fs::write(staged.staging.join(name), bytes).map_err(unwritable)?;
     }
     // Read at every start in place of the wasm.
-    fs::write(staged.staging.join(MANIFEST), &section).map_err(unwritable)?;
+    fs::write(staged.staging.join(MANIFEST), section).map_err(unwritable)?;
     keep_record(&staged.staging, &record).map_err(unwritable)?;
     let missing = runtime::missing(&runtime::component(&staged.staging)?.0);
     if !missing.is_empty() {

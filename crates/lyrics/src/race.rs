@@ -18,7 +18,7 @@ use nori_time::{Duration, Instant};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use nori_model::{Lyrics, Song};
 use nori_net::transport::Transport;
-use nori_player::automix::vocal::VocalCurve;
+use nori_audio::sung::VocalCurve;
 use nori_settings::lyrics_sources::{LyricsLookup, LyricsOrigin, LyricsService};
 use serde::{Deserialize, Serialize};
 
@@ -440,13 +440,13 @@ struct Kept<L = Lyrics, N = Named> {
 }
 
 /// An answer's cache entry; the chosen one's also with its service, its score and whether the song was measured.
-fn kept(lyrics: &Lyrics, named: &Named, chosen: Option<(Asked, f64, bool)>) -> Result<Vec<u8>, rmp_serde::encode::Error> {
+fn kept(lyrics: &Lyrics, named: &Named, chosen: Option<(Asked, f64, bool)>) -> Result<Vec<u8>, nori_pack::Error> {
     kept_minding(lyrics, named, chosen, true, false)
 }
 
 /// [`kept`], and whether everything was done about words that lose their place.
-fn kept_minding(lyrics: &Lyrics, named: &Named, chosen: Option<(Asked, f64, bool)>, minded: bool, lines_enough: bool) -> Result<Vec<u8>, rmp_serde::encode::Error> {
-    rmp_serde::to_vec(&Kept {
+fn kept_minding(lyrics: &Lyrics, named: &Named, chosen: Option<(Asked, f64, bool)>, minded: bool, lines_enough: bool) -> Result<Vec<u8>, nori_pack::Error> {
+    nori_pack::to_vec(&Kept {
         lyrics,
         named,
         source: chosen.map(|c| c.0.name()),
@@ -460,7 +460,7 @@ fn kept_minding(lyrics: &Lyrics, named: &Named, chosen: Option<(Asked, f64, bool
 fn read_kept(cache: &dyn LyricsCache, key: &str, body: &[u8]) -> Option<Kept> {
     // A compact Kept array always starts with a UTF-8 continuation byte. Older answers were text.
     if matches!(body.first(), Some(0x90..=0x9f)) {
-        return rmp_serde::from_slice(body).ok();
+        return nori_pack::from_slice(body).ok();
     }
     let text = String::from_utf8_lossy(body);
     let answer: Kept = match text.strip_prefix("nori-answer1:") {
@@ -469,7 +469,7 @@ fn read_kept(cache: &dyn LyricsCache, key: &str, body: &[u8]) -> Option<Kept> {
     };
     // A damaged entry may still be readable. Keep its original bytes if decoding was lossy.
     if matches!(text, std::borrow::Cow::Borrowed(_)) && !answer.lyrics.lines.is_empty() {
-        if let Ok(new) = rmp_serde::to_vec(&answer) {
+        if let Ok(new) = nori_pack::to_vec(&answer) {
             cache.migrate(key, body, &new);
         }
     }
@@ -995,8 +995,8 @@ mod tests {
     // ---- checked against the song's voice ----------------------------------------------------------------
 
     /// A synthetic song with a sung line at known times, its curve, and a song record of its length.
-    fn measured() -> (Song, nori_player::automix::vocal::VocalCurve, Vec<Vec<(f64, f64)>>) {
-        use nori_player::automix::eval::{Song as Synthetic, Style, FULL, SUNG};
+    fn measured() -> (Song, VocalCurve, Vec<Vec<(f64, f64)>>) {
+        use nori_mix::automix::eval::{Song as Synthetic, Style, FULL, SUNG};
         let synthetic = Synthetic { sections: vec![(4, FULL), (12, SUNG), (6, FULL), (12, SUNG), (4, FULL)], ..Synthetic::new("race", Style::Backbeat, 112.0, 2, false) };
         let (curve, phrases, secs) = crate::sync::tests::sung(&synthetic);
         (Song { duration: secs.round() as u32, ..tune() }, curve, phrases)
@@ -1049,7 +1049,7 @@ mod tests {
     /// Venom (testdata/rap/venom): its curve, the song, what each answer named, and the answers of LyricsPlus and
     /// BetterLyrics (Apple's line timing, on time), and LRCLIB (timed loosely: its lines start a little early and
     /// its words are squeezed, so a repeating beat suggests a spurious one-second correction).
-    fn venom() -> (nori_player::automix::vocal::VocalCurve, Song, Named, [Lyrics; 3]) {
+    fn venom() -> (VocalCurve, Song, Named, [Lyrics; 3]) {
         let (curve, answers) = crate::sync::tests::real_song("rap/venom");
         let of = |service: &str| answers.iter().find(|a| a.0 == service).unwrap().1.clone();
         let s = Song { title: "Venom".into(), artist: "Eminem".into(), duration: 270, ..Default::default() };
@@ -1209,7 +1209,7 @@ mod tests {
 
     /// The response cache in memory, keys in the second set counting as old, and the song's vocal curve.
     #[derive(Default)]
-    struct Kept(Mutex<HashMap<String, Vec<u8>>>, Mutex<HashSet<String>>, Option<nori_player::automix::vocal::VocalCurve>);
+    struct Kept(Mutex<HashMap<String, Vec<u8>>>, Mutex<HashSet<String>>, Option<VocalCurve>);
 
     impl LyricsCache for Kept {
         fn get(&self, key: &str) -> Option<Vec<u8>> {
@@ -1227,7 +1227,7 @@ mod tests {
                 *body = new.to_vec();
             }
         }
-        fn voice(&self, _: &Song) -> Option<nori_player::automix::vocal::VocalCurve> {
+        fn voice(&self, _: &Song) -> Option<VocalCurve> {
             self.2.clone()
         }
     }
@@ -1368,12 +1368,12 @@ mod tests {
             assert_eq!((k.source.as_deref(), k.score, k.measured), (Some("LRCLIB"), Some(0.55), true));
             assert_eq!(k.lyrics.lines[0].words[0].start_ms, 1300);
             assert!(!cache.fresh("pick", LOW_RETRY_MS));
-            assert!(rmp_serde::from_slice::<super::Kept>(&cache.get("pick").unwrap()).is_ok());
+            assert!(nori_pack::from_slice::<super::Kept>(&cache.get("pick").unwrap()).is_ok());
         }
         for old in [b"[00:01.00]old".as_slice(), b"nori-lyrics-1\n{\"lines\":[{\"text\":\"old\"}]}"] {
             cache.put("answer", old.to_vec());
             assert_eq!(cached_answer(&cache, "answer").unwrap().lyrics.lines[0].text, "old");
-            assert!(rmp_serde::from_slice::<super::Kept>(&cache.get("answer").unwrap()).is_ok());
+            assert!(nori_pack::from_slice::<super::Kept>(&cache.get("answer").unwrap()).is_ok());
         }
         let lossy = b"[00:01.00]old\xff";
         cache.put("lossy", lossy.to_vec());

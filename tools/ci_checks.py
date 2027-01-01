@@ -252,8 +252,8 @@ def plan(base, dirs, users):
     if "rust" in edited:
         tests = None  # Exercise every shard of the changed test job.
     elif tests:
-        # Keep the Rust job for workspace doctests. Its nextest run excludes both desktop crates.
-        tests = tests - {"nori-desktop", "nori-desktop-ui"}
+        # Keep the Rust job for workspace doctests. Its nextest run excludes the desktop crates.
+        tests = tests - {"nori-desktop", "nori-desktop-ui", "nori-glsl"}
     return jobs | edited, tests, repository
 
 

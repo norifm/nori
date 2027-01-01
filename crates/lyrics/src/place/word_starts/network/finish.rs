@@ -80,7 +80,7 @@ fn listen(sung: &Sung, i: usize, idx: &[usize; 7], row: &mut [f32; 41]) {
 
 impl Detector {
     fn load() -> Self {
-        let mut b = Bytes(&nori_beat_model::WORD_RELEASES);
+        let mut b = Bytes(nori_beat_model::word_releases());
         assert_eq!(b.take::<4>(), b"END1");
         assert_eq!(u32::from_le_bytes(*b.take()) as usize, WIDTH);
         let model = Self {

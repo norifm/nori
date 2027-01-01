@@ -37,11 +37,11 @@ license(
 rust_library(
     name = "uniffi_bindgen",
     deps = [
-        "@crates__anyhow-1.0.105//:anyhow",
+        "@crates__anyhow-1.0.106//:anyhow",
         "@crates__askama-0.16.1//:askama",
         "@crates__camino-1.2.6//:camino",
         "@crates__cargo_metadata-0.23.1//:cargo_metadata",
-        "@crates__fs-err-3.3.2//:fs_err",
+        "@crates__fs-err-3.3.3//:fs_err",
         "@crates__goblin-0.8.2//:goblin",
         "@crates__heck-0.5.0//:heck",
         "@crates__indexmap-2.15.0//:indexmap",

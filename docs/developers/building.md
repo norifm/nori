@@ -83,10 +83,9 @@ The workspace defines these profiles in `Cargo.toml`:
 | `dist` | Release, perf and nightly APKs, desktop packages, the iPhone app | Built for size but for the hot crates, fat LTO, one codegen unit, stripped. Desktop and terminal packages use thin LTO |
 | `web` | `web/build.sh` | `dist` with `opt-level = "z"` and `panic = "abort"` |
 
-For a fresh build where compile time matters more than runtime, try
-`CARGO_PROFILE_DEV_LTO=off cargo build -p nori-player`. This disables link-time optimization
-within each crate. Keep the same setting across edits to reuse the compiled dependencies.
-The default runs the playback tests faster.
+The development profile turns off link-time optimization. Keep the same profile across
+edits to reuse dependencies. To test AutoMix on its own, run `tools/check.sh rust -p nori-mix`.
+Use `tools/check.sh rust -p nori-player --test pipeline` for end-to-end playback.
 
 `dist` takes minutes to link. It keeps `panic = "unwind"`, so a panic in the core comes out in Kotlin as
 an exception. To get backtrace lines or a debugger's variables, set `CARGO_PROFILE_DEV_DEBUG=line-tables-only`
@@ -376,7 +375,7 @@ and clippy skip it.
 `nix develop` has them all. Otherwise:
 
 - The target: `rustup target add wasm32-unknown-unknown`.
-- wasm-bindgen-cli at the version in `Cargo.lock`: `cargo install wasm-bindgen-cli --version 0.2.130`.
+- wasm-bindgen-cli at the version in `Cargo.lock`: `cargo install wasm-bindgen-cli --version 0.2.132`.
 - `wasm-opt` (from binaryen) and `brotli`.
 - Node 22.12 or newer with npm.
 - A clang that targets wasm32, for SQLite's C code, with `llvm-ar` beside it. `tools/wasm-clang.sh` takes
@@ -614,8 +613,8 @@ The `.ipa` carries no Apple ID. Open it in AltStore on an iPhone, and AltStore s
 
 ## Check the crates without `std`
 
-nori-player, nori-model and nori-remote also build with their `std` feature off, for firmware on a
-microcontroller. nori-sink-protocol has no `std` feature at all. This check needs the nightly toolchain
+nori-audio, nori-player, nori-model and nori-remote also build with their `std` feature off
+for firmware on a microcontroller. nori-sink-protocol has no `std` feature at all. This check needs the nightly toolchain
 with the `riscv32imafc-unknown-none-elf` target:
 
 ```sh
@@ -626,7 +625,8 @@ Use this table to check which APIs firmware can depend on.
 
 | Crate | What builds without `std` |
 | --- | --- |
-| nori-player | The sound chain's DSP and the records that set it, with float math from libm |
+| nori-audio | DSP and playback records, with float math from libm |
+| nori-player | Re-exports those sound controls and records |
 | nori-model | The library records and their serialization |
 | nori-remote | Wire frames, device authorization and LAN authentication |
 | nori-sink-protocol | All of it |
@@ -668,16 +668,26 @@ each other's binaries nor wait on one Cargo lock.
 The first queued build in a worktree without build output starts from the fullest build of another worktree
 (`tools/warm_target.py`). It clones that `target/` copy-on-write, on a disk that can (APFS, Btrfs, XFS), and
 Cargo builds only what differs. The two are independent afterwards and share the space of what stays the same.
-Set `NORI_COLD_BUILD=1` to build from nothing.
+The wrapper gives rustc stable paths for incremental builds in the repository's own
+`target/` so an edit can reuse the previous checkout's compiled functions. Code that
+embeds the checkout path or another binary's path must rebuild. A locked profile or
+unrecognized layout skips the clone. Set `NORI_COLD_BUILD=1` to skip it explicitly.
 
 The worktrees share these caches:
 
-- sccache keeps compiled libraries, including incremental builds of workspace crates, up to 30 GB
+- sccache keeps up to 30 GB of compiled libraries for dependencies and workspace crates
   (`SCCACHE_CACHE_SIZE` in `.cargo/config.toml`). Queued builds register worktree roots with sccache
   0.20.1 or later so the same crate can reuse cached output across worktrees. Registration can
   restart the server, so a build running alongside another leaves it to the next solo build. For a direct Cargo
   command in a fresh worktree, run `python3 tools/sccache_roots.py` first. Code that reads its
   manifest directory at compile time keeps a separate cache entry for each worktree.
+  A workspace library's first local build can use sccache. When Cargo has built that feature
+  set and rustc still has an incremental session, a local edit reuses it directly. This avoids
+  caching a full copy of every dependent library on each edit. Debug builds without symbols
+  use stable paths for the version macro and model weights so that other worktrees can reuse
+  their dependents.
+  The wrapper skips the shared cache for `nori-beat-model`. Cargo reuses the weights in
+  `target/` and compiling them costs less than putting another copy in the shared cache.
 - Gradle's build cache (`~/.gradle/caches`) keeps the native library, the bindings and the Kotlin
   classes. A changed `Cargo.toml` or `Cargo.lock` misses it.
 - Bazel's disk cache is `~/.cache/nori/bazel`.
@@ -691,15 +701,25 @@ After a queued build, the wrapper prunes incremental sessions unless `CARGO_INCR
 removes superseded sessions, drops entries over 14 days old, and evicts the oldest entries above 8 GiB. Once
 an hour it also removes compiled units that newer ones replaced: Cargo keeps every version of a crate it
 has built, and the wrapper keeps the newest, what those were built with, and anything from the past four hours.
-sccache has the libraries if an older one is needed again. Worktrees that have not built for four hours get
+sccache may have a library if an older one is needed again. Worktrees that have not built for four hours get
 the same cleanup from builds elsewhere. Busy profiles wait for a later cleanup. Removing the worktree removes
 its data with it.
 
-The Slint UI compiles to 780,000 lines of Rust in one crate, the slowest part of a desktop build. It keeps
-no incremental data, because an edit renumbers its elements. `tools/sccache.sh` has rustc check it on every core
-instead (`-Zthreads`, with `RUSTC_BOOTSTRAP` on a stable compiler for this crate alone). That takes up to 9 GB,
-so two worktrees take turns with it. To rule the flag out while chasing a compiler error, build with
-`RUSTC_WRAPPER=` (empty).
+The Slint UI generates hundreds of thousands of lines of Rust. An edit can renumber its elements,
+so it keeps no incremental data. In local Cargo debug builds on macOS and Linux,
+[the build script](../../crates/desktop-ui/literals.rs) puts lengths, colors, text and
+other values in a separate Rust archive. With sccache installed, changing a value can
+reuse the compiled UI and link the new values into the app. A structural edit still
+compiles the UI. Release, live preview and CI builds keep the values in Slint's code.
+The compiler can use over 10 GiB, so two worktrees take turns
+compiling it. In local development builds without debug information, `tools/sccache.sh`
+shortens the generated UI's symbol names to hashes. For readable names in UI backtraces, build
+with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`. CI keeps the full names because their repeated
+prefixes compress well in its shared archive.
+
+The wrapper enables parallel type checking for the UI and selected large development builds.
+It sets `RUSTC_BOOTSTRAP` only for compiler calls that need unstable flags. To investigate a
+compiler error without the wrapper, build with `RUSTC_WRAPPER=` (empty).
 
 `cargo clean` or `cargo sweep --time 14` (from `cargo install cargo-sweep`) frees more space.
 
@@ -1130,7 +1150,7 @@ from source. The release packaging steps select their files separately.
 unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.
 Before a job that builds everything in its cache saves it, `tools/ci-sweep.py` deletes what that build didn't use:
 each change to a manifest or `Cargo.lock` would otherwise leave another copy of the crates above it.
-Linux and Windows jobs pack the target directory with a 2 GiB zstd window, so copies of Rust metadata and
+Linux and Windows jobs pack the target directory at zstd level 7 with a 2 GiB window, so copies of Rust metadata and
 code shared by test executables compress together.
 
 The `iphone` job is slow, so pushes and pull requests don't run it. Start Checks by hand on a branch to run it

@@ -1,0 +1,28 @@
+[package]
+name = "nori-peer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ordered data channels between Jam listeners, over WebRTC or the browser's page"
+
+[lib]
+name = "nori_peer"
+
+[dependencies]
+futures-channel.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# str0m handles ICE, DTLS and SCTP. Nori owns the UDP sockets and supplies STUN candidates.
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
+stun-types = { version = "2", default-features = false }
+if-addrs = "0.15"
+getrandom.workspace = true
+futures-util.workspace = true
+tokio = { version = "1", features = ["rt", "sync", "time", "net", "macros"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# The player's worker transfers a port to the page for a Jam's data channel.
+nori-tasks = { path = "../tasks" }
+wasm-bindgen.workspace = true
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["DedicatedWorkerGlobalScope", "MessageChannel", "MessagePort", "MessageEvent"] }

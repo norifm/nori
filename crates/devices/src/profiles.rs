@@ -1,12 +1,12 @@
 //! Per-output sound profiles: the types for a device step (arrival, curve adopted, undo, choice) and its
-//! resulting [`DeviceEffect`]. The decisions are `nori_player::device`'s; the steps run in nori-core.
+//! resulting [`DeviceEffect`]. The decisions are `nori_audio::device`'s; the steps run in nori-core.
 
-use nori_player::device::{self, keep_loose, BYPASS, FLAT};
-use nori_player::outputs::SPEAKER;
+use nori_audio::device::{self, keep_loose, BYPASS, FLAT};
+use nori_audio::outputs::SPEAKER;
 
 // Public: the uniffi scaffolding in crates/android names them by path.
-pub use nori_player::device::{ChoiceKind, DeviceRow};
-pub use nori_player::outputs::OutputPort;
+pub use nori_audio::device::{ChoiceKind, DeviceRow};
+pub use nori_audio::outputs::OutputPort;
 
 use nori_settings::settings::{SoundProfile, SoundSettings, StoredPrefs};
 use nori_model::AutoEqEntry;
@@ -44,7 +44,7 @@ pub struct DeviceRow {
     pub profile: Option<String>,
 }
 
-/// What happens to the [`LOOSE`] sound (see `nori_player::device::keep_loose`).
+/// What happens to the [`LOOSE`] sound (see `nori_audio::device::keep_loose`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum LooseChange {
     Keep,
@@ -140,7 +140,7 @@ pub fn loaded(sound: SoundSettings, current: &SoundSettings, per_output: bool, l
 /// The headphone model in a USB or Bluetooth output key ("Bluetooth: LE_WH-1000XM5" is
 /// "LE_WH-1000XM5"); None for other outputs and for nameless devices.
 pub fn headphones_name(output: &str) -> Option<&str> {
-    use nori_player::outputs::{parts, OutputPort};
+    use nori_audio::outputs::{parts, OutputPort};
     match parts(output) {
         (OutputPort::Usb | OutputPort::Bluetooth, name) => name.filter(|n| !n.trim().is_empty()),
         _ => None,
@@ -154,10 +154,10 @@ pub fn device_rows(known: Vec<String>, current: String, profiles: Vec<SoundProfi
     device::rows(&known, &current, &bound, &quiet)
 }
 
-/// An output key's port (`nori_player::outputs::parts`).
+/// An output key's port (`nori_audio::outputs::parts`).
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn output_port(output: String) -> OutputPort {
-    nori_player::outputs::parts(&output).0
+    nori_audio::outputs::parts(&output).0
 }
 
 /// The sound the test bridge sets for a device.

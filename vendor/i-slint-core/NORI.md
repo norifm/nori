@@ -6,7 +6,8 @@ The root manifest patches crates.io and excludes this copy from the workspace.
 When fingers rest on a touchpad, each list under the pointer waits for a swipe.
 A page that takes the release leaves its nested shelf waiting. The shelf then
 swallows the next hover and click. In `items/flickable.rs`, the page passes the
-release or cancellation to the shelf. See [Slint #15481](https://github.com/slint-ui/slint/pull/15481).
+release or cancellation to the shelf. Slint 1.20 will have the release half, merged in
+[Slint #15481](https://github.com/slint-ui/slint/pull/15481), but not the cancellation.
 
 On Linux, wheel events carry the Wayland sample time. The display clock can
 put several samples on the same frame. The touchpad tracker in
@@ -40,5 +41,13 @@ The desktop draws the lyric line being sung word by word, each word its whole ro
 `textlayout/sharedparley.rs` tells it where the whole line's own shaping puts each word, so nothing moves
 when the line changes between the two.
 
+`generated_code.rs` is the runtime of the Rust that nori's copy of the Slint compiler
+writes (`vendor/i-slint-compiler/NORI.md`). Its start says what keeps it sound: app code can
+name all of it, so whatever trusts an address, an offset, a type or a pin has to be `unsafe`.
+`model.rs`, `model/repeater.rs`, `item_tree.rs` and `properties.rs` only open up what it calls.
+
 When upgrading Slint, run `cargo test -p nori-desktop compositor::` on
 Linux and macOS, and `cargo test -p nori-desktop playing_bars_step hovering_an_icon`. Remove each patch when upstream passes its tests.
+
+On macOS, the system tray's PNG encoder uses the optional `image` dependency.
+It now follows the `system-tray` feature. The desktop supplies its own tray.

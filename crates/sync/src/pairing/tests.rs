@@ -105,7 +105,7 @@ fn a_device_that_saw_the_code_cannot_pull_the_new_device_in_without_its_yes() {
         unpaired_by: None,
     };
     let welcome =
-        rmp_serde::to_vec_named(&Welcome { names: Default::default(), pins: Default::default(), v: VERSION, device: "d".into(), key: group.key.text(), server: SERVER.into(), keep: group.keep.clone(), seen: Vec::new(), profiles: Changes::default(), destination: None, auth: None })
+        nori_pack::to_vec_named(&Welcome { names: Default::default(), pins: Default::default(), v: VERSION, device: "d".into(), key: group.key.text(), server: SERVER.into(), keep: group.keep.clone(), seen: Vec::new(), profiles: Changes::default(), destination: None, auth: None })
             .unwrap();
     let shake = m.admitting.shake.as_ref().unwrap();
     let sealed = shake.lock.seal(&welcome, &shake.info("welcome"), Some(&m.admitting.lock)).unwrap();
@@ -129,7 +129,7 @@ fn a_reveal_of_another_key_than_the_one_committed_to_is_refused() {
         _ => None,
     }) else { panic!("a nonce") };
     let nonce = nonce.try_into().unwrap();
-    let swapped = rmp_serde::to_vec(&Revealed { merge: false, key: Lock::new().key().text(), name: "Pixel".into() }).unwrap();
+    let swapped = nori_pack::to_vec(&Revealed { merge: false, key: Lock::new().key().text(), name: "Pixel".into() }).unwrap();
     let sealed = code.lock.seal(&swapped, &reveal_info(&code.meeting, &code.lock, &nonce), None).unwrap();
     pixel.send(&code.meeting, To::Everyone, Meet::Reveal(&sealed).bytes());
     assert!(matches!(&join_steps(&mac, &mut joining, Duration::ZERO)[..], [JoinStep::Refused(PairingRefused::Tampered)]));

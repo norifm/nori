@@ -6,6 +6,7 @@ use crate::browse::{AlbumSort, Decade, GenreTile, LibrarySection, LibrarySort, T
 use crate::cache_policy::{Page, Read};
 use crate::client::Client;
 use crate::{db, Core, Result};
+use crate::order::Arrange;
 use rusqlite::{params_from_iter, OptionalExtension};
 
 pub use nori_library::overview::*;
@@ -261,7 +262,7 @@ impl Core {
         );
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
-        let albums = db::decoded(st.query_map(nori_library::mixes::shuffled_params(seed), |r| db::items::album(r, 0))?, "albums")?;
+        let albums = crate::db::read_rows(&mut st, nori_library::mixes::shuffled_params(seed), "albums", &mut |r| db::items::album(r, 0))?;
         Ok(albums)
     }
 
@@ -270,7 +271,7 @@ impl Core {
         let sql = format!("SELECT {} FROM items i WHERE {} AND kind={}", db::items::ARTIST, self.indexed_album_rows(), db::ItemKind::Artist as i64);
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
-        let artists = db::decoded(st.query_map([], |r| db::items::artist(r, 0))?, "artists")?;
+        let artists = crate::db::read_rows(&mut st, [], "artists", &mut |r| db::items::artist(r, 0))?;
         Ok(artists)
     }
 
@@ -291,7 +292,7 @@ impl Core {
         );
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
-        let songs = db::decoded(st.query_map(nori_library::mixes::shuffled_params(seed), |r| db::items::song(r, 0))?, "songs")?;
+        let songs = crate::db::read_rows(&mut st, nori_library::mixes::shuffled_params(seed), "songs", &mut |r| db::items::song(r, 0))?;
         Ok(songs)
     }
 
@@ -317,7 +318,7 @@ impl Core {
                 }
             }
         }
-        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| db::natural_cmp(&a.1.name, &b.1.name)));
+        found.arrange_by(|a, b| b.0.cmp(&a.0).then_with(|| db::natural_cmp(&a.1.name, &b.1.name)));
         let mut albums: Vec<_> = found.into_iter().map(|(_, a)| a).take(OVERVIEW_SHELF).collect();
         if albums.len() < OVERVIEW_SHELF {
             // Only indexed albums can turn up again, even if the history has thousands of missing ids.
@@ -367,7 +368,7 @@ impl Core {
                 OVERVIEW_SHELF - rows.len()
             ))?;
             let known = params_from_iter(rows.iter().map(|s| s.1));
-            songs.extend(db::decoded(st.query_map(known, |r| db::items::song(r, 0))?, "songs")?);
+            songs.extend(crate::db::read_rows(&mut st, known, "songs", &mut |r| db::items::song(r, 0))?);
         }
         Ok(songs)
     }
@@ -393,7 +394,7 @@ impl Core {
         {
             let c = self.db.lock();
             let mut st = c.prepare_cached(&sql)?;
-            let rows = st.query_map([], |r| {
+            crate::db::read_rows(&mut st, [], "groups", &mut |r| {
                 let text = |at: usize| Ok::<_, rusqlite::Error>(r.get_ref(at)?.as_str_or_null()?);
                 let (album, year, genre, genres, cover) = (text(0)?, text(1)?, text(2)?, r.get_ref(3)?.as_blob().ok(), text(4)?);
                 let a = alike.of(&[album, year, genre], genres, || Alike {
@@ -410,10 +411,9 @@ impl Core {
                 }
                 Ok(())
             })?;
-            db::decoded(rows, "groups")?;
         }
         let mut alike = alike.into_values();
-        alike.sort_by(|a, b| a.album.cmp(&b.album));
+        alike.arrange_by(|a, b| a.album.cmp(&b.album));
         let (mut genres, mut decades) = (Groups::new(), Groups::new());
         for a in &alike {
             let year = a.year.to_string();

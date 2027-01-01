@@ -1,0 +1,9 @@
+[package]
+name = "nori-pack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Binary records for Nori's wire protocol and storage"
+
+[dependencies]
+serde.workspace = true

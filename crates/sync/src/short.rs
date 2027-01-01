@@ -106,7 +106,7 @@ enum Say<'a> {
 
 impl<'a> Say<'a> {
     fn bytes(&self) -> Vec<u8> {
-        rmp_serde::to_vec(self).expect("a short code message serializes")
+        nori_pack::to_vec(self).expect("a short code message serializes")
     }
 
     fn read(payload: &'a [u8]) -> Option<Self> {

@@ -1,5 +1,8 @@
 Based on i-slint-renderer-skia 1.19.1 from crates.io. Upstream licenses are in LICENSES.
 
+It asks for skia-safe 0.158, where upstream asks for 0.157. skia-safe 0.159 needs the `windows` crate 0.101,
+but the Direct3D objects wgpu 30 and 31 hand over are from `windows` 0.62. Stay on 0.158 until both use the same.
+
 The build script watches its own source. Restoring identical files in a different directory
 order then reuses the renderer and the generated desktop UI.
 
@@ -40,3 +43,15 @@ of it wrong.
 
 The root manifest patches crates.io and excludes this copy from the workspace.
 Two style lints allow the existing upstream rendering callback signatures.
+
+On Apple platforms, Skia can reject a face with a nonzero index in a TrueType
+collection. The retry still opens that face as a standalone font.
+`font_cache/collection.rs` copies the existing tables using the reader shared
+with fontique. This keeps the general-purpose writer out of desktop builds.
+The reader checks the table ranges and rejects overlapping or duplicate
+tables. Remove the workaround once Skia supports these collections directly.
+
+The desktop supplies Skia images or already decoded pixels. Its compositor
+sets the window icon directly. The renderer keeps Slint's file cache, image
+decoders and SVG rasterization behind the default `image-decoders` feature
+so the desktop can build without those unused paths.

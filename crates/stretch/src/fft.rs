@@ -9,7 +9,27 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use rustfft::num_complex::Complex32;
-use rustfft::{Fft, FftPlanner};
+use rustfft::Fft;
+
+/// Plans for single-precision transforms. Stretch and the player's analysis share one compiled
+/// copy of rustfft's planner and its SIMD kernels. Each caller still owns its own plan cache.
+pub struct FftPlanner(rustfft::FftPlanner<f32>);
+
+impl Default for FftPlanner {
+    fn default() -> Self {
+        Self(rustfft::FftPlanner::new())
+    }
+}
+
+impl FftPlanner {
+    pub fn forward(&mut self, length: usize) -> Arc<dyn Fft<f32>> {
+        self.0.plan_fft_forward(length)
+    }
+
+    pub fn inverse(&mut self, length: usize) -> Arc<dyn Fft<f32>> {
+        self.0.plan_fft_inverse(length)
+    }
+}
 
 pub(crate) struct ModifiedRealFft {
     /// The half-size transforms, or with [`Fives`] the transforms of a fifth of it.
@@ -54,9 +74,9 @@ impl ModifiedRealFft {
             }
         });
         let length = fives.as_ref().map_or(half, |f| f.fifth);
-        let mut planner = FftPlanner::new();
-        let forward = planner.plan_fft_forward(length);
-        let inverse = planner.plan_fft_inverse(length);
+        let mut planner = FftPlanner::default();
+        let forward = planner.forward(length);
+        let inverse = planner.inverse(length);
         let scratch_len = forward.get_inplace_scratch_len().max(inverse.get_inplace_scratch_len());
         let twiddles = (0..half / 2 + 1).map(|i| polar(((i as f64 + 0.5) * (-2.0 * PI / size as f64) - PI / 2.0) as f32)).collect();
         let half_bin_twists = (0..half).map(|i| polar((-2.0 * PI * i as f64 / size as f64) as f32)).collect();

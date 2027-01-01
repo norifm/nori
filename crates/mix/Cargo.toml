@@ -1,0 +1,37 @@
+[package]
+name = "nori-mix"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AutoMix analysis, planning and rendering"
+
+[features]
+synth = []
+neural-beats = ["nori-audio/neural-beats", "voice-mute", "dep:matrixmultiply", "dep:bytemuck"]
+voice-mute = ["dep:nori-beat-model"]
+serde = ["dep:serde", "nori-audio/serde"]
+
+[dependencies]
+nori-audio = { path = "../audio" }
+nori-time = { path = "../time" }
+serde = { workspace = true, optional = true }
+bytemuck = { version = "1", optional = true }
+# AutoMix: the analysis FFT, and Signalsmith Stretch (MIT, ported to Rust in crates/stretch) for tempo changes.
+rustfft = "6"
+nori-stretch = { path = "../stretch" }
+# Vectors for the rate converter and the AutoMix models.
+wide = { version = "1.8.0", features = ["nori-neon"] }
+# The weights of the AutoMix models, which keep a compiled copy of their own.
+nori-beat-model = { path = "../beat-model", optional = true }
+matrixmultiply = { version = "0.3.11", optional = true }
+
+[dev-dependencies]
+libm = "0.2"
+# Exercise the runner in the ordinary library tests without enabling it in every client.
+matrixmultiply = "0.3.11"
+nori-beat-model = { path = "../beat-model" }
+# BS.1770 / EBU R128 loudness, the reference automix/loudness.rs is checked against.
+ebur128 = "0.1.10"
+# Check the embedded model against the exporter's digest.
+sha2 = "0.11"
+nori-testdir = { path = "../testdir" }

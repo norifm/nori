@@ -8,13 +8,15 @@ the same in both gets the other's, and any other file one newer than everything 
 import ctypes
 from contextlib import ExitStack
 from importlib import import_module
+from itertools import chain
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
 
-from incremental import lock_profile
+from incremental import lock_profile, units as profile_units
 from sccache_roots import worktrees
 
 ci_mtime = import_module("ci-mtime")
@@ -29,7 +31,14 @@ def profiles(target):
 
 def units(target):
     """How many units Cargo has built in `target`."""
-    return sum(1 for profile in profiles(target) for _ in profile.glob(".fingerprint/*"))
+    return sum(1 for profile in profiles(target) for _ in profile_units(profile))
+
+
+def safe_tree(folder):
+    """Reject links anywhere in a clone, including parents of Cargo records."""
+    with os.scandir(folder) as entries:
+        return all(not entry.is_symlink() and (not entry.is_dir() or safe_tree(entry.path))
+                   for entry in entries)
 
 
 def lock_file(root):
@@ -64,8 +73,18 @@ def match_times(root, other):
     newer = time.time_ns()
     for rel in everything:
         path = root / rel
-        if os.path.lexists(path):
-            ci_mtime.set_mtime(path, (other / rel).lstat().st_mtime_ns if rel in same else newer)
+        if not os.path.lexists(path):
+            continue
+        info = path.lstat()
+        if (path.is_symlink() or path.resolve() != path or info.st_uid != os.getuid()
+                or (not path.is_dir() and info.st_nlink != 1)):
+            # An older edit Cargo cannot see would reuse the other checkout's program.
+            # Don't retime a file outside this checkout or follow a link to do it.
+            if rel not in same:
+                return False
+            continue
+        ci_mtime.set_mtime(path, (other / rel).lstat().st_mtime_ns if rel in same else newer)
+    return True
 
 
 def move_paths(profile, other, root):
@@ -74,11 +93,79 @@ def move_paths(profile, other, root):
     Cargo keeps paths in a unit's own package and in the build folder relative, and moves those itself. Left as they
     are, the others would have it watch the other checkout's files, and tests start the other checkout's programs.
     """
-    source, build = os.fsencode(f"{other}/"), os.fsencode(f"{other}/target/")
-    for record in profile.glob("build/*/output"):
-        if source in record.read_bytes().replace(build, b""):
-            record.unlink()
-    for record in profile.glob(".fingerprint/*/dep-*"):
+    if not safe_tree(profile):
+        return False
+    checkout = os.fsencode(other)
+    split = not (profile / ".fingerprint").exists()
+    folders = []
+    for unit, _, folder in profile_units(profile):
+        if (folder.name == "fingerprint") != split or not re.fullmatch("[0-9a-f]{16}", unit):
+            return False
+        folders.append(folder)
+    if not folders:
+        return False
+
+    build = checkout + b"/target/"
+
+    def compiled_in(listing):
+        # Cargo relocates generated sources and native link search paths. The executable a test
+        # launches or a checkout path compiled into the program must instead be built here.
+        data = listing.read_bytes()
+        files, _, _ = data.partition(b"\n# env-dep:")
+        # A local crate can both include generated code and print its output directory.
+        # Only the registry dependencies use OUT_DIR solely as a generated-source prefix.
+        generated = {b"SLINT_INCLUDE_GENERATED", b"SLINT_WIDGETS_LIBRARY"}
+        first_source = files.partition(b": ")[2].split(b" ", 1)[0]
+        if b"/registry/src/" in first_source:
+            generated.update((b"OUT_DIR", b"ISLE_DIR"))
+        for line in data.splitlines():
+            if line.startswith(b"# env-dep:CARGO_BIN_EXE_"):
+                return True
+            if line.startswith(b"# env-dep:") and checkout in line:
+                key, _, value = line[10:].partition(b"=")
+                if key not in generated or not value.startswith(build) or value not in files:
+                    return True
+        return False
+
+    def stale_output(output):
+        return checkout in output.read_bytes().replace(build, b"")
+
+    if split:
+        # A stale legacy build or an unfamiliar layout may have records we can't relocate.
+        # Cargo test also creates output directories without fingerprints. Cargo
+        # cannot reuse them, but their presence doesn't invalidate other units.
+        # Slint also leaves SLINT_DEFAULT_STYLE.txt beside the unit directories.
+        if any(path.is_dir() and not re.fullmatch("[0-9a-f]{16}", path.name)
+               for path in (profile / "build").glob("*/*")):
+            return False
+        for folder in folders:
+            output = folder.parent / "run/stdout"
+            if output.is_file():
+                if any(folder.glob("dep-*")):
+                    return False
+                if stale_output(output):
+                    output.unlink()
+                continue
+            listings = list((folder.parent / "out").glob("*.d"))
+            # The unit directory identifies even unhashed cdylibs and build scripts.
+            if len(listings) != 1 or compiled_in(listings[0]):
+                for record in folder.glob("dep-*"):
+                    record.unlink()
+    else:
+        if set((profile / ".fingerprint").iterdir()) != set(folders):
+            return False
+        for output in profile.glob("build/*/output"):
+            if stale_output(output):
+                output.unlink()
+        for listing in profile.glob("deps/*.d"):
+            if compiled_in(listing):
+                name, _, unit = listing.stem.rpartition("-")
+                pattern = f"*-{unit}/dep-*" if name else f"*/dep-*-{unit}"
+                for record in (profile / ".fingerprint").glob(pattern):
+                    record.unlink()
+
+    source = checkout + b"/"
+    for record in chain.from_iterable(folder.glob("dep-*") for folder in folders):
         old = record.read_bytes()
         if source not in old:
             continue
@@ -99,16 +186,7 @@ def move_paths(profile, other, root):
         when = record.stat().st_mtime_ns
         record.write_bytes(new + old[end:])
         ci_mtime.set_mtime(record, when)
-    # The program an integration test starts is compiled in, as is a package's folder where the code asks for it
-    # (CARGO_MANIFEST_DIR). Cargo doesn't look at either again.
-    for listing in profile.glob("deps/*.d"):
-        compiled_in = [line for line in listing.read_bytes().splitlines() if line.startswith(b"# env-dep:")]
-        if any(line.startswith(b"# env-dep:CARGO_BIN_EXE_") or source in line.replace(build, b"") + b"/"
-               for line in compiled_in):
-            # A library for C (nori-android's, the web's) has no hash in its name.
-            name, _, unit = listing.stem.rpartition("-")
-            for record in profile.glob(f".fingerprint/*-{unit}/dep-*" if name else f".fingerprint/*/dep-*-{unit}"):
-                record.unlink()
+    return True
 
 
 def warm(root):
@@ -119,33 +197,41 @@ def warm(root):
     """
     root = Path(root).resolve()
     target = root / "target"
+    if target.is_symlink():
+        return None
     # What a warm-up that was killed left. The queue lets one build at a time into a worktree.
     for left in target.glob(".warming-*"):
-        subprocess.run(["rm", "-rf", str(left)], check=False)
+        if re.fullmatch(r"\.warming-[0-9]+", left.name) and not left.is_symlink() and left.is_dir():
+            subprocess.run(["rm", "-rf", str(left)], check=False)
     if "CARGO_TARGET_DIR" in os.environ or profiles(target):
         return None
     others = [Path(path).resolve() for path in worktrees(root)]
-    # Cargo 1.100 records its units elsewhere, which move_paths doesn't know.
-    others = [other for other in others if other != root and units(other / "target")
-              and not any(next(profile.glob("build/*/*/fingerprint"), None) for profile in profiles(other / "target"))]
+    candidates = {other: units(other / "target") for other in others
+                  if other != root and not (other / "target").is_symlink()}
     ours = lock_file(root)
-    for other in sorted(others, key=lambda path: (lock_file(path) == ours, units(path / "target")), reverse=True):
+    for other in sorted(candidates, key=lambda path: (lock_file(path) == ours, candidates[path]), reverse=True):
+        if not candidates[other]:
+            continue
         with ExitStack() as locks:
             # Cargo is using it: its files and their times change while they are cloned.
-            if not all(lock_profile(profile, locks) for profile in profiles(other / "target")):
+            builds = profiles(other / "target")
+            if not builds or not all(lock_profile(profile, locks) for profile in builds):
                 continue
             fresh = target / f".warming-{os.getpid()}"
             fresh.mkdir(parents=True)
             try:
-                for profile in profiles(other / "target"):
+                for profile in builds:
                     copy = fresh / profile.relative_to(other / "target")
                     copy.parent.mkdir(parents=True, exist_ok=True)
                     clone(profile, copy)
-                    move_paths(copy, other, root)
-                match_times(root, other)
-                for entry in list(fresh.iterdir()):
-                    entry.rename(target / entry.name)
+                    if not move_paths(copy, other, root):
+                        break
+                else:
+                    if not match_times(root, other):
+                        continue
+                    for entry in list(fresh.iterdir()):
+                        entry.rename(target / entry.name)
+                    return other
             finally:
                 subprocess.run(["rm", "-rf", str(fresh)], check=False)
-        return other
     return None

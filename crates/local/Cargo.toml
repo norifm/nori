@@ -12,14 +12,14 @@ name = "nori_local"
 # uniffi exports for the Android app's Kotlin bindings.
 ffi = ["dep:uniffi", "nori-model/ffi"]
 # Tagged music files for tests (`testing`), for this crate's tests and its clients'.
-testing = ["nori-player/synth"]
+testing = ["nori-decode/synth"]
 
 [dependencies]
 uniffi = { workspace = true, optional = true }
 serde.workspace = true
 nori-model = { path = "../model" }
 # Which codecs nori decodes, so a file it cannot play is left out.
-nori-player = { path = "../player", default-features = false, features = ["std"] }
+nori-decode = { path = "../decode" }
 # The format readers the engine plays through, read here for tags, pictures and length.
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "flac", "aac", "isomp4", "ogg", "mkv", "wav", "pcm"] }
 # Tags before and after the audio (ID3v2, ID3v1, APE), registered on this crate's own probe only: the

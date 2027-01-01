@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::group::{key_text, Group, Kept};
 use crate::keys::{sha256, GroupKey, Sealed};
 use crate::room::{Asked, Heard, Refusal, Relay, Replaces, RoomKind};
-use crate::session::{stored, Copy, COPY_BYTES, VERSION};
+use crate::session::{stored, Copy, COPY_BYTES, COPY_VERSION};
 
 /// Where they are kept: beside the group, and like it in no backup.
 const KEPT: &str = "syncPartings";
@@ -110,7 +110,7 @@ impl Parting {
     fn without_me(&self, blob: &[u8]) -> Option<Vec<u8>> {
         // Change just the contacts, keeping unknown fields even inside the profiles and markers.
         let mut copy: Value = stored(&self.key.open(Sealed::Copy, blob)?)?;
-        if <Copy>::deserialize(&copy).ok()?.read_by > VERSION {
+        if <Copy>::deserialize(&copy).ok()?.read_by > COPY_VERSION {
             return None;
         }
         let contacts = copy.get_mut("contacts")?.as_object_mut()?;
@@ -124,7 +124,7 @@ impl Parting {
         if !changed {
             return None;
         }
-        let blob = self.key.seal(Sealed::Copy, &rmp_serde::to_vec_named(&copy).ok()?);
+        let blob = self.key.seal(Sealed::Copy, &nori_pack::to_vec_named(&copy).ok()?);
         (blob.len() <= COPY_BYTES).then_some(blob)
     }
 
@@ -179,7 +179,7 @@ impl Parting {
                     relay.get_copy(&room);
                 } else {
                     if self.tries == TRIES { return Then::Later }
-                    let with_me = self.key.seal(Sealed::Departures, &rmp_serde::to_vec_named(&note).expect("a note serializes"));
+                    let with_me = self.key.seal(Sealed::Departures, &nori_pack::to_vec_named(&note).expect("a note serializes"));
                     self.tries += 1;
                     let replaces = blob.map_or(Replaces::Nothing, |blob| Replaces::Copy(sha256(&blob)));
                     relay.swap_copy(&notes, self.key.departures_secret(), replaces, with_me);
@@ -340,9 +340,9 @@ mod tests {
         newer["future"] = serde_json::json!({"values": [null, true, u64::MAX, "音楽"]});
         newer["changes"]["future"] = serde_json::json!([42]);
         let seal = |copy: &Value| key.seal(Sealed::Copy, &serde_json::to_vec(copy).unwrap());
-        newer["readBy"] = (VERSION + 1).into();
+        newer["readBy"] = (COPY_VERSION + 1).into();
         assert!(parting.without_me(&seal(&newer)).is_none());
-        newer["readBy"] = VERSION.into();
+        newer["readBy"] = COPY_VERSION.into();
         mac.link.swap_copy(&room, key.copy_secret(), Replaces::Copy(sha256(&read)), seal(&newer));
         let mut raced = false;
         let last = replies.map(|h| {
@@ -367,7 +367,7 @@ mod tests {
         let link = hub.link();
         link.join(&room, RoomKind::Group);
         let old = serde_json::json!({"left": ["before"], "future": [u64::MAX, "音楽"]});
-        let mut trailing = rmp_serde::to_vec_named(&old).unwrap();
+        let mut trailing = nori_pack::to_vec_named(&old).unwrap();
         trailing.push(0);
         for damaged in [br#"{"left":["before"]"#.to_vec(), trailing] {
             let blob = key.seal(Sealed::Departures, &damaged);

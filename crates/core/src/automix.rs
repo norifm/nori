@@ -201,7 +201,7 @@ impl Core {
     pub fn loudness_finish_whole(&self, song_id: &ItemKey, stream: AnalysisStream, expected_ms: i64) -> Result<bool> {
         let a = stream.into_analyzer();
         let heard_ms = (a.samples() as f64 * 1000.0 / a.rate()).round() as i64;
-        if !nori_player::transitions::whole_song(heard_ms, expected_ms) || a.samples() < (a.rate() * 30.0) as u64 {
+        if !nori_mix::transitions::whole_song(heard_ms, expected_ms) || a.samples() < (a.rate() * 30.0) as u64 {
             return Ok(false);
         }
         let Some(db) = self.rows(&song_id.source) else { return Ok(false) };
@@ -239,7 +239,7 @@ impl Core {
     pub fn analysis_finish_whole(&self, song_id: &ItemKey, stream: AnalysisStream, expected_ms: i64) -> Result<Option<Measured>> {
         let a = stream.into_analyzer();
         let heard_ms = (a.samples() as f64 * 1000.0 / a.rate()) as i64;
-        if !nori_player::transitions::whole_song(heard_ms, expected_ms) {
+        if !nori_mix::transitions::whole_song(heard_ms, expected_ms) {
             return Ok(None);
         }
         self.store_measurement(song_id, a, expected_ms)
@@ -281,7 +281,7 @@ impl Core {
     }
 
     /// The song's vocal activity curve (checked against synced lyrics).
-    pub(crate) fn analysis_voice(&self, song_id: &ItemKey) -> Result<Option<nori_player::automix::vocal::VocalCurve>> {
+    pub(crate) fn analysis_voice(&self, song_id: &ItemKey) -> Result<Option<nori_mix::automix::vocal::VocalCurve>> {
         let Some(db) = self.rows(&song_id.source) else { return Ok(None) };
         let found = get_voice(&db.lock(), &song_id.id)?;
         Ok(found)
@@ -289,7 +289,7 @@ impl Core {
 
     /// The song's vocal curve once it is measured; None once it will not be while it plays (a profile
     /// that measures nothing, an analysis without a curve, or out of the play window).
-    pub(crate) async fn voice_measured(&self, song_id: &ItemKey) -> Option<nori_player::automix::vocal::VocalCurve> {
+    pub(crate) async fn voice_measured(&self, song_id: &ItemKey) -> Option<nori_mix::automix::vocal::VocalCurve> {
         let planner = &self.session.planner;
         let mut wanted = None;
         loop {

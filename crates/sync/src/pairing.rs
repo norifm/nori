@@ -250,7 +250,7 @@ pub(crate) fn binary<S: serde::Serializer>(bytes: &[u8], serializer: S) -> Resul
 
 impl<'a> Meet<'a> {
     fn bytes(&self) -> Vec<u8> {
-        rmp_serde::to_vec(self).expect("a pairing message serializes")
+        nori_pack::to_vec(self).expect("a pairing message serializes")
     }
 
     fn read(payload: &'a [u8]) -> Option<Self> {
@@ -837,7 +837,7 @@ impl Admitting {
         match (Meet::read(payload)?, self.state) {
             (Meet::Nonce(nonce), AdmitState::Committed) => {
                 let nonce = nonce.try_into().ok()?;
-                let revealed = rmp_serde::to_vec(&Revealed { merge: self.merge, key: self.lock.key().text(), name: self.name.clone() }).expect("a reveal serializes");
+                let revealed = nori_pack::to_vec(&Revealed { merge: self.merge, key: self.lock.key().text(), name: self.name.clone() }).expect("a reveal serializes");
                 // A lock no key seals to (a low-order point) was never a new device's.
                 let Some(sealed) = self.code.lock.seal(&revealed, &reveal_info(&self.code.meeting, &self.code.lock, &nonce), None) else {
                     return Some(self.end(relay, PairingRefused::NotACode));
@@ -888,7 +888,7 @@ impl Admitting {
         };
         let mut welcome = Welcome { pins: group.roster(), v: VERSION, device: device.clone(), key: group.key.text(), server: group.server.clone(), keep: group.keep.clone(), seen, names: group.names.clone(), profiles, destination, auth };
         let seal = |welcome: &Welcome| {
-            let plain = rmp_serde::to_vec_named(welcome).expect("a welcome serializes");
+            let plain = nori_pack::to_vec_named(welcome).expect("a welcome serializes");
             let sealed = shake.lock.seal(&plain, &shake.info("welcome"), Some(&self.lock)).expect("the lock sealed the reveal");
             Meet::Welcome(&sealed).bytes()
         };

@@ -1,4 +1,4 @@
-//! The AutoMix seams for the planner (`nori_automix::mixing`): the enabled plugins exporting `automix`
+//! The AutoMix seams for the planner (`nori_audio::mixing`): the enabled plugins exporting `automix`
 //! plan transitions and refine analyses, those exporting `deciders` say whether two songs mix. Each is
 //! asked in the plugins' order where nori decides (a plan asked for, an analysis stored), within a
 //! short budget; nori checks what they answer.
@@ -7,9 +7,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
-use nori_automix::mixing::{beat_times, proposed_kind, Mixing, Proposal, Proposed, Refined};
+use nori_audio::mixing::{beat_times, proposed_kind, Mixing, Proposal, Proposed, Refined};
 use nori_model::{ItemKey, Song};
-use nori_player::types::{TrackAnalysis, TransitionPlan};
+use nori_audio::types::{TrackAnalysis, TransitionPlan};
 
 use crate::convert::song_out;
 use crate::runtime::points::automix as w;

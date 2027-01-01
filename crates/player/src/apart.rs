@@ -10,15 +10,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use crate::automix::{plan::MAX_MS, resample::MOST_HZ, stretch::MAX_CHANNELS};
+use crate::automix::{mixer::OUT_MS, plan::MAX_MS, resample::MOST_HZ, stretch::MAX_CHANNELS};
 use crate::pcm::Encoding;
 use crate::pipeline::Reading;
 use crate::types::{Edge, Part, TransitionPlan};
 
 /// The singer comes in over this long, maybe in the middle of a word.
 const IN_MS: f64 = 400.0;
-/// And goes over this long just before the first one.
-pub(crate) const OUT_MS: f64 = 200.0;
 /// Worked out beyond both ends: a plan made again a little differently still finds its passage there.
 const SPARE_MS: i64 = 500;
 /// A passage is confined to the minute of the song we analyzed.

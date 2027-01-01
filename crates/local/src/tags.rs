@@ -6,7 +6,7 @@
 use std::sync::OnceLock;
 
 use nori_model::{ReleaseDate, ReplayGain};
-use nori_player::decode::Codec;
+use nori_decode::Codec;
 use serde::{Deserialize, Serialize};
 use symphonia::core::codecs::audio::well_known::{CODEC_ID_OPUS, CODEC_ID_PCM_F32LE, CODEC_ID_PCM_S16LE, CODEC_ID_PCM_S24LE, CODEC_ID_PCM_S32LE, CODEC_ID_PCM_U8};
 use symphonia::core::formats::probe::{Hint, Probe};
@@ -414,11 +414,11 @@ mod tests {
     #[test]
     fn a_file_without_audio_nori_plays_is_left_out() {
         assert_eq!(read(Box::new(Cursor::new(b"not music at all".repeat(100))), "mp3"), Err(Left::Unread));
-        let mut wav = nori_player::files::wav(8000, &nori_player::files::sine(8000, 440.0, 0.5, 8000.0));
+        let mut wav = nori_decode::files::wav(8000, &nori_decode::files::sine(8000, 440.0, 0.5, 8000.0));
         // An A-law WAV (format 6): a container nori reads, a codec it does not decode.
         wav[20] = 6;
         assert!(read(Box::new(Cursor::new(wav)), "wav").is_err());
-        let r = read(Box::new(Cursor::new(nori_player::files::wav(8000, &nori_player::files::sine(8000, 440.0, 0.5, 8000.0)))), "wav").unwrap();
+        let r = read(Box::new(Cursor::new(nori_decode::files::wav(8000, &nori_decode::files::sine(8000, 440.0, 0.5, 8000.0)))), "wav").unwrap();
         assert_eq!((r.tags.duration_ms, r.tags.title), (500, None), "a WAV plays, untagged");
     }
 

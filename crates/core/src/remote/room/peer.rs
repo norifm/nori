@@ -1,14 +1,7 @@
 //! An admitted listener asks for one range at a time over an ordered WebRTC data channel.
 //! Only the offer and answer go through the room. Dropping membership drops the connection.
-#[cfg(not(target_arch = "wasm32"))]
-mod native;
-#[cfg(not(target_arch = "wasm32"))]
-use native::Link;
-#[cfg(target_arch = "wasm32")]
-mod browser;
-#[cfg(target_arch = "wasm32")]
-use browser::Link;
-
+use nori_peer::{Event, Link, FRAME};
+pub(super) use nori_peer::PART;
 use super::{GuestLock, HostSource, JamSaid, Remote, RoomJam, Way};
 use crate::client::Client;
 use futures_channel::{mpsc, oneshot};
@@ -21,8 +14,6 @@ const STUN: &str = match option_env!("NORI_JAM_STUN") {
     Some(server) => server,
     None => "stun:stun.cloudflare.com:3478",
 };
-const FRAME: usize = 16 * 1024;
-pub(super) const PART: usize = 256 * 1024;
 const MAX_SDP: usize = 32 * 1024;
 const OPEN: Duration = Duration::from_secs(14);
 const IDLE: Duration = Duration::from_secs(90);
@@ -34,12 +25,6 @@ pub enum PeerFailure { Denied, Unavailable }
 
 pub(super) type Part = Result<(Vec<u8>, Option<u64>), PeerFailure>;
 const PREFIX: &str = "nori-peer:";
-
-enum Event {
-    Description(String),
-    Ready,
-    Data(Vec<u8>),
-}
 
 struct Read {
     seq: u64,
@@ -331,7 +316,7 @@ impl Connection {
                     };
                     if !read.reply.is_canceled() {
                         ticket += 1;
-                        link.send(rmp_serde::to_vec(&(ticket, read.seq, read.from)).ok()?)?;
+                        link.send(nori_pack::to_vec(&(ticket, read.seq, read.from)).ok()?)?;
                         // Cancel only before the header. Once a response starts, drain its bounded frames.
                         let first = select(events.next(), read.reply.cancellation()).await;
                         if let Either::Left((Some(Event::Data(header)), _)) = first {
@@ -346,7 +331,7 @@ impl Connection {
                         Some(event) => event,
                         None => events.next().await?,
                     }) else { return None };
-                    let (ticket, seq, from) = rmp_serde::from_slice::<(u64, u64, u64)>(&request).ok()?;
+                    let (ticket, seq, from) = nori_pack::from_slice::<(u64, u64, u64)>(&request).ok()?;
                     // A newer range means the loader canceled this one before it started arriving.
                     match select(Box::pin(self.range(seq, from)), events.next()).await {
                         Either::Left((part, _)) => link.send(packet(ticket, part))?,
@@ -470,7 +455,7 @@ mod tests {
                 assert!(matches!(guest_events.next().await, Some(Event::Ready)));
                 assert!(matches!(host_events.next().await, Some(Event::Ready)));
                 let transfer = |ticket, result| {
-                    listener.send(rmp_serde::to_vec(&(ticket, 7u64, 42u64)).unwrap()).unwrap();
+                    listener.send(nori_pack::to_vec(&(ticket, 7u64, 42u64)).unwrap()).unwrap();
                     sender.send(packet(ticket, result)).unwrap();
                 };
                 transfer(1, Err(PeerFailure::Denied));
@@ -478,7 +463,7 @@ mod tests {
                 assert_eq!(receive(&mut guest_events, first, 1, 42).await.unwrap(), Err(PeerFailure::Denied));
                 transfer(2, Ok(((0..PART).map(|i| i as u8).collect(), Some(PART as u64 + 42))));
                 let Some(Event::Data(request)) = host_events.next().await else { panic!("no request") };
-                assert_eq!(rmp_serde::from_slice::<(u64, u64, u64)>(&request).unwrap(), (1, 7, 42));
+                assert_eq!(nori_pack::from_slice::<(u64, u64, u64)>(&request).unwrap(), (1, 7, 42));
                 let Some(Event::Data(first)) = guest_events.next().await else { panic!("no data") };
                 let (bytes, total) = receive(&mut guest_events, first, 2, 42).await.unwrap().unwrap();
                 assert_eq!(total, Some(PART as u64 + 42));

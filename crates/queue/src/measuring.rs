@@ -4,8 +4,8 @@
 use std::sync::{Arc, Weak};
 
 use nori_model::{analysable, ItemKey};
-use nori_player::playlist::{REPEAT_ALL, REPEAT_OFF, REPEAT_ONE};
-use nori_player::transitions::{pick, Skip, WindowSong};
+use nori_audio::playlist::{REPEAT_ALL, REPEAT_OFF, REPEAT_ONE};
+use nori_mix::transitions::{pick, Skip, WindowSong};
 
 use crate::queue::window_song;
 use crate::Session;
@@ -135,7 +135,7 @@ impl Session {
         if !self.settings.layer().stages.is_empty() {
             return true;
         }
-        self.settings.in_effect(|p| p.gain_prefs().mode) != nori_player::gain::GainMode::Off && self.store(|s| crate::queue::untagged(s.song(id).map(|song| &**song)))
+        self.settings.in_effect(|p| p.gain_prefs().mode) != nori_audio::gain::GainMode::Off && self.store(|s| crate::queue::untagged(s.song(id).map(|song| &**song)))
     }
 
     /// Whether `song_id` should be measured as it plays, and its length in ms (0 unknown).

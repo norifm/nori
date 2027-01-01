@@ -18,7 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Which sound each output device gets. The decisions are nori-player's (crates/player/src/device.rs) and
+ * Which sound each output device gets. The decisions are nori-audio's (crates/audio/src/device.rs) and
  * the steps the core's (crates/devices/src/profiles.rs, crates/core/src/profiles.rs): each step is one
  * call that reads the settings, looks up, fetches, saves and binds profiles, keeps the sound from before
  * a device took over and the devices never to be offered a curve, and answers with a [DeviceEffect]

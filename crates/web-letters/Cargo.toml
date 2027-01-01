@@ -14,5 +14,5 @@ doctest = false
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 nori-lyrics = { path = "../lyrics" }
-nori-player = { path = "../player", default-features = false, features = ["neural-beats", "serde"] }
+nori-mix = { path = "../mix", features = ["neural-beats", "serde"] }
 wasm-bindgen.workspace = true

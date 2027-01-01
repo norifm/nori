@@ -34,7 +34,7 @@ pub struct KeptPlugin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<crate::PackageId>,
     /// Every value in its store, by key. Only old JSON backups use base64.
-    #[serde(default, deserialize_with = "store_values")]
+    #[serde(default, serialize_with = "nori_pack::binary::map", deserialize_with = "store_values")]
     pub store: BTreeMap<String, Vec<u8>>,
 }
 
@@ -42,7 +42,7 @@ fn store_values<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<Strin
     use base64::{engine::general_purpose::STANDARD, Engine};
 
     if !d.is_human_readable() {
-        return BTreeMap::deserialize(d);
+        return nori_pack::binary::read_map(d);
     }
     BTreeMap::<String, String>::deserialize(d)?.into_iter().map(|(k, v)| STANDARD.decode(v).map(|b| (k, b)).map_err(serde::de::Error::custom)).collect()
 }

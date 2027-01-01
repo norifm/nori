@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use nori_lyrics::formats::{from_cache, to_cache};
-use nori_player::automix::neural::{LetterListener, LetterModel};
+use nori_mix::automix::neural::{LetterListener, LetterModel};
 use wasm_bindgen::prelude::*;
 
 /// The network, and the song it hears now.

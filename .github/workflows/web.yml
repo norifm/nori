@@ -10,6 +10,7 @@ on:
       - '!crates/cli/**'
       - '!crates/desktop/**'
       - '!crates/desktop-ui/**'
+      - '!crates/glsl/**'
       - '!crates/gtk/**'
       - '!crates/ios/**'
       - '!crates/sign-in-page/**'

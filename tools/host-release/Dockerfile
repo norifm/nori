@@ -39,8 +39,16 @@ RUN curl -sSf https://sh.rustup.rs | CARGO_HOME=/opt/cargo sh -s -- -y --no-modi
     --profile minimal --default-toolchain stable \
     && /opt/cargo/bin/rustup target add "$([ "$(dpkg --print-architecture)" = arm64 ] && echo x86_64 || echo aarch64)-unknown-linux-gnu" \
     && chmod -R a+rX /opt/rustup /opt/cargo
-RUN curl -sSfL "https://github.com/mozilla/sccache/releases/download/v0.18.0/sccache-v0.18.0-$(uname -m)-unknown-linux-musl.tar.gz" \
-    | tar -xzf - -C /usr/local/bin --strip-components 1 --wildcards '*/sccache'
+RUN arch="$(uname -m)" \
+    && case "$arch" in \
+         aarch64) digest=1fbb6f1e11cd2ffff123b448c45d4b436f79f308a7134a9f1bfb3f1138109007 ;; \
+         x86_64) digest=14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb ;; \
+         *) exit 1 ;; \
+       esac \
+    && curl -sSfL "https://github.com/mozilla/sccache/releases/download/v0.23.0/sccache-v0.23.0-$arch-unknown-linux-musl.tar.gz" -o /tmp/sccache.tar.gz \
+    && echo "$digest  /tmp/sccache.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/sccache.tar.gz -C /usr/local/bin --strip-components 1 --wildcards '*/sccache' \
+    && rm /tmp/sccache.tar.gz
 COPY appimagetool.sh /tmp/appimagetool.sh
 RUN /tmp/appimagetool.sh && rm /tmp/appimagetool.sh
 ARG NORI_UID=1000

@@ -349,10 +349,9 @@ impl Core {
         let mut st = c.prepare_cached(
             "SELECT rowid, artist, title, album, duration, track, at_ms FROM scrobbles_waiting WHERE server=sid() AND account=?1 ORDER BY at_ms LIMIT ?2",
         )?;
-        let rows = st.query_map(params![account, BATCH as i64], |r| {
+        crate::db::read_rows(&mut st, params![account, BATCH as i64], "scrobbles", &mut |r| {
             Ok((r.get(0)?, Track { artist: r.get(1)?, title: r.get(2)?, album: r.get(3)?, duration: r.get(4)?, track: r.get(5)? }, r.get(6)?))
-        })?;
-        crate::db::decoded(rows, "scrobbles")
+        })
     }
 
     fn waiting_done(&self, rows: &[(i64, Track, i64)]) -> rusqlite::Result<()> {
@@ -646,10 +645,10 @@ impl Client {
     }
 }
 
-pub use nori_player::pipeline::ProgressState;
+pub use nori_audio::progress::ProgressState;
 
 impl Client {
-    pub fn request_resume(&self, key: &crate::ItemKey, request: impl FnOnce() -> nori_player::pipeline::Resume) {
+    pub fn request_resume(&self, key: &crate::ItemKey, request: impl FnOnce() -> nori_audio::progress::Resume) {
         self.in_song_source(key, |client| {
             let provider = client.core.provider();
             if provider.saves_progress() && !self.core.session.listened_along() {

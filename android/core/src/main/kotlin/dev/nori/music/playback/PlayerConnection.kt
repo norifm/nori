@@ -401,7 +401,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
      * The sink's reading is taken when the player asks for its position, which with a deep buffer is
      * seconds apart, so it is run on from there at one times - and past the point where the mix takes
      * over the ear has left the song, whether or not the sink has been asked since. The rules live in
-     * nori-player (crates/player/src/heard.rs), so any app on it shows the same.
+     * nori-audio (crates/audio/src/heard.rs), so any app on it shows the same.
      */
     private fun heard(c: Player): Boolean {
         // One call, primitives only. The queue is the core's own.
@@ -454,7 +454,7 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
 
     /** What [heard] last found: the queue index the ear is on (-1: the player's own). */
     private var heardIndex = -1
-    /** nori-player's reading of the transition engine: see crates/player/src/heard.rs. */
+    /** nori-audio's reading of the transition engine: see crates/audio/src/heard.rs. */
     private val clock = HeardJni.create(nori.sessionHandle)
 
     private val _mixing = MutableStateFlow(false)

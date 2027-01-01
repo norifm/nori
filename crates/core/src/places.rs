@@ -1,6 +1,7 @@
 //! The output picker. Keep only the keys between discoveries, never an index into an old snapshot.
 use crate::destination::Destination;
 use crate::remote::{ReachedOutput, RemoteDevice};
+use crate::order::Arrange;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -151,7 +152,7 @@ pub fn places(destination: Destination, list: PlaceList, previous: Vec<String>, 
         };
         PlaceRow { kind, index: index as u32, key, active, detail }
     }).collect();
-    rows.sort_by_key(|r| {
+    rows.arrange_by_key(|r| {
         let group = match r.kind {
             Here => 0,
             Headphones => 1,

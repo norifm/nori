@@ -22,6 +22,7 @@ use crate::transport::NetError;
 use crate::settings::SavedServer;
 use crate::transport::Transport;
 use crate::{Core, Genre, Starred};
+use crate::order::Arrange;
 
 /// The artists a source is asked for to find those of the same name: YouTube Music lists a channel
 /// named as the query after a dozen others.
@@ -359,7 +360,7 @@ fn merged_pages(read: &Read, pages: Vec<Sourced<Page>>) -> Option<Page> {
             } else {
                 merged(each(pages, |p| if let Page::Artists { v } = p { v } else { Vec::new() }))
             };
-            v.sort_by(|a, b| crate::db::natural_cmp(&a.name, &b.name));
+            v.arrange_by(|a, b| crate::db::natural_cmp(&a.name, &b.name));
             Page::Artists { v }
         }
         Page::Songs { .. } => Page::Songs { v: merged(each(pages, Page::songs)) },

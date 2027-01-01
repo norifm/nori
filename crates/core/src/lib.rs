@@ -59,6 +59,7 @@ pub mod destination;
 pub mod places;
 pub mod providers;
 pub mod scrobblers;
+mod order;
 pub mod sources;
 mod copies;
 pub use copies::{PlaybackSource, RecordingFallback, RecordingInfo};

@@ -1,0 +1,30 @@
+[package]
+name = "wide"
+description = "A crate to help you go wide."
+version = "1.8.0"
+authors = ["Lokathor <zefria@gmail.com>"]
+publish = false
+autotests = false
+repository = "https://github.com/Lokathor/wide"
+readme = "README.md"
+keywords = ["simd", "wide", "lokathor"]
+categories = ["data-structures", "hardware-support"]
+edition = "2024"
+license = "Zlib OR Apache-2.0 OR MIT"
+
+# When updating, also update CI workflows and the badge in the README.
+rust-version = "1.90"
+
+[features]
+default = ["std"]
+# Nori uses only the NEON operations in src/neon.rs.
+nori-neon = ["bytemuck/aarch64_simd"]
+
+# Activate `std` within the crate. Currently this gives a much faster `sqrt`
+# impl when an explicit hardware sqrt isn't available.
+std = []
+serde = ["dep:serde_core"]
+
+[dependencies]
+serde_core = { version = "1", default-features = false, optional = true }
+bytemuck = { version = "1.24.0", features = ["avx512_simd"] }

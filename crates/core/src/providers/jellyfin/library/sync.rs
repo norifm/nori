@@ -4,12 +4,13 @@
 use std::collections::HashSet;
 use crate::providers::{LibraryState, SYNCED_AT, local::{SyncProgress, SyncUnit}};
 use crate::IngestStats;
+use crate::order::Arrange;
 use super::{invalid, Client, Jellyfin, NetResult, query::Query, records};
 
 impl Jellyfin {
     pub(in super::super) async fn state(&self, client: &Client) -> NetResult<Option<LibraryState>> {
         let mut folders = self.selected(client, true).await?;
-        folders.sort_by(|a, b| a.id.cmp(&b.id));
+        folders.arrange_by(|a, b| a.id.cmp(&b.id));
         let mut songs = 0u32;
         let mut newest = Vec::new();
         for folder in folders {

@@ -133,7 +133,7 @@ impl Remote {
             url
         };
         let Either::Left((Ok(bytes), _)) = select(answered, self.tasks.sleep(super::READ_WAIT)).await else { return None };
-        let grant: Grant = rmp_serde::from_slice(&bytes).ok()?;
+        let grant: Grant = nori_pack::from_slice(&bytes).ok()?;
         valid(&grant.ticket).then_some((url, grant))
     }
 
@@ -163,7 +163,7 @@ impl Remote {
             let Some(g) = r.guests.get_mut(&from).filter(|g| g.member.id == member) else { return };
             g.uploads = g.uploads.saturating_sub(1);
             if !allowed || !r.inside { return }
-            let tail = grant.and_then(|g| rmp_serde::to_vec_named(&g).ok()).unwrap_or_default();
+            let tail = grant.and_then(|g| nori_pack::to_vec_named(&g).ok()).unwrap_or_default();
             me.say_in(r, Some(from), &JamSaid::Audio { to: member, id }, &tail);
         });
     }

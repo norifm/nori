@@ -275,7 +275,7 @@ pub struct PerfDevice {
 // Storage.
 
 fn packed(stretch: &PerfStretch) -> rusqlite::Result<Vec<u8>> {
-    rmp_serde::to_vec_named(stretch).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+    nori_pack::to_vec_named(stretch).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
 fn table(c: &Connection) -> rusqlite::Result<()> {
@@ -348,7 +348,7 @@ fn perf_log_rows(since_ms: i64) -> Vec<PerfStretch> {
 }
 
 fn parsed(rows: Vec<Vec<u8>>) -> Vec<PerfStretch> {
-    rows.into_iter().filter_map(|r| rmp_serde::from_slice(&r).ok()).collect()
+    rows.into_iter().filter_map(|r| nori_pack::from_slice(&r).ok()).collect()
 }
 
 /// "Start fresh": deletes all stretches, crashes, the self test and break logs, and resets the timeline.
@@ -762,7 +762,7 @@ fn output_line(o: &PerfOutput) -> String {
         out.push_str(&format!(" ({})", o.pcm_why));
     }
     if o.device_type != 0 || !o.device_name.is_empty() {
-        out.push_str(&format!(", to {}", nori_player::outputs::key(nori_devices::outputs::kind(o.device_type), &o.device_name)));
+        out.push_str(&format!(", to {}", nori_audio::outputs::key(nori_devices::outputs::kind(o.device_type), &o.device_name)));
     }
     out.push_str(&format!(", {} underruns", o.underruns));
     out.push_str(match o.play_state {
@@ -1365,7 +1365,7 @@ pub fn perf_events_since(since_ms: i64) -> Vec<String> {
     events.iter().map(|e| format!("{} {}: {}", clock(e.wall_ms), e.kind, e.detail)).collect()
 }
 
-/// Why the settings block offload (`nori_player::policy::offload_blocked`); None if allowed or unknown.
+/// Why the settings block offload (`nori_audio::policy::offload_blocked`); None if allowed or unknown.
 pub(crate) fn offload_reason() -> Option<&'static str> {
     let s = app()?.current()?;
     let prefs = nori_model::AudioPrefs {
@@ -1378,7 +1378,7 @@ pub(crate) fn offload_reason() -> Option<&'static str> {
         pitch: 1.0,
     };
     let output = nori_model::OutputState { hi_res: s.hi_res, ..Default::default() };
-    nori_player::policy::offload_blocked(&prefs, &output)
+    nori_audio::policy::offload_blocked(&prefs, &output)
 }
 
 /// The cfg tag's offload part: whether offload was wanted (not whether it was granted).
@@ -1952,7 +1952,7 @@ mod tests {
         assert_eq!(s.mem.as_ref().map(|m| m.native_kb), Some(80 * 1024));
         let lines: Vec<String> = page(vec![s.clone()], None).stretches[0].detail.lines().map(String::from).collect();
         assert!(lines.last().unwrap().starts_with("memory: PSS 100 MB = Java 20, native 80,"), "{lines:?}");
-        let back: PerfStretch = rmp_serde::from_slice(&packed(&s).unwrap()).unwrap();
+        let back: PerfStretch = nori_pack::from_slice(&packed(&s).unwrap()).unwrap();
         assert_eq!(back.mem, s.mem);
 
         // Offloaded stretch reports wake lock and engine wakeups.
@@ -1972,7 +1972,7 @@ mod tests {
         s.wake_lock_ms = Some(12_000);
         s.engine_wakeups = Some(180);
         s.data_requests = Some(150);
-        let back: PerfStretch = rmp_serde::from_slice(&packed(&s).unwrap()).unwrap();
+        let back: PerfStretch = nori_pack::from_slice(&packed(&s).unwrap()).unwrap();
         assert_eq!(back, s);
         let line = stretch_line(&s);
         assert!(
@@ -2167,7 +2167,7 @@ mod tests {
             s.evx = dropped;
             s.out = Some(PerfOutput { offloaded: true, ..output() });
             s.offloaded_ms = Some(2_700_000);
-            let back: PerfStretch = rmp_serde::from_slice(&packed(&s).unwrap()).unwrap();
+            let back: PerfStretch = nori_pack::from_slice(&packed(&s).unwrap()).unwrap();
             assert_eq!(back, s);
             let printed = event_lines(&s);
             assert_eq!(printed[0], "(5 earlier events not kept)");

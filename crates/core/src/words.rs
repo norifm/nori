@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 
 use nori_lyrics::formats::{from_cache, to_cache};
 use nori_model::{Lyrics, LyricsTiming};
-use nori_player::automix::sung::Sung;
+use nori_mix::automix::sung::Sung;
 use parking_lot::Mutex;
 
 use crate::race::CACHE_PREFIX;
@@ -276,7 +276,7 @@ pub(crate) mod tests {
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
 
-    use nori_player::automix::sung::{KINDS, LETTERS, RATE};
+    use nori_mix::automix::sung::{KINDS, LETTERS, RATE};
 
     use super::*;
     use crate::client::tests::{block, client, Fake};

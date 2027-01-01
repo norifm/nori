@@ -68,6 +68,7 @@ rustPlatform.buildRustPackage {
   );
 
   env = {
+    inherit (common) LIBSQLITE3_FLAGS;
     RUSTC_WRAPPER = "";
     CARGO_INCREMENTAL = "0";
   }

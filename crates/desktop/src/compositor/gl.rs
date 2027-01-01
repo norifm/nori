@@ -527,95 +527,19 @@ impl Draw {
             window: RefCell::new(window),
         });
         let gl = &native.gl;
-        let shader = |desktop, embedded| {
-            if gl.version().is_embedded {
-                embedded
-            } else {
-                desktop
-            }
+        use nori_glsl as shaders;
+        let embedded = gl.version().is_embedded;
+        let link = |vertex: shaders::Shader, fragment: shaders::Shader| {
+            program(gl, vertex.source(embedded), fragment.source(embedded), fragment.bindings)
         };
-        let vertex = shader(
-            include_str!(concat!(env!("OUT_DIR"), "/vs.glsl")),
-            include_str!(concat!(env!("OUT_DIR"), "/vs_es.glsl")),
-        );
-        let copy = program(
-            gl,
-            vertex,
-            shader(
-                include_str!(concat!(env!("OUT_DIR"), "/fs_copy.glsl")),
-                include_str!(concat!(env!("OUT_DIR"), "/fs_copy_es.glsl")),
-            ),
-            include!(concat!(env!("OUT_DIR"), "/fs_copy.bindings")),
-        )?;
-        let opaque = program(
-            gl,
-            vertex,
-            shader(
-                include_str!(concat!(env!("OUT_DIR"), "/fs_opaque.glsl")),
-                include_str!(concat!(env!("OUT_DIR"), "/fs_opaque_es.glsl")),
-            ),
-            include!(concat!(env!("OUT_DIR"), "/fs_opaque.bindings")),
-        )?;
-        let down = program(
-            gl,
-            shader(
-                include_str!(concat!(env!("OUT_DIR"), "/vs_texture.glsl")),
-                include_str!(concat!(env!("OUT_DIR"), "/vs_texture_es.glsl")),
-            ),
-            shader(
-                include_str!(concat!(env!("OUT_DIR"), "/fs_down.glsl")),
-                include_str!(concat!(env!("OUT_DIR"), "/fs_down_es.glsl")),
-            ),
-            include!(concat!(env!("OUT_DIR"), "/fs_down.bindings")),
-        )?;
-        let tint = program(
-            gl,
-            shader(
-                include_str!(concat!(env!("OUT_DIR"), "/vs_texture.glsl")),
-                include_str!(concat!(env!("OUT_DIR"), "/vs_texture_es.glsl")),
-            ),
-            shader(
-                include_str!(concat!(env!("OUT_DIR"), "/fs_tint.glsl")),
-                include_str!(concat!(env!("OUT_DIR"), "/fs_tint_es.glsl")),
-            ),
-            include!(concat!(env!("OUT_DIR"), "/fs_tint.bindings")),
-        )?;
-        let pill = program(
-            gl,
-            vertex,
-            shader(
-                include_str!(concat!(env!("OUT_DIR"), "/fs_pill.glsl")),
-                include_str!(concat!(env!("OUT_DIR"), "/fs_pill_es.glsl")),
-            ),
-            include!(concat!(env!("OUT_DIR"), "/fs_pill.bindings")),
-        )?;
-        let plate = program(
-            gl,
-            vertex,
-            shader(
-                include_str!(concat!(env!("OUT_DIR"), "/fs_plate.glsl")),
-                include_str!(concat!(env!("OUT_DIR"), "/fs_plate_es.glsl")),
-            ),
-            include!(concat!(env!("OUT_DIR"), "/fs_plate.bindings")),
-        )?;
-        let fade = program(
-            gl,
-            vertex,
-            shader(
-                include_str!(concat!(env!("OUT_DIR"), "/fs_fade.glsl")),
-                include_str!(concat!(env!("OUT_DIR"), "/fs_fade_es.glsl")),
-            ),
-            include!(concat!(env!("OUT_DIR"), "/fs_fade.bindings")),
-        )?;
-        let focus = program(
-            gl,
-            vertex,
-            shader(
-                include_str!(concat!(env!("OUT_DIR"), "/fs_focus.glsl")),
-                include_str!(concat!(env!("OUT_DIR"), "/fs_focus_es.glsl")),
-            ),
-            include!(concat!(env!("OUT_DIR"), "/fs_focus.bindings")),
-        )?;
+        let copy = link(shaders::VERTEX, shaders::COPY)?;
+        let opaque = link(shaders::VERTEX, shaders::OPAQUE)?;
+        let down = link(shaders::TEXTURE, shaders::DOWN)?;
+        let tint = link(shaders::TEXTURE, shaders::TINT)?;
+        let pill = link(shaders::VERTEX, shaders::PILL)?;
+        let plate = link(shaders::VERTEX, shaders::PLATE)?;
+        let fade = link(shaders::VERTEX, shaders::FADE)?;
+        let focus = link(shaders::VERTEX, shaders::FOCUS)?;
         let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
         nori_core::alog::info(&format!("drawing with {renderer} (OpenGL {})", unsafe { gl.get_parameter_string(glow::VERSION) }));
         let software = ["llvmpipe", "softpipe", "SwiftShader", "Software Rasterizer"].iter().any(|s| renderer.contains(s));

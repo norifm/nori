@@ -320,7 +320,7 @@ struct Sound {
 
 impl Clock {
     pub(super) fn load() -> Self {
-        let mut b = Bytes(&nori_beat_model::WORD_STARTS);
+        let mut b = Bytes(nori_beat_model::word_starts());
         let model = Self {
             state: b.map(192),
             encode: b.map(168 + 40),

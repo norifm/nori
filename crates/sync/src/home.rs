@@ -216,7 +216,7 @@ impl Home {
         if std::mem::replace(&mut self.named, true) && replaces == Replaces::Nothing {
             return self.later(now);
         }
-        let pointer = rmp_serde::to_vec(&Pointer { v: VERSION, key }).expect("a pointer serializes");
+        let pointer = nori_pack::to_vec(&Pointer { v: VERSION, key }).expect("a pointer serializes");
         self.link.swap_copy(&self.room, self.look.key.home_secret(), replaces, self.look.key.home_seal().seal(Sealed::Home, &pointer));
         self.link.get_copy(&self.room);
     }

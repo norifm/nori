@@ -20,8 +20,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Widget};
 use ratatui::Frame;
-use ratatui_image::protocol::StatefulProtocol;
-use ratatui_image::{Resize, StatefulImage};
+use ratatui_image::StatefulImage;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use nori_core::browse::{AlbumSort, SongsView};
@@ -1394,9 +1393,8 @@ fn cover(f: &mut Frame, area: Rect, art: Option<&mut Art>, key: Option<&str>) {
         return;
     }
     let Some(p) = art.zip(key).and_then(|(a, k)| a.get(k)) else { return };
-    let resize = Resize::Scale(Some(image::imageops::FilterType::Triangle));
-    let encode = ratatui_image::ResizeEncodeRender::needs_resize(p, &resize, area.as_size());
-    f.render_stateful_widget(StatefulImage::<StatefulProtocol>::default().resize(resize), area, p);
+    let encode = p.needs_resize(area.as_size());
+    f.render_stateful_widget(StatefulImage, area, p);
     // Encoded for this area now: this frame transmits it.
     if let Some(rect) = encode {
         match p.last_encoding_result() {

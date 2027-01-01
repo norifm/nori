@@ -1555,6 +1555,18 @@ component Hint inherits Rectangle {
     }
 }
 
+// Give Slint one tooltip type to generate for all controls. Keep the tooltip
+// above each control's own TouchArea so it follows the pointer.
+component HintArea inherits Rectangle {
+    in property <string> label;
+    Tooltip { Hint { label: root.label; } }
+}
+
+component PillHintArea inherits Rectangle {
+    in property <string> label;
+    if !PillHint.elsewhere: HintArea { label: root.label; }
+}
+
 component IconButton inherits Rectangle {
     accessible-role: button;
     in property <Glyph> glyph;
@@ -1590,7 +1602,7 @@ component IconButton inherits Rectangle {
     // In a pill, the page draws the hint ([PillHint]).
     property <string> pill-hint: PillHint.elsewhere && root.hovered ? root.accessible-label : "";
     changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-    if !PillHint.elsewhere: Tooltip { Hint { label: root.accessible-label; } }
+    PillHintArea { label: root.accessible-label; }
 }
 
 // A page head's stop control while songs from the page are downloading or waiting: a 24 px ring with a
@@ -1633,7 +1645,7 @@ component PageStopButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    Tooltip { Hint { label: root.accessible-label; } }
+    HintArea { label: root.accessible-label; }
 }
 
 // Small capitals over a list, in the quiet ink: the page's captions. Give it the words in capitals.
@@ -1664,7 +1676,7 @@ component TextButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    Tooltip { Hint { label: root.text; } }
+    HintArea { label: root.text; }
 }
 
 // A tab of the top pill: its glyph and, when named, its name; the current one lit in the accent and bold.
@@ -1727,7 +1739,7 @@ component TabButton inherits Rectangle {
     // In a pill, the page draws the hint ([PillHint]).
     property <string> pill-hint: PillHint.elsewhere && touch.has-hover ? root.text : "";
     changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-    if !PillHint.elsewhere: Tooltip { Hint { label: root.text; } }
+    PillHintArea { label: root.text; }
 }
 
 // Play and pause: the bare glyph, the two cross-fading by 180 ms with a scale from .8. While
@@ -1796,7 +1808,7 @@ component PlayPause inherits Rectangle {
     // In a pill, the page draws the hint ([PillHint]).
     property <string> pill-hint: PillHint.elsewhere && touch.has-hover ? (root.playing ? L10n.t("Pause") : L10n.t("Play")) : "";
     changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-    if !PillHint.elsewhere: Tooltip { Hint { label: root.playing ? L10n.t("Pause") : L10n.t("Play"); } }
+    PillHintArea { label: root.playing ? L10n.t("Pause") : L10n.t("Play"); }
 }
 
 // The headphones' noise control, as Android's: one glyph, a press moves it to the next mode. It opens its width
@@ -1838,7 +1850,7 @@ component NoiseButton inherits Rectangle {
     // In a pill, the page draws the hint ([PillHint]).
     property <string> pill-hint: PillHint.elsewhere && touch.has-hover ? root.accessible-label : "";
     changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-    if !PillHint.elsewhere: Tooltip { Hint { label: root.accessible-label; } }
+    PillHintArea { label: root.accessible-label; }
 }
 
 // A favorite is the seal. Not liked: its outline, upright, in the ink of the icons beside it. Liked: filled with the accent,
@@ -1891,7 +1903,7 @@ component Seal inherits Rectangle {
     // In a pill, the page draws the hint ([PillHint]).
     property <string> pill-hint: PillHint.elsewhere && touch.has-hover ? root.accessible-label : "";
     changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-    if !PillHint.elsewhere: Tooltip { Hint { label: root.accessible-label; } }
+    PillHintArea { label: root.accessible-label; }
 }
 
 // A page as it comes on screen, a change of page: a tab's root fades in; a page pushed over another (an
@@ -2150,6 +2162,9 @@ component PageSketch inherits VerticalLayout {
 // The button a page is built around (Play): a full pill in the page's colour.
 component Capsule inherits Rectangle {
     in property <bool> enabled: true;
+    // Slint inlines a component with opacity on its root at every use. Fade the
+    // contents so the buttons share one implementation and callers can override it.
+    in property <float> face-opacity: !root.enabled ? 0.38 : touch.pressed ? 0.75 : 1;
     in property <string> text;
     in property <Glyph> icon;
     in property <color> ink: Theme.pill;
@@ -2161,25 +2176,28 @@ component Capsule inherits Rectangle {
     height: root.size;
     width: max(root.least, row.preferred-width + root.size * 1.2);
     border-radius: self.height / 2;
-    background: root.ink;
-    opacity: !root.enabled ? 0.38 : touch.pressed ? 0.75 : 1;
-    row := HorizontalLayout {
-        alignment: center;
-        spacing: 7px;
-        if root.icon != NoGlyph.glyph: Icon {
-            y: (parent.height - self.height) / 2;
-            glyph: root.icon;
-            colour: root.label;
-            width: root.size * 0.38;
-            height: root.size * 0.38;
-        }
-        Text {
-            text: root.text;
-            color: root.label;
-            font-weight: 600;
-            // A small capsule's words at the type size of the buttons beside it (SmallButton's).
-            font-size: max(13px, root.size * 0.38);
-            vertical-alignment: center;
+    Rectangle {
+        border-radius: root.border-radius;
+        background: root.ink;
+        opacity: root.face-opacity;
+        row := HorizontalLayout {
+            alignment: center;
+            spacing: 7px;
+            if root.icon != NoGlyph.glyph: Icon {
+                y: (parent.height - self.height) / 2;
+                glyph: root.icon;
+                colour: root.label;
+                width: root.size * 0.38;
+                height: root.size * 0.38;
+            }
+            Text {
+                text: root.text;
+                color: root.label;
+                font-weight: 600;
+                // A small capsule's words at the type size of the buttons beside it (SmallButton's).
+                font-size: max(13px, root.size * 0.38);
+                vertical-alignment: center;
+            }
         }
     }
     touch := TouchArea {
@@ -3208,51 +3226,53 @@ component MenuLine inherits Rectangle {
     }
     callback clicked;
     height: MenuShape.row;
-    opacity: root.enabled ? 1 : 0.38;
-    border-radius: MenuShape.inner;
-    background: Theme.wash((ta.has-hover || root.lit) && root.enabled, ta.pressed && root.enabled, transparent);
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
-        spacing: 10px;
-        if root.icon != NoGlyph.glyph: Icon {
-            y: (parent.height - self.height) / 2;
-            glyph: root.icon;
-            colour: Theme.text;
-            width: 18px;
-            height: 18px;
-        }
-        Text {
-            horizontal-stretch: 1;
-            text: root.text;
-            color: Theme.text;
-            font-size: 13px;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        if root.opens: Icon {
-            y: (parent.height - self.height) / 2;
-            glyph: Icons.nav-arrow-right;
-            colour: Theme.dim;
-            width: 18px;
-            height: 18px;
-        }
-        if root.chosen: VerticalLayout {
-            alignment: center;
-            Icon {
-                glyph: Icons.check;
+    Rectangle {
+        opacity: root.enabled ? 1 : 0.38;
+        border-radius: MenuShape.inner;
+        background: Theme.wash((ta.has-hover || root.lit) && root.enabled, ta.pressed && root.enabled, transparent);
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 10px;
+            if root.icon != NoGlyph.glyph: Icon {
+                y: (parent.height - self.height) / 2;
+                glyph: root.icon;
+                colour: Theme.text;
+                width: 18px;
+                height: 18px;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.text;
+                color: Theme.text;
+                font-size: 13px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.opens: Icon {
+                y: (parent.height - self.height) / 2;
+                glyph: Icons.nav-arrow-right;
                 colour: Theme.dim;
-                width: 16px;
-                height: 16px;
+                width: 18px;
+                height: 18px;
+            }
+            if root.chosen: VerticalLayout {
+                alignment: center;
+                Icon {
+                    glyph: Icons.check;
+                    colour: Theme.dim;
+                    width: 16px;
+                    height: 16px;
+                }
             }
         }
-    }
-    if root.divider: Rectangle {
-        x: root.icon != NoGlyph.glyph ? 36px : 8px;
-        y: parent.height - 1px;
-        width: parent.width - self.x - 8px;
-        height: 1px;
-        background: Theme.hairline;
+        if root.divider: Rectangle {
+            x: root.icon != NoGlyph.glyph ? 36px : 8px;
+            y: parent.height - 1px;
+            width: parent.width - self.x - 8px;
+            height: 1px;
+            background: Theme.hairline;
+        }
     }
     ta := TouchArea {
         enabled: root.enabled;
@@ -3781,7 +3801,7 @@ component CardView inherits ShelfItem {
             enabled: !root.passive && parent.opacity > 0.5;
             clicked => { root.play(); }
             changed has-hover => { root.on-play = self.has-hover; }
-            Tooltip { Hint { label: L10n.t("Play"); } }
+            HintArea { label: L10n.t("Play"); }
         }
     }
 }
@@ -3934,7 +3954,7 @@ component Chip inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    if root.hinted: Tooltip { Hint { label: root.text; } }
+    if root.hinted: HintArea { label: root.text; }
 }
 
 component SectionTab inherits Chip {
@@ -4051,7 +4071,7 @@ component BarAction inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    Tooltip { Hint { label: root.hint; } }
+    HintArea { label: root.hint; }
 }
 
 component PlaceAction inherits BarAction {
@@ -5006,7 +5026,7 @@ component FolderTreeLine inherits Rectangle {
                             accessible-label: (root.node.expanded ? L10n.t("Close") : L10n.t("Open")) + " " + root.node.name;
                             tapped => { root.toggled(); }
                             hint: self.accessible-label;
-                            Tooltip { Hint { label: fold-touch.hinted; } }
+                            HintArea { label: fold-touch.hinted; }
                         }
                     }
                 }
@@ -5679,7 +5699,7 @@ component ShelfView inherits VerticalLayout {
                 enabled: parent.shown;
                 clicked => { root.page(b.by); }
             }
-            Tooltip { Hint { label: b.by < 0 ? L10n.t("Previous") : L10n.t("Next"); } }
+            HintArea { label: b.by < 0 ? L10n.t("Previous") : L10n.t("Next"); }
         }
     }
     settle := Timer {
@@ -6348,7 +6368,7 @@ component TopResult inherits ResultFace {
                 play-touch := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.play(); }
-                    Tooltip { Hint { label: L10n.t("Play"); } }
+                    HintArea { label: L10n.t("Play"); }
                 }
             }
         }
@@ -7347,19 +7367,21 @@ component SmallButton inherits Rectangle {
     callback clicked;
     height: 28px;
     width: bl.preferred-width + 24px;
-    border-radius: self.height / 2;
-    background: ba.pressed ? Theme.faint : (ba.has-hover ? Theme.chosen : Theme.fill);
-    opacity: root.enabled ? 1 : 0.4;
-    bl := Text {
-        text: root.text;
-        color: Theme.text;
-        font-size: 13px;
+    Rectangle {
+        opacity: root.enabled ? 1 : 0.4;
+        border-radius: self.height / 2;
+        background: ba.pressed ? Theme.faint : (ba.has-hover ? Theme.chosen : Theme.fill);
+        bl := Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: 13px;
+        }
     }
     ba := TouchArea {
         enabled: root.enabled;
         clicked => { root.clicked(); }
     }
-    Tooltip { Hint { label: root.text; } }
+    HintArea { label: root.text; }
 }
 
 // Who can join a jam: anyone with the link, or whoever the host or an admin lets in.
@@ -7480,7 +7502,7 @@ component RoundButton inherits Rectangle {
     rt := TouchArea {
         clicked => { root.clicked(); }
     }
-    Tooltip { Hint { label: root.accessible-label; } }
+    HintArea { label: root.accessible-label; }
 }
 
 // A switch in the Mac's own manner.
@@ -8454,7 +8476,7 @@ component QueuePill inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    Tooltip { Hint { label: root.accessible-label; } }
+    HintArea { label: root.accessible-label; }
 }
 
 // Keep the menu inside the row even when the sidebar is narrow.
@@ -9777,7 +9799,7 @@ component WidePill inherits HorizontalLayout {
         width: root.across;
         size: 44px;
         text: root.text;
-        opacity: root.on ? 1 : 0.4;
+        face-opacity: root.on ? 1 : 0.4;
         clicked => {
             if root.on {
                 root.clicked();
@@ -9838,7 +9860,7 @@ component ProfileCircle inherits Rectangle {
         enabled: root.pickable;
         mouse-cursor: pointer;
         clicked => { root.open-picker(); }
-        Tooltip { Hint { label: root.pickable ? L10n.t("Choose picture") : ""; } }
+        HintArea { label: root.pickable ? L10n.t("Choose picture") : ""; }
     }
     pop := PopupWindow {
         x: 0;
@@ -10051,7 +10073,7 @@ component SettingLine inherits VerticalLayout {
                 text: root.item.title;
                 color: Theme.text.transparentize(root.item.enabled ? 0 : 0.55);
                 font-size: 14px;
-                Tooltip { Hint { label: root.item.detail; } }
+                HintArea { label: root.item.detail; }
             }
         }
         if root.item.button != "": SmallButton {
@@ -12641,8 +12663,8 @@ component SupportPage inherits Rectangle {
                 width: root.column;
                 size: 44px;
                 text: root.give-words;
-                opacity: root.can-give ? 1 : 0.38;
-                animate opacity { duration: Motion.reduced ? 0ms : 160ms; easing: ease-out; }
+                face-opacity: root.can-give ? 1 : 0.38;
+                animate face-opacity { duration: Motion.reduced ? 0ms : 160ms; easing: ease-out; }
                 clicked => {
                     if root.can-give {
                         root.give();
@@ -12700,7 +12722,7 @@ component ShowAllButton inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    Tooltip { Hint { label: root.text; } }
+    HintArea { label: root.text; }
 }
 
 // A page's buttons, as Android's: Shuffle and the seal bare glyphs either side of Play, an ink pill on the page's
@@ -12761,7 +12783,7 @@ component PageActions inherits HorizontalLayout {
             enabled: root.on;
             mouse-cursor: pointer;
             clicked => { root.play(false); }
-            Tooltip { Hint { label: root.pausing ? L10n.t("Pause") : L10n.t("Play"); } }
+            HintArea { label: root.pausing ? L10n.t("Pause") : L10n.t("Play"); }
         }
     }
     if root.seal: Seal {
@@ -13323,7 +13345,7 @@ component TopContent inherits Rectangle {
             // In the top pill, the page draws the hint ([PillHint]).
             property <string> pill-hint: PillHint.elsewhere && progress.has-hover ? (root.work.title + "\n" + root.work.line) : "";
             changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-            if !PillHint.elsewhere: Tooltip { Hint { label: root.work.title + "\n" + root.work.line; } }
+            PillHintArea { label: root.work.title + "\n" + root.work.line; }
         }
         // The search field, a filled capsule 6 px in from the pill (its corner the pill's less that). It widens
         // while typed in, as far as the pill has room beside the tabs; typing shows what it finds in a preview
@@ -13445,7 +13467,7 @@ component TopContent inherits Rectangle {
             // In the top pill, the page draws the hint ([PillHint]).
             property <string> pill-hint: PillHint.elsewhere && touch-search.has-hover && field.icon-only ? L10n.t("Search") : "";
             changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-            if !PillHint.elsewhere: Tooltip { Hint { label: field.icon-only ? L10n.t("Search") : ""; } }
+            PillHintArea { label: field.icon-only ? L10n.t("Search") : ""; }
         }
         if root.writing: IconButton {
             y: (parent.height - self.height) / 2;
@@ -13488,7 +13510,7 @@ component TopContent inherits Rectangle {
             // In the top pill, the page draws the hint ([PillHint]).
             property <string> pill-hint: PillHint.elsewhere && mark.has-hover ? L10n.t("Profiles") : "";
             changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-            if !PillHint.elsewhere: Tooltip { Hint { label: L10n.t("Profiles"); } }
+            PillHintArea { label: L10n.t("Profiles"); }
         }
     }
 }
@@ -13523,7 +13545,6 @@ export component AppWindow inherits Window {
     in property <bool> downloads;
     public function show-profiles() { profiles-pop.show(); }
     title: "nori";
-    icon: @image-url("assets/logo.png");
     preferred-width: 1280px;
     preferred-height: 820px;
     min-width: 500px;
@@ -18406,7 +18427,7 @@ export component AppWindow inherits Window {
                                                     font-weight: 500;
                                                     overflow: elide;
                                                     opacity: root.note-reveal;
-                                                    Tooltip { Hint { label: root.page-sub; } }
+                                                    HintArea { label: root.page-sub; }
                                                 }
                                             }
                                             if !root.page-playlist && root.page-sub != "": Link {
@@ -19490,7 +19511,7 @@ export component AppWindow inherits Window {
                         clicked => { root.downloads-stop-all(); }
                     }
                 }
-                Tooltip { Hint { label: root.work.title + "\n" + root.work.line; } }
+                HintArea { label: root.work.title + "\n" + root.work.line; }
             }
 
             // The sidebar: the lyrics sung line by line, what plays next, or the other devices, under their tabs.
@@ -20964,7 +20985,7 @@ export component AppWindow inherits Window {
                 icon: Icons.refresh;
                 ink: Theme.plate;
                 label: Theme.plate-ink;
-                opacity: root.support-asking ? 0.38 : 1;
+                face-opacity: root.support-asking ? 0.38 : 1;
                 clicked => { if !root.support-asking { root.support-keep(); } }
             }
             if !root.support-ends: Capsule {
@@ -20974,7 +20995,7 @@ export component AppWindow inherits Window {
                 icon: Icons.prohibition;
                 ink: Theme.season-accents[0].with-alpha(0.12);
                 label: Theme.season-accents[0];
-                opacity: root.support-asking ? 0.38 : 1;
+                face-opacity: root.support-asking ? 0.38 : 1;
                 clicked => { if !root.support-asking { root.support-stop(); } }
             }
         }
@@ -21447,7 +21468,7 @@ export component AppWindow inherits Window {
                 Capsule {
                     text: L10n.t("Copy link");
                     icon: Icons.copy;
-                    opacity: root.share-busy ? 0.5 : 1;
+                    face-opacity: root.share-busy ? 0.5 : 1;
                     clicked => {
                         if !root.share-busy {
                             root.share-made();
@@ -24009,7 +24030,7 @@ component CaptionButton inherits TouchArea {
     // In a pill, the page draws the hint ([PillHint]).
     property <string> pill-hint: PillHint.elsewhere && root.has-hover ? root.accessible-label : "";
     changed pill-hint => { PillHint.hint(self.pill-hint, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
-    if !PillHint.elsewhere: Tooltip { Hint { label: root.accessible-label; } }
+    PillHintArea { label: root.accessible-label; }
 }
 
 // The window's minimize, maximize and close where the system draws none (Windows, Linux): at its top right, over

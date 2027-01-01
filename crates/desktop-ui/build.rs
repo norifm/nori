@@ -1,3 +1,5 @@
+mod literals;
+
 use std::path::{Path, PathBuf};
 
 fn main() {
@@ -7,17 +9,48 @@ fn main() {
     // Slint 1.18's language: edition 1.19 sizes `if` and `for` elements anew, which this layout predates.
     let config = config.with_edition((1, 18));
     // Element names in debug builds, for tests that find elements by their component.
-    let config = config.with_debug_info(std::env::var("PROFILE").as_deref() == Ok("debug"));
+    let debug = std::env::var("PROFILE").as_deref() == Ok("debug");
+    let config = config.with_debug_info(debug);
     let package = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo runs this"));
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo runs this"));
     let generated = out.join("app.rs");
-    let read =
-        slint_build::compile_with_output_path(package.join("ui/app.slint"), &generated, config)
-            .expect("the interface compiles");
+    let preview = std::env::var_os("SLINT_LIVE_PREVIEW").is_some();
+    // Only local Cargo debug builds benefit from reusing code across UI edits.
+    let ci = std::env::var("CI").as_deref() == Ok("true");
+    if ci && debug && !preview {
+        literals::check_generator(&out);
+    }
+    let wrapped = std::env::var_os("RUSTC_WRAPPER").is_some_and(|wrapper| !wrapper.is_empty());
+    let supported = matches!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("macos" | "linux")
+    );
+    let compile = || {
+        slint_build::compile_with_output_path(
+            package.join("ui/app.slint"),
+            &generated,
+            config.clone(),
+        )
+        .expect("the interface compiles")
+    };
+    let read = if debug && wrapped && supported && !preview && !ci {
+        let (read, table) =
+            i_slint_compiler::generator::rust::literals::with_literal_table(compile);
+        match literals::build(&table, &out, &generated) {
+            Ok(()) => read,
+            Err(error) => {
+                println!("cargo:warning=the interface's literals stay in its code: {error}");
+                compile()
+            }
+        }
+    } else {
+        compile()
+    };
     name_files_from_here(&package, &out, &generated, &read);
+    println!("cargo:rerun-if-env-changed=CI");
+    println!("cargo:rerun-if-env-changed=RUSTC_WRAPPER");
     // What slint_build::compile_with_config tells Cargo, with the paths from this package.
     // The live preview's code names this checkout's app.slint to reload it, so its build stays this checkout's.
-    let preview = std::env::var_os("SLINT_LIVE_PREVIEW").is_some();
     for file in &read {
         let relative = from(&package, file).filter(|_| !preview);
         println!(
@@ -44,7 +77,7 @@ fn main() {
     );
 }
 
-/// Slint includes the logo and the fonts by absolute path, so the interface, the slowest crate to compile, was
+/// Slint includes the fonts by absolute path, so the interface, the slowest crate to compile, was
 /// built again in each checkout. Relative to the generated file they are the same in all of them, and a new
 /// worktree can use the build of the `target/` it is cloned from.
 fn name_files_from_here(package: &Path, out: &Path, generated: &Path, read: &[PathBuf]) {

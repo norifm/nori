@@ -14,7 +14,7 @@ use crate::{Core, PlayQueue, Song};
 pub use nori_queue::measuring;
 pub use nori_queue::queue::*;
 pub use nori_queue::Session;
-use nori_player::playlist::Playlist;
+use nori_audio::playlist::Playlist;
 use nori_queue::playlist::Hand;
 
 #[cfg_attr(feature = "ffi", uniffi::export)]

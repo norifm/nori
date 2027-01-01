@@ -565,7 +565,7 @@ fn incomplete_queues(c: &Connection) -> rusqlite::Result<()> {
         let Ok(server) = r.get_ref(0)?.as_str() else { continue };
         let list = match r.get_ref(1)? {
             rusqlite::types::ValueRef::Text(data) => serde_json::from_slice::<List>(data).ok(),
-            rusqlite::types::ValueRef::Blob(data) => rmp_serde::from_slice(data).ok(),
+            rusqlite::types::ValueRef::Blob(data) => nori_pack::from_slice(data).ok(),
             _ => None,
         };
         let Some(list) = list else { continue };

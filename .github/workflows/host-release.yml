@@ -149,7 +149,7 @@ jobs:
           release-tooling/tools/host-release/apple-tools.sh macos-sdk
       - uses: ./release-tooling/.github/actions/apt
         with:
-          packages: clang llvm-20 lld-20 cmake hfsprogs zlib1g-dev fonts-dejavu-core zstd
+          packages: clang llvm-20 lld-20 hfsprogs zlib1g-dev fonts-dejavu-core zstd
       - wait: rust
       - id: registry
         uses: actions/cache/restore@v6

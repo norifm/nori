@@ -30,6 +30,7 @@ use crate::browse::ProfileRules;
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
 use crate::settings::{ProfilePlace, ProfileRow, SavedServer, ServerKind, ServerList};
+use crate::order::Arrange;
 pub use nori_sync::SignInCopy;
 pub use nori_remote::wire::GuestStreams;
 use crate::stream::{Stream, StreamQuality};
@@ -166,7 +167,7 @@ pub trait Provider: Send + Sync {
     /// A provider that keeps its own listening positions, independently of scrobbling.
     fn saves_progress(&self) -> bool { false }
 
-    fn resume_position(&self, _client: &Client, _id: &str, _answer: nori_player::pipeline::Resume) {}
+    fn resume_position(&self, _client: &Client, _id: &str, _answer: nori_audio::progress::Resume) {}
 
     fn save_progress(&self, _client: &Client, _id: &str, _ms: u64, _state: crate::scrobblers::ProgressState) {}
 
@@ -746,7 +747,7 @@ pub fn form_sections(fields: &[FieldSpec]) -> Vec<FormSection> {
             None => sections.push(FormSection { group, advanced, fields: vec![f.what] }),
         }
     }
-    sections.sort_by_key(|s| (s.advanced, s.group));
+    sections.arrange_by_key(|s| (s.advanced, s.group));
     sections
 }
 
@@ -1279,7 +1280,7 @@ pub fn playback_targets(servers: Vec<SavedServer>, id: String, active: String) -
     }
     let mut targets = crate::settings::library_profiles(servers);
     targets.retain(|p| !nori_remote::is_passing_key(&p.api_key));
-    targets.sort_by_key(|p| p.id != active);
+    targets.arrange_by_key(|p| p.id != active);
     targets
 }
 
@@ -1468,15 +1469,27 @@ impl Core {
     /// Another client may have reopened the same profile. Check the owner and
     /// read the rows in one SQLite snapshot, even for a multi-step FTS search.
     pub(crate) fn read_index<T: Default>(&self, read: impl FnOnce(&rusqlite::Connection) -> crate::Result<T>) -> crate::Result<T> {
+        let (mut read, mut found) = (Some(read), None);
+        self.read_snapshot(&mut |c| {
+            if let Some(read) = read.take() {
+                found = Some(read(c)?);
+            }
+            Ok(())
+        })?;
+        Ok(found.unwrap_or_default())
+    }
+
+    /// Share the snapshot and owner check across result types. Skip the read for another account's index.
+    fn read_snapshot(&self, read: &mut dyn FnMut(&rusqlite::Connection) -> crate::Result<()>) -> crate::Result<()> {
         let provider = self.provider();
         if !provider.snapshot_index() {
             return read(&self.db.lock());
         }
-        let Some((server, scope)) = provider.snapshot_account().filter(|_| self.rules.read().indexed) else { return Ok(T::default()) };
+        let Some((server, scope)) = provider.snapshot_account().filter(|_| self.rules.read().indexed) else { return Ok(()) };
         let mut c = self.db.lock();
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
         if crate::db::kv_get(&tx, "server")? != Some(server) || crate::db::kv_get(&tx, PLUGIN_SCOPE)? != Some(scope) {
-            return Ok(T::default());
+            return Ok(());
         }
         read(&tx)
     }

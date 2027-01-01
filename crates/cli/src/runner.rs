@@ -144,7 +144,7 @@ impl Replies {
 }
 
 /// Graphics query timeout; longer over ssh.
-fn query_ms() -> i32 {
+fn query_ms() -> u32 {
     if std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some() {
         2500
     } else {
@@ -163,17 +163,14 @@ fn query_ms() -> i32 {
 /// pane returns ([`crate::term::tmux_focus_events`]).
 fn query_picker() -> (Picker, bool) {
     let t0 = Instant::now();
-    let query = || {
-        let o = ratatui_image::picker::cap_parser::QueryStdioOptions { timeout_ms: query_ms(), ..Default::default() };
-        Picker::from_query_stdio_with_options(o).unwrap_or_else(|_| Picker::halfblocks())
-    };
+    let query = || Picker::from_query_stdio(query_ms()).unwrap_or_else(|_| Picker::halfblocks());
     let tmux_sixel = (crate::term::in_tmux() && crate::term::tmux_draws_sixel())
         .then(|| crate::term::not_tmux(query))
         .filter(|p| p.protocol_type() == ratatui_image::picker::ProtocolType::Sixel);
     let kept_by_tmux = tmux_sixel.is_some();
     let picker = tmux_sixel.unwrap_or_else(query);
     // The query rounds its wait down, so it may give up just before.
-    if t0.elapsed().as_millis() as i32 >= query_ms() - 10 {
+    if t0.elapsed().as_millis() as u32 >= query_ms() - 10 {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     while event::poll(std::time::Duration::from_millis(30)).unwrap_or(false) {

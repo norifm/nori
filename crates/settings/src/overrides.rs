@@ -4,7 +4,7 @@
 //! setting, fixed unless a plugin sets it.
 
 use nori_model::TransitionPrefs;
-use nori_player::stage::{Prepares, StageSpec};
+use nori_audio::stage::{Prepares, StageSpec};
 
 use crate::settings::{set_named, StoredPrefs};
 

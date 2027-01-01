@@ -13,7 +13,7 @@ use wasmtime::component::Resource;
 
 use crate::lan::{host_of, private, private_addresses, zoned, Multicast};
 use crate::runtime::nori::plugin::sockets;
-use crate::runtime::{types, Host};
+use crate::runtime::{types, Host, Kept};
 
 /// The most bytes one read returns.
 const READ_MOST: u32 = 64 << 10;
@@ -89,15 +89,23 @@ impl Host {
         Err(error(types::ErrorKind::Refused, format!("{host} is neither among its net hosts nor on the LAN it may reach")))
     }
 
-    fn tcp(&mut self, s: &Resource<Tcp>) -> Result<&mut Tcp, types::Error> {
+    fn tcp(&mut self, s: &Resource<sockets::Tcp>) -> Result<&mut Tcp, types::Error> {
         self.table.get_mut(s).map_err(table)
     }
+}
+
+impl Kept for sockets::Tcp {
+    type Entry = Tcp;
+}
+
+impl Kept for sockets::Udp {
+    type Entry = Udp;
 }
 
 impl sockets::Host for Host {}
 
 impl sockets::HostTcp for Host {
-    fn connect(&mut self, host: String, port: u16, timeout_ms: u32) -> Result<Resource<Tcp>, types::Error> {
+    fn connect(&mut self, host: String, port: u16, timeout_ms: u32) -> Result<Resource<sockets::Tcp>, types::Error> {
         let mut last = error(types::ErrorKind::Network, format!("{host} has no address"));
         for address in self.reachable(&host, port)? {
             match self.mark.waiting(|| TcpStream::connect_timeout(&address, wait(timeout_ms))) {
@@ -111,7 +119,7 @@ impl sockets::HostTcp for Host {
         Err(last)
     }
 
-    fn read(&mut self, s: Resource<Tcp>, max: u32, timeout_ms: u32) -> Result<Vec<u8>, types::Error> {
+    fn read(&mut self, s: Resource<sockets::Tcp>, max: u32, timeout_ms: u32) -> Result<Vec<u8>, types::Error> {
         let mark = self.mark.clone();
         let tcp = self.tcp(&s)?;
         tcp.socket().ok_or_else(|| error(types::ErrorKind::Network, "closed"))?.set_read_timeout(Some(wait(timeout_ms))).map_err(failed)?;
@@ -127,7 +135,7 @@ impl sockets::HostTcp for Host {
         Ok(got)
     }
 
-    fn write(&mut self, s: Resource<Tcp>, bytes: Vec<u8>) -> Result<(), types::Error> {
+    fn write(&mut self, s: Resource<sockets::Tcp>, bytes: Vec<u8>) -> Result<(), types::Error> {
         match self.tcp(&s)?.stream.as_mut() {
             Some(Stream::Plain(s)) => s.write_all(&bytes),
             Some(Stream::Tls(t)) => t.write_all(&bytes).and_then(|_| t.flush()),
@@ -136,7 +144,7 @@ impl sockets::HostTcp for Host {
         .map_err(failed)
     }
 
-    fn tls(&mut self, s: Resource<Tcp>, server_name: String, verify: sockets::TlsVerify) -> Result<(), types::Error> {
+    fn tls(&mut self, s: Resource<sockets::Tcp>, server_name: String, verify: sockets::TlsVerify) -> Result<(), types::Error> {
         let handshake_wait = self.lan.waits().handshake;
         let tcp = self.tcp(&s)?;
         let verifier: Arc<dyn ServerCertVerifier> = match verify {
@@ -171,7 +179,7 @@ impl sockets::HostTcp for Host {
         Ok(())
     }
 
-    fn drop(&mut self, s: Resource<Tcp>) -> wasmtime::Result<()> {
+    fn drop(&mut self, s: Resource<sockets::Tcp>) -> wasmtime::Result<()> {
         self.table.delete(s)?;
         Ok(())
     }
@@ -259,12 +267,12 @@ fn interfaces() -> Vec<u32> {
 }
 
 impl sockets::HostUdp for Host {
-    fn bind(&mut self, port: u16) -> Result<Resource<Udp>, types::Error> {
+    fn bind(&mut self, port: u16) -> Result<Resource<sockets::Udp>, types::Error> {
         let (socket, dual) = udp_socket(port).map_err(failed)?;
         self.table.push(Udp { socket, dual, _joined: None }).map_err(table)
     }
 
-    fn join(&mut self, s: Resource<Udp>, group: String) -> Result<(), types::Error> {
+    fn join(&mut self, s: Resource<sockets::Udp>, group: String) -> Result<(), types::Error> {
         if !self.manifest.lan() {
             return Err(error(types::ErrorKind::Refused, "multicast needs lan"));
         }
@@ -292,7 +300,7 @@ impl sockets::HostUdp for Host {
         Ok(())
     }
 
-    fn send(&mut self, s: Resource<Udp>, host: String, port: u16, bytes: Vec<u8>) -> Result<(), types::Error> {
+    fn send(&mut self, s: Resource<sockets::Udp>, host: String, port: u16, bytes: Vec<u8>) -> Result<(), types::Error> {
         let to = *self.reachable(&host, port)?.first().expect("not empty");
         let udp = self.table.get(&s).map_err(table)?;
         let to = match to {
@@ -302,7 +310,7 @@ impl sockets::HostUdp for Host {
         udp.socket.send_to(&bytes, to).map(|_| ()).map_err(failed)
     }
 
-    fn receive(&mut self, s: Resource<Udp>, timeout_ms: u32) -> Result<Option<(String, u16, Vec<u8>)>, types::Error> {
+    fn receive(&mut self, s: Resource<sockets::Udp>, timeout_ms: u32) -> Result<Option<(String, u16, Vec<u8>)>, types::Error> {
         let udp = self.table.get(&s).map_err(table)?;
         udp.socket.set_read_timeout(Some(wait(timeout_ms))).map_err(failed)?;
         let mut got = vec![0; READ_MOST as usize];
@@ -316,7 +324,7 @@ impl sockets::HostUdp for Host {
         }
     }
 
-    fn drop(&mut self, s: Resource<Udp>) -> wasmtime::Result<()> {
+    fn drop(&mut self, s: Resource<sockets::Udp>) -> wasmtime::Result<()> {
         self.table.delete(s)?;
         Ok(())
     }

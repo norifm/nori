@@ -23,7 +23,7 @@ plugins = ["dep:nori-plugins", "dep:nori-backup"]
 # A profile's client certificate (crates/cert): every client but the web.
 cert = ["dep:nori-cert"]
 # Enable the beat tracker for the core and its clients.
-neural-beats = ["nori-player/neural-beats", "dep:sha2"]
+neural-beats = ["nori-mix/neural-beats", "dep:sha2"]
 # uniffi exports for the Kotlin bindings.
 ffi = ["dep:uniffi", "nori-plugins?/ffi", "nori-backup?/ffi", "nori-cert?/ffi", "nori-model/ffi", "nori-db/ffi", "nori-net/ffi", "nori-library/ffi", "nori-settings/ffi", "nori-lyrics/ffi", "nori-devices/ffi", "nori-queue/ffi", "nori-transfers/ffi", "nori-perf/ffi", "nori-remote/ffi", "nori-look/ffi", "nori-local/ffi", "nori-sync/ffi"]
 
@@ -33,7 +33,7 @@ nori-time = { path = "../time" }
 uniffi = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-rmp-serde.workspace = true
+nori-pack = { path = "../pack" }
 # The song a Navidrome share's address names, in its token's claims (jam_share.rs).
 base64 = "0.23"
 rusqlite = { workspace = true, features = ["bundled", "functions"] }
@@ -43,7 +43,8 @@ futures-util.workspace = true
 # What a source shows of a page before the whole comes, from the thread answering it.
 futures-channel.workspace = true
 # How music is played - the sound chain and AutoMix - lives in the shared player crate.
-nori-player = { path = "../player", features = ["serde"] }
+nori-audio = { path = "../audio" }
+nori-mix = { path = "../mix", features = ["serde"] }
 nori-look = { path = "../look" }
 nori-model = { path = "../model" }
 nori-db = { path = "../db" }
@@ -58,6 +59,7 @@ nori-queue = { path = "../queue" }
 nori-transfers = { path = "../transfers" }
 nori-perf = { path = "../perf" }
 nori-remote = { path = "../remote" }
+nori-peer = { path = "../peer" }
 # Local files: finding music on this device, its tags and pictures.
 nori-local = { path = "../local" }
 # Pairing devices and syncing their profiles.
@@ -79,19 +81,19 @@ url = "2"
 miniz_oxide = "0.9"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# Direct Jam data channels. Browsers supply RTCPeerConnection on the page.
-webrtc = "0.17.5"
-tokio = { version = "1", features = ["rt", "sync", "time", "net", "macros"] }
 # This device's networks: its door is named at each, and another's tried on a shared one first.
 if-addrs = "0.15"
 # Re-encode indexed artwork before it leaves the device, stripping metadata.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# The same decoders draw the covers (crates/covers).
+zune-jpeg = "0.5"
+zune-core = "0.5"
+png = "0.18"
+image-webp = "0.2"
+jpeg-encoder = "0.7"
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-# The player's worker transfers a port to the page for a Jam's data channel.
-wasm-bindgen = "=0.2.130"
-js-sys = "0.3"
-web-sys = { version = "0.3", features = ["DedicatedWorkerGlobalScope", "MessageChannel", "MessagePort", "MessageEvent"] }
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# The loopback test drives two real Jam peers on a local runtime.
+tokio = { version = "1", features = ["rt", "time"] }
 
 [dev-dependencies]
 # A queue whose undo is timed by the test.

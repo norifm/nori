@@ -141,7 +141,7 @@ mod tests {
         let old = br#"{"j":1,"n":0,"c":0,"s":0,"g":0,"o":0,"y":0,"na":0,"ck":0,"cn":0,"rust":{"h":2,"sn":0,"sk":0}}"#;
         let m = PerfMemory { java_kb: 1, rust: Some(PerfRust { heap_kb: 2, ..Default::default() }), ..Default::default() };
         assert_eq!(serde_json::from_slice::<PerfMemory>(old).unwrap(), m);
-        assert_eq!(rmp_serde::from_slice::<PerfMemory>(&rmp_serde::to_vec_named(&m).unwrap()).unwrap(), m);
+        assert_eq!(nori_pack::from_slice::<PerfMemory>(&nori_pack::to_vec_named(&m).unwrap()).unwrap(), m);
     }
 
 }

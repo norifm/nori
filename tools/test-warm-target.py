@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import warm_target
 from incremental import lock_profile
@@ -40,7 +41,6 @@ class WarmTarget(unittest.TestCase):
         self.write(self.first, "Cargo.toml", '[workspace]\nmembers = ["one", "two", "app"]\nresolver = "2"\n')
         self.write(self.first, ".gitignore", "target\n")
         run("cargo", "build", "--offline", cwd=self.first)
-        # Cargo 1.100 moved fingerprints into each unit. These builds cannot be relocated.
         self.split = any((self.first / "target/debug/build").glob("app/*/fingerprint"))
         run("git", "init", "-q", cwd=self.first)
         run("git", "add", ".", cwd=self.first)
@@ -60,28 +60,206 @@ class WarmTarget(unittest.TestCase):
         return subprocess.check_output([self.second / "target/debug/app"], text=True).strip()
 
     def warm(self):
-        source = warm_target.warm(self.second)
-        if self.split:
-            self.assertIsNone(source)
-            self.assertFalse(list(self.second.glob("target/*")))
-        else:
-            self.assertEqual(source, self.first)
+        self.assertEqual(warm_target.warm(self.second), self.first)
 
     def first_build(self, rebuilt):
         self.warm()
-        self.assertEqual(self.build(), {"one", "two", "app"} if self.split else rebuilt)
+        self.assertEqual(self.build(), rebuilt)
 
-    def test_unchanged_sources_are_reused_only_for_relocatable_builds(self):
-        if self.split:
-            # An old fingerprint left by a toolchain upgrade must not make a split build eligible.
-            (self.first / "target/debug/.fingerprint/one-0123456789abcdef").mkdir(parents=True)
+    def test_unchanged_sources_are_reused(self):
         self.first_build(set())
         self.assertEqual(self.app(), "one two")
+
+    def test_edit_reuses_unchanged_objects_from_the_other_checkout(self):
+        # Use the real wrapper, without talking to the user's sccache server. Multiple modules
+        # give rustc independent codegen units. A changed output path invalidates all of them.
+        wrapper = Path(__file__).with_name("sccache.sh").resolve()
+        stub = self.first.parent / "sccache"
+        stub.write_text('#!/bin/sh\nexec "$@"\n')
+        stub.chmod(0o755)
+        self.write(self.first, ".cargo/config.toml", f'[build]\nrustc-wrapper = "{wrapper}"\n')
+        manifest = self.first / "Cargo.toml"
+        with manifest.open("a") as out:
+            out.write("\n[profile.dev]\ndebug = false\nincremental = true\n")
+        package = self.first / "one/Cargo.toml"
+        package.write_text(package.read_text().replace('name = "one"', 'name = "nori-one"'))
+        consumer = self.first / "app/Cargo.toml"
+        consumer.write_text(consumer.read_text().replace('one = {', 'one = { package = "nori-one",'))
+        modules = ''.join(f'pub mod m{i} {{ pub fn get() -> i32 {{ {i} }} }}\n' for i in range(10))
+        self.write(self.first, "one/src/lib.rs", modules + 'pub const VALUE: &str = "one";\n')
+
+        def objects():
+            root = self.second / "target/debug/incremental"
+            sessions = (p for p in root.glob("nori_one-*/s-*") if p.is_dir())
+            newest = max(sessions, key=lambda p: p.stat().st_mtime_ns)
+            return {(p.name, p.stat().st_ino) for p in newest.glob("*.o")}
+
+        with patch.dict(os.environ, PATH=f"{self.first.parent}{os.pathsep}{os.environ['PATH']}"):
+            self.commit_and_build(tests=False)
+            self.warm()
+            original = objects()
+            self.assertTrue(original)
+            edited = modules.replace("{ 0 }", "{ 42 }")
+            self.write(self.second, "one/src/lib.rs", edited + 'pub const VALUE: &str = "new";\n')
+            self.assertEqual(self.build(), {"nori-one", "app"})
+            self.assertEqual(self.app(), "new two")
+            self.assertTrue(objects() & original)
+
+    def test_build_scripts_can_leave_auxiliary_files(self):
+        if not self.split:
+            self.skipTest("requires split units")
+        self.write(self.first, "target/debug/build/app/SLINT_DEFAULT_STYLE.txt", "cupertino")
+        self.first_build(set())
+
+    def test_output_path_used_as_a_string_is_rebuilt(self):
+        self.write(self.first, "app/build.rs", "fn main() {}")
+        self.write(self.first, "app/src/main.rs", 'fn main() { println!("{}", env!("OUT_DIR")); }')
+        self.commit_and_build()
+        self.first_build({"app"})
+        self.assertTrue(self.app().startswith(str(self.second / "target")))
+
+    def test_a_generated_file_does_not_make_an_embedded_output_directory_portable(self):
+        self.write(self.first, "app/build.rs", """fn main() {
+            let folder = std::env::var("OUT_DIR").unwrap();
+            std::fs::write(format!("{folder}/code.rs"), "const N: u32 = 42;").unwrap();
+        }""")
+        self.write(self.first, "app/src/main.rs", """
+            include!(concat!(env!("OUT_DIR"), "/code.rs"));
+            fn main() { println!("{} {N}", env!("OUT_DIR")); }
+        """)
+        self.commit_and_build()
+        self.first_build({"app"})
+        self.assertTrue(self.app().startswith(str(self.second / "target")))
+
+    def test_a_generated_file_moves_with_the_build(self):
+        self.write(self.first, "app/build.rs", """fn main() {
+            let folder = std::env::var("OUT_DIR").unwrap();
+            std::fs::write(format!("{folder}/code.rs"), r#"fn main() { println!("42"); }"#).unwrap();
+            println!("cargo:rustc-env=SLINT_INCLUDE_GENERATED={folder}/code.rs");
+        }""")
+        self.write(self.first, "app/src/main.rs", 'include!(env!("SLINT_INCLUDE_GENERATED"));')
+        self.commit_and_build()
+        self.first_build(set())
+        self.assertEqual(self.app(), "42")
+
+    def test_the_vendored_compiler_reads_widgets_from_its_own_tree(self):
+        compiler = "vendor/i-slint-compiler"
+        self.write(self.first, f"{compiler}/Cargo.toml",
+                   '[package]\nname = "i-slint-compiler"\nedition = "2021"\n[lib]\npath = "lib.rs"\n')
+        self.write(self.first, f"{compiler}/widgets/value", "original")
+        self.write(self.first, f"{compiler}/build.rs", """fn main() {
+            let path = format!("{}/included.rs", std::env::var("OUT_DIR").unwrap());
+            std::fs::write(&path,
+                r#"macro_rules! widgets { () => { include_str!("widgets/value") } }"#).unwrap();
+            println!("cargo:rerun-if-changed=widgets");
+            println!("cargo:rustc-env=SLINT_WIDGETS_LIBRARY={path}");
+        }""")
+        self.write(self.first, f"{compiler}/lib.rs",
+                   'include!(env!("SLINT_WIDGETS_LIBRARY")); pub const VALUE: &str = widgets!();')
+        with (self.first / "app/Cargo.toml").open("a") as out:
+            out.write('i-slint-compiler = { path = "../vendor/i-slint-compiler" }\n')
+        self.write(self.first, "app/src/main.rs", 'fn main() { print!("{}", i_slint_compiler::VALUE); }')
+        self.commit_and_build(tests=False)
+        self.warm()
+        (self.first / compiler).rename(self.first / "removed")
+        (self.first / "target").rename(self.first / "removed-build")
+        self.assertEqual(self.build(), set())
+        self.assertEqual(self.app(), "original")
+        self.write(self.second, f"{compiler}/widgets/value", "edited")
+        self.assertEqual(self.build(), {"i-slint-compiler", "app"})
+        self.assertEqual(self.app(), "edited")
+
+    def test_mixed_and_unknown_layouts_are_skipped(self):
+        profile = self.first / "target/debug"
+        if self.split:
+            (profile / "build/app/unknown/fingerprint").mkdir(parents=True)
+            self.assertIsNone(warm_target.warm(self.second))
+            (profile / "build/app/unknown").rename(self.first.parent / "unknown")
+            (profile / ".fingerprint/one-0123456789abcdef").mkdir(parents=True)
+        else:
+            (profile / "build/app/0123456789abcdef/fingerprint").mkdir(parents=True)
+        self.assertIsNone(warm_target.warm(self.second))
+        self.assertFalse(list(self.second.glob("target/*")))
+
+    def test_a_missing_compiler_listing_rebuilds_its_unit(self):
+        if not self.split:
+            self.skipTest("requires split units")
+        listing, = (self.first / "target/debug/build/app").glob("*/out/*.d")
+        listing.rename(self.first.parent / "missing.d")
+        self.first_build({"app"})
+
+    def test_a_link_in_the_cloned_profile_cannot_change_an_external_record(self):
+        profile = self.first / "target/debug"
+        folder = next(profile.glob("build/app/*/fingerprint" if self.split else ".fingerprint/app-*"))
+        outside = self.first.parent / "outside"
+        folder.rename(outside)
+        folder.symlink_to(outside, target_is_directory=True)
+        record, = outside.glob("dep-*")
+        path = os.fsencode(self.first / "shared")
+        data = len(path).to_bytes(4, "little") + path
+        record.write_bytes(data)
+        self.assertIsNone(warm_target.warm(self.second))
+        self.assertEqual(record.read_bytes(), data)
+
+    def test_a_linked_target_is_left_alone(self):
+        outside = self.first.parent / "outside"
+        (outside / ".warming-1").mkdir(parents=True)
+        (self.second / "target").symlink_to(outside, target_is_directory=True)
+        self.assertIsNone(warm_target.warm(self.second))
+        self.assertEqual(list(outside.iterdir()), [outside / ".warming-1"])
+
+    def test_unowned_sources_and_symlinks_keep_their_times(self):
+        source = self.second / "one/src/lib.rs"
+        outside = self.first.parent / "outside"
+        outside.write_text("external")
+        (self.second / "link").symlink_to(outside)
+        for path in (source, outside):
+            os.utime(path, (1, 1))
+        with patch.object(os, "getuid", return_value=os.getuid() + 1):
+            warm_target.match_times(self.second, self.first)
+        self.assertEqual(source.stat().st_mtime, 1)
+        warm_target.match_times(self.second, self.first)
+        self.assertEqual(outside.stat().st_mtime, 1)
+
+    def test_legacy_records_are_relocated_or_invalidated(self):
+        profile = self.first.parent / "legacy"
+        unit = "0123456789abcdef"
+        folder = profile / ".fingerprint" / f"app-{unit}"
+        folder.mkdir(parents=True)
+        record = folder / "dep-bin-app"
+        path = os.fsencode(self.first / "shared")
+        record.write_bytes(len(path).to_bytes(4, "little") + path)
+        self.write(profile, f"build/app-{unit}/output", f"cargo:rerun-if-changed={self.first}/data")
+        self.assertTrue(warm_target.move_paths(profile, self.first, self.second))
+        moved = os.fsencode(self.second / "shared")
+        self.assertEqual(record.read_bytes(), len(moved).to_bytes(4, "little") + moved)
+        self.assertFalse((profile / f"build/app-{unit}/output").exists())
+        self.write(profile, f"deps/app-{unit}.d", f"# env-dep:CARGO_MANIFEST_DIR={self.first}/app")
+        self.assertTrue(warm_target.move_paths(profile, self.first, self.second))
+        self.assertFalse(record.exists())
 
     def test_an_edit_older_than_the_other_build_is_compiled(self):
         self.write(self.second, "two/src/lib.rs", 'pub const VALUE: &str = "edited";\n')
         os.utime(self.second / "two/src/lib.rs", (1, 1))
         self.first_build({"two", "app"})
+        self.assertEqual(self.app(), "one edited")
+
+    def test_an_older_edit_on_a_shared_inode_cannot_reuse_stale_code(self):
+        for kind in ("hardlink", "symlink"):
+            with self.subTest(kind=kind):
+                source = self.second / "two/src/lib.rs"
+                outside = self.first.parent / kind
+                outside.write_text('pub const VALUE: &str = "edited";\n')
+                os.utime(outside, (1, 1))
+                source.unlink()
+                if kind == "hardlink":
+                    os.link(outside, source)
+                else:
+                    source.symlink_to(outside)
+                self.assertIsNone(warm_target.warm(self.second))
+                self.assertFalse(list(self.second.glob("target/*")))
+                self.assertEqual(outside.stat().st_mtime, 1)
+        self.build()
         self.assertEqual(self.app(), "one edited")
 
     def test_an_edit_the_other_worktree_built_is_not_taken_over(self):
@@ -145,11 +323,12 @@ class WarmTarget(unittest.TestCase):
         self.build()
         self.assertEqual(self.app(), f"mine {self.second}/app")
 
-    def commit_and_build(self):
+    def commit_and_build(self, *, tests=True):
         run("git", "add", ".", cwd=self.first)
         run("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "more", cwd=self.first)
         run("cargo", "build", "--offline", cwd=self.first)
-        run("cargo", "test", "--offline", "--no-run", cwd=self.first)
+        if tests:
+            run("cargo", "test", "--offline", "--no-run", cwd=self.first)
         run("git", "reset", "-q", "--hard", run("git", "rev-parse", "HEAD", cwd=self.first).strip(), cwd=self.second)
 
     def test_an_included_file_is_watched_here(self):
@@ -187,8 +366,13 @@ class WarmTarget(unittest.TestCase):
         warm_target.clone(self.first / "target", self.first.parent / "partial")
         left.parent.mkdir()
         (self.first.parent / "partial").rename(left)
+        other = left.with_name(".warming-notes")
+        other.write_text("notes")
+        linked = left.with_name(".warming-2")
+        linked.symlink_to(other)
         self.first_build(set())
         self.assertFalse(left.exists())
+        self.assertEqual(linked.read_text(), "notes")
 
     def test_an_integration_test_starts_this_worktrees_program(self):
         self.write(self.first, "app/tests/start.rs",

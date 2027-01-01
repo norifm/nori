@@ -287,7 +287,12 @@ impl fmt::Display for RRType {
 
 /// The class value for the Internet.
 pub const CLASS_IN: u16 = 1;
+/// The class value that matches records of any class in a DNS question.
+pub const CLASS_ANY: u16 = 255;
 pub const CLASS_MASK: u16 = 0x7FFF;
+
+/// The top bit of a question's class field, requesting a unicast response.
+pub const CLASS_UNICAST_RESPONSE: u16 = 0x8000;
 
 /// Cache-flush bit: the most significant bit of the rrclass field of the resource record.
 pub const CLASS_CACHE_FLUSH: u16 = 0x8000;
@@ -333,7 +338,7 @@ const MSG_HEADER_LEN: usize = 12;
 /// Max size of a single DNS label, in bytes.
 ///
 /// Reference: [RFC1035 section 2.3.4](https://datatracker.ietf.org/doc/html/rfc1035#section-2.3.4)
-const MAX_LABEL_BYTES: usize = 63;
+pub(crate) const MAX_LABEL_BYTES: usize = 63;
 
 /// Max size of a whole domain name, in bytes.
 ///
@@ -434,9 +439,26 @@ pub trait DnsEntryExt: fmt::Debug {
 }
 
 /// A DNS question entry
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DnsQuestion {
     pub(crate) entry: DnsEntry,
+}
+
+impl DnsQuestion {
+    /// Whether this question requests Internet-class records or any class.
+    pub(crate) fn is_class_in_or_any(&self) -> bool {
+        self.entry.class == CLASS_IN || self.entry.class == CLASS_ANY
+    }
+
+    /// The qclass as written on the wire, including the QU bit if set.
+    fn wire_class(&self) -> u16 {
+        self.entry.class
+            | if self.entry.cache_flush {
+                CLASS_UNICAST_RESPONSE
+            } else {
+                0
+            }
+    }
 }
 
 impl DnsEntryExt for DnsQuestion {
@@ -755,8 +777,15 @@ pub trait DnsRecordExt: fmt::Debug {
 
     /// Returns true if another record has matched content,
     /// and if its TTL is at least half of this record's.
+    ///
+    /// A TTL above this record's own cannot be the remaining time of what we sent,
+    /// so that answer is treated as invalid and does not suppress. A querier that
+    /// cached the record from an earlier registration with a larger TTL gets one
+    /// extra answer, which is harmless.
     fn suppressed_by_answer(&self, other: &dyn DnsRecordExt) -> bool {
-        self.matches(other) && (other.get_record().ttl > self.get_record().ttl / 2)
+        let ttl = self.get_record().ttl;
+        let other_ttl = other.get_record().ttl;
+        self.matches(other) && other_ttl > ttl / 2 && other_ttl <= ttl
     }
 
     /// Required by RFC 6762 Section 7.1: Known-Answer Suppression.
@@ -797,6 +826,11 @@ impl DnsAddress {
             address,
             interface_id,
         }
+    }
+
+    /// Returns the address without its interface scope.
+    pub(crate) const fn ip(&self) -> IpAddr {
+        self.address
     }
 
     pub fn address(&self) -> ScopedIp {
@@ -1380,8 +1414,8 @@ pub struct DnsOutPacket {
     /// All bytes in `data` is the actual packet on the wire.
     data: Vec<u8>,
 
-    /// k: name, v: offset
-    names: HashMap<String, u16>,
+    /// k: length-prefixed labels (without the root terminator), v: offset
+    names: HashMap<Vec<u8>, u16>,
 
     /// Max byte size of `data`. i.e. the max packet size.
     max_size: usize,
@@ -1440,7 +1474,7 @@ impl DnsOutPacket {
             e
         })?;
         self.write_short(question.entry.ty as u16);
-        self.write_short(question.entry.class);
+        self.write_short(question.wire_class());
 
         if self.size() > self.max_size {
             self.rollback(start_size);
@@ -1506,50 +1540,10 @@ impl DnsOutPacket {
     /// - \\. becomes . (literal dot)
     /// - \\\\ becomes \\ (literal backslash)
     fn parse_escaped_name(name: &str) -> Vec<String> {
-        let mut labels = Vec::new();
-        let mut current_label = String::new();
-        let mut chars = name.chars().peekable();
-
-        while let Some(ch) = chars.next() {
-            match ch {
-                '\\' => {
-                    // Backslash escape sequence
-                    if let Some(&next_ch) = chars.peek() {
-                        match next_ch {
-                            '.' | '\\' => {
-                                // \\. or \\\\ - consume the backslash and add the escaped char
-                                chars.next();
-                                current_label.push(next_ch);
-                            }
-                            _ => {
-                                // Not a recognized escape - treat backslash literally
-                                current_label.push(ch);
-                            }
-                        }
-                    } else {
-                        // Trailing backslash - add it literally
-                        current_label.push(ch);
-                    }
-                }
-                '.' => {
-                    // Unescaped dot - label separator
-                    if !current_label.is_empty() {
-                        labels.push(current_label.clone());
-                        current_label.clear();
-                    }
-                }
-                _ => {
-                    current_label.push(ch);
-                }
-            }
-        }
-
-        // Add the last label if not empty
-        if !current_label.is_empty() {
-            labels.push(current_label);
-        }
-
-        labels
+        EscapedLabels::new(name)
+            .filter(|label| !label.is_empty())
+            .map(unescape_label)
+            .collect()
     }
 
     // Write name to packet
@@ -1594,21 +1588,30 @@ impl DnsOutPacket {
             return Err(WriteError::NameTooLong);
         }
 
+        // Length prefixes preserve label boundaries, even when a label
+        // contains a literal dot or backslash.
+        let mut name_bytes = Vec::new();
+        for label in &labels {
+            name_bytes.push(label.len() as u8);
+            name_bytes.extend_from_slice(label.as_bytes());
+        }
+
         // Write each label
-        for (i, label) in labels.iter().enumerate() {
-            // Build the remaining name for compression (with dots as separators)
-            let remaining: String = labels[i..].join(".");
+        let mut suffix_offset = 0;
+        for label in &labels {
+            let remaining = &name_bytes[suffix_offset..];
 
             // Check if we can use compression for the remaining part
             const POINTER_MASK: u16 = 0xC000;
-            if let Some(&offset) = self.names.get(&remaining) {
+            if let Some(&offset) = self.names.get(remaining) {
                 let pointer = offset | POINTER_MASK;
                 self.write_short(pointer);
                 return Ok(());
             }
 
             // Store this position for potential future compression
-            self.names.insert(remaining, self.size() as u16);
+            self.names.insert(remaining.to_vec(), self.size() as u16);
+            suffix_offset += label.len() + 1;
 
             // Write the label
             self.write_utf8(label)?;
@@ -1973,7 +1976,7 @@ impl DnsOutgoing {
         self.answers.push(answer.boxed());
     }
 
-    /// Adds a PTR answer for `service` along with recommended additional records
+    /// Answers the queried service type or subtype with a PTR and recommended additional records
     /// (SRV, TXT, and address records) per [RFC 6763 Section 12.1].
     ///
     /// Resolves any name conflicts via `dns_registry` and selects addresses
@@ -1984,6 +1987,7 @@ impl DnsOutgoing {
     pub(crate) fn add_answer_with_additionals(
         &mut self,
         msg: &DnsIncoming,
+        queried_name: &str,
         service: &ServiceInfo,
         intf: &MyIntf,
         dns_registry: &DnsRegistry,
@@ -2003,31 +2007,68 @@ impl DnsOutgoing {
         let service_fullname = dns_registry.resolve_name(service.get_fullname());
         let hostname = dns_registry.resolve_name(service.get_hostname());
 
-        let ptr_added = self.add_answer(
-            msg,
+        // RFC 6762 section 8.1: don't point to an instance name whose SRV or
+        // TXT record is still being probed, e.g. after a rename.
+        if dns_registry.is_type_probing(service_fullname, RRType::SRV)
+            || dns_registry.is_type_probing(service_fullname, RRType::TXT)
+        {
+            trace!("instance {service_fullname} is still being probed");
+            return;
+        }
+
+        let service_ptr = |owner: &str| {
             DnsPointer::new(
-                service.get_type(),
+                owner,
                 RRType::PTR,
                 CLASS_IN,
                 service.get_other_ttl(),
                 service_fullname.to_string(),
-            ),
-        );
+            )
+        };
+
+        let ptr = service_ptr(queried_name);
+
+        // Make sure we don't duplicate PTR answers even if the same service type asked twice.
+        if self.answers.iter().any(|answer| answer.matches(&ptr)) {
+            trace!("PTR {queried_name} -> {service_fullname} is already answered");
+            return;
+        }
+
+        // Make sure we don't duplicate additional records.
+        let instance_answered = self.answers.iter().any(|answer| {
+            answer
+                .any()
+                .downcast_ref::<DnsPointer>()
+                .is_some_and(|other| other.alias() == service_fullname)
+        });
+
+        let ptr_added = self.add_answer(msg, ptr);
 
         if !ptr_added {
             trace!("answer was not added for msg {:?}", msg);
             return;
         }
 
-        if let Some(sub) = service.get_subtype() {
-            trace!("Adding subdomain {}", sub);
-            self.add_additional_answer(DnsPointer::new(
-                sub,
-                RRType::PTR,
-                CLASS_IN,
-                service.get_other_ttl(),
-                service_fullname.to_string(),
-            ));
+        if instance_answered {
+            trace!("additional records of {service_fullname} are already added");
+            return;
+        }
+
+        if let Some(subtype) = service.get_subtype() {
+            // Check all questions so the result is independent of their order.
+            let subtype_ptr_requested = msg.questions().iter().any(|q| {
+                q.entry_name() == subtype
+                    && matches!(q.entry_type(), RRType::PTR | RRType::ANY)
+                    && q.is_class_in_or_any()
+            });
+
+            if !subtype_ptr_requested {
+                let ptr = service_ptr(subtype);
+
+                if !ptr.suppressed_by(msg) {
+                    self.add_additional_answer(ptr);
+                }
+            }
         }
 
         // Add recommended additional answers according to
@@ -2049,7 +2090,11 @@ impl DnsOutgoing {
             service.generate_txt(),
         ));
 
-        for address in intf_addrs {
+        // Same for an address of the host that is still being probed.
+        for address in intf_addrs
+            .into_iter()
+            .filter(|addr| !dns_registry.is_address_probing(hostname, addr))
+        {
             self.add_additional_answer(DnsAddress::new(
                 hostname,
                 ip_address_rr_type(&address),
@@ -2066,6 +2111,11 @@ impl DnsOutgoing {
             entry: DnsEntry::new(name.to_string(), qtype, CLASS_IN),
         };
         self.questions.push(q);
+    }
+
+    /// Echo an incoming question with its original class and QU bit.
+    pub(crate) fn add_question_from(&mut self, question: &DnsQuestion) {
+        self.questions.push(question.clone());
     }
 
     /// Adjust records so the message is a valid legacy unicast response:
@@ -2293,6 +2343,12 @@ impl DnsIncoming {
 
     pub fn num_authorities(&self) -> u16 {
         self.num_authorities
+    }
+
+    /// Whether this query is a probe: it carries the records it proposes
+    /// to claim in its Authority Section (RFC 6762 section 8.1).
+    pub(crate) fn is_probe(&self) -> bool {
+        self.num_authorities > 0
     }
 
     pub fn num_questions(&self) -> u16 {
@@ -2696,7 +2752,8 @@ impl DnsIncoming {
     /// domain name encoding.
     fn read_name(&mut self) -> Result<String> {
         let mut name = String::new();
-        self.offset = self.read_labels(self.offset, &mut name)?;
+        let mut wire_len = 0;
+        self.offset = self.read_labels(self.offset, &mut name, &mut wire_len)?;
         Ok(name)
     }
 
@@ -2727,8 +2784,16 @@ impl DnsIncoming {
     ///            ^len               ^ pointer: 0xC00C ^ 0xC000 = 12, jump back to offset 12
     /// ```
     ///
+    /// `wire_len` counts the bytes of the name on the wire, which is what
+    /// `MAX_NAME_BYTES` limits. `name` itself can be longer because of escapes.
+    ///
     /// Takes `&self` so that following a pointer cannot move the read cursor.
-    fn read_labels(&self, mut offset: usize, name: &mut String) -> Result<usize> {
+    fn read_labels(
+        &self,
+        mut offset: usize,
+        name: &mut String,
+        wire_len: &mut usize,
+    ) -> Result<usize> {
         let data = &self.data[..];
 
         // From RFC1035:
@@ -2784,19 +2849,27 @@ impl DnsIncoming {
                     //  bytes:  | 05 | "_http" | C0 | 0C |
                     //          +----+---------+----+----+
                     //            ^len           ^pointer targets offset 12.
-                    if name.len() + label.len() + 1 > MAX_NAME_BYTES {
+                    *wire_len += label.len() + 1;
+                    if *wire_len > MAX_NAME_BYTES {
                         return Err(Error::Msg(format!(
                             "read_labels: name exceeds {MAX_NAME_BYTES} bytes: {name}"
                         )));
                     }
 
-                    *name += label;
+                    // Escape a dot or backslash inside a label (RFC 6763 section 4.3), the same
+                    // form `write_name` and `ServiceInfo::new` use, so names compare equal.
+                    for ch in label.chars() {
+                        if ch == '.' || ch == '\\' {
+                            name.push('\\');
+                        }
+                        name.push(ch);
+                    }
                     *name += ".";
                     offset = ending;
                 }
                 0xC0 => {
                     // Message compression: a pointer marks the end of a domain name.
-                    self.follow_pointer(offset, name)?;
+                    self.follow_pointer(offset, name, wire_len)?;
                     return Ok(offset + U16_SIZE);
                 }
                 _ => {
@@ -2816,7 +2889,7 @@ impl DnsIncoming {
     ///
     /// See https://datatracker.ietf.org/doc/html/rfc1035#section-4.1.4 for
     /// message compression.
-    fn follow_pointer(&self, at: usize, name: &mut String) -> Result<()> {
+    fn follow_pointer(&self, at: usize, name: &mut String, wire_len: &mut usize) -> Result<()> {
         let data = &self.data[..];
         let mut pointer_at = at;
 
@@ -2848,7 +2921,7 @@ impl DnsIncoming {
             pointer_at = target;
         };
 
-        self.read_labels(target, name)?;
+        self.read_labels(target, name, wire_len)?;
         Ok(())
     }
 }
@@ -2869,4 +2942,138 @@ fn get_expiration_time(created: Instant, ttl: u32, percent: u32) -> Instant {
     // 'ttl' is in seconds, hence:
     // ttl * 1000 * (percent / 100) => ttl * percent * 10
     created + Duration::from_millis(ttl as u64 * percent as u64 * 10)
+}
+
+/// Iterates the escaped labels of a DNS name per RFC 6763 section 4.3: an
+/// unescaped `.` separates labels, while a backslash escapes whatever
+/// character follows it (so `\.` and `\\` stay inside the label). Each item
+/// is the escaped text of one label, which may be empty.
+///
+/// This is the single place that decides where a label ends. It is shared by
+/// `DnsOutPacket::parse_escaped_name`, which unescapes each item and drops
+/// the empty ones, and by the rename code in `service_daemon`, which needs
+/// the escaped form.
+pub(crate) struct EscapedLabels<'a> {
+    name: &'a str,
+    next_start: usize,
+    slice_end: usize,
+}
+
+impl<'a> EscapedLabels<'a> {
+    pub(crate) fn new(name: &'a str) -> Self {
+        Self {
+            name,
+            next_start: 0,
+            slice_end: 0,
+        }
+    }
+
+    /// Returns the part of the name after the last label yielded, starting
+    /// at its separating unescaped dot. Before `next` ran this is the whole
+    /// name; after a label that ends the name it is empty.
+    pub(crate) fn rest(&self) -> &'a str {
+        &self.name[self.slice_end..]
+    }
+}
+
+impl<'a> Iterator for EscapedLabels<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        if self.next_start > self.name.len() {
+            return None;
+        }
+        let mut escaped = false;
+        for (i, ch) in self.name[self.next_start..].char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            match ch {
+                '\\' => escaped = true,
+                '.' => {
+                    let end = self.next_start + i;
+                    let label = &self.name[self.next_start..end];
+                    self.slice_end = end;
+                    self.next_start = end + 1;
+                    return Some(label);
+                }
+                _ => {}
+            }
+        }
+        let label = &self.name[self.next_start..];
+        self.slice_end = self.name.len();
+        self.next_start = self.name.len() + 1;
+        Some(label)
+    }
+}
+
+/// Unescapes one label slice per RFC 6763 section 4.3: `\.` becomes `.` and
+/// `\\` becomes `\`. A backslash before any other character stays a literal
+/// backslash, as does a trailing lone backslash.
+fn unescape_label(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let mut chars = label.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(&next_ch) = chars.peek() {
+                if next_ch == '.' || next_ch == '\\' {
+                    chars.next();
+                    out.push(next_ch);
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Returns the number of bytes `label` takes on the wire, i.e. the length of
+/// the label after `\.` and `\\` escapes are resolved the way
+/// `parse_escaped_name` resolves them. A backslash not followed by `.` or `\`
+/// stays a literal byte, as does a trailing lone backslash.
+pub(crate) fn escaped_label_wire_len(label: &str) -> usize {
+    let mut wire_len = 0;
+    let mut chars = label.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(&next_ch) = chars.peek() {
+                if next_ch == '.' || next_ch == '\\' {
+                    chars.next();
+                }
+            }
+            wire_len += 1;
+        } else {
+            wire_len += ch.len_utf8();
+        }
+    }
+    wire_len
+}
+
+/// Truncates `label` so that `escaped_label_wire_len` of the returned slice is
+/// at most `max_wire_len` bytes. A `\.` or `\\` escape pair is kept whole or
+/// dropped whole, and a UTF-8 character is never split.
+pub(crate) fn truncate_label_to_wire_len(label: &str, max_wire_len: usize) -> &str {
+    let mut wire_len = 0;
+    let mut end = 0;
+    let mut chars = label.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
+        let cost = if ch == '\\' { 1 } else { ch.len_utf8() };
+        if wire_len + cost > max_wire_len {
+            break;
+        }
+        wire_len += cost;
+        end = i + ch.len_utf8();
+        if ch == '\\' {
+            if let Some(&(j, next_ch)) = chars.peek() {
+                if next_ch == '.' || next_ch == '\\' {
+                    // Keep the escape pair whole so no backslash dangles.
+                    chars.next();
+                    end = j + next_ch.len_utf8();
+                }
+            }
+        }
+    }
+    &label[..end]
 }

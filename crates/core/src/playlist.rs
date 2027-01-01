@@ -228,12 +228,12 @@ pub(crate) mod tests {
         let core = core(&["radio:1", "o1", "o2", "o3", "o4"], 2);
         core.session.register(["o1", "o2", "o3", "o4"].map(|id| crate::Song { id: id.into(), ..Default::default() }).to_vec());
         core.session.shuffle(true);
-        core.session.repeat(nori_player::playlist::REPEAT_ALL);
+        core.session.repeat(nori_audio::playlist::REPEAT_ALL);
         core.playlist_save(0).unwrap();
         // The radio stream (list index 0) is not saved: the order skips it and counts from the songs kept.
         let kept: Vec<u32> = core.session.shuffle_order(|o| o.unwrap().iter().filter(|&&i| i != 0).map(|&i| i as u32 - 1).collect());
         let q = core.load_queue().unwrap();
-        assert_eq!((q.order, q.repeat, q.index), (Some(kept), nori_player::playlist::REPEAT_ALL, 1));
+        assert_eq!((q.order, q.repeat, q.index), (Some(kept), nori_audio::playlist::REPEAT_ALL, 1));
 
         // The songs added by hand or by autofill keep their marks, counted among the songs kept.
         core.session.take(5, vec![ItemKey::own("o1")], vec![Hand::Last]);
@@ -244,10 +244,10 @@ pub(crate) mod tests {
 
         // Shuffle or repeat changed alone, the songs the same: saved too.
         core.session.shuffle(false);
-        core.session.repeat(nori_player::playlist::REPEAT_OFF);
+        core.session.repeat(nori_audio::playlist::REPEAT_OFF);
         core.playlist_save(0).unwrap();
         let q = core.load_queue().unwrap();
-        assert_eq!((q.order, q.repeat), (None, nori_player::playlist::REPEAT_OFF));
+        assert_eq!((q.order, q.repeat), (None, nori_audio::playlist::REPEAT_OFF));
     }
 
     #[test]

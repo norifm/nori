@@ -44,13 +44,7 @@ install_libdmg() {
   fetch "https://github.com/planetbeing/libdmg-hfsplus/archive/7ac55ec64c96f7800d9818ce64c79670e7f02b67.tar.gz" \
     "$tmp/libdmg.tar.gz" "56fbdc48ec110966342f0ecddd6f8f89202f4143ed2a3336e42bbf88f940850c"
   tar -xzf "$tmp/libdmg.tar.gz" -C "$tmp"
-  src="$tmp/libdmg-hfsplus-7ac55ec64c96f7800d9818ce64c79670e7f02b67"
-  # dmg/CMakeLists.txt uses INCLUDE(FindOpenSSL), which ignores CMAKE_DISABLE_FIND_PACKAGE_OpenSSL
-  # and breaks against OpenSSL 3 headers on GitHub's Ubuntu runners.
-  sed -i '/INCLUDE(FindOpenSSL)/d' "$src/dmg/CMakeLists.txt"
-  cmake -S "$src" -B "$tmp/build" -DCMAKE_INSTALL_PREFIX="$dir" >/dev/null
-  cmake --build "$tmp/build" -j"$(nproc)" >/dev/null
-  cmake --install "$tmp/build" >/dev/null
+  "$here/apple-dmg-tools.sh" "$tmp/libdmg-hfsplus-7ac55ec64c96f7800d9818ce64c79670e7f02b67" "$dir/bin"
   rm -rf "$tmp"
 }
 

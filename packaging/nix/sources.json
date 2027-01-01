@@ -6,15 +6,15 @@
     }
   },
   "skia": {
-    "version": "0.157.0",
-    "crateHash": "sha256-OTDH9ejYEzZNdMOxeyJ/O7OoRQT5O7H4wiLY/Vp9nG8=",
-    "cargoHash": "sha256-drmr4hDgL4H665ywi6QFargU4kt8qIOZybOD1fqUSWk=",
+    "version": "0.158.0",
+    "crateHash": "sha256-7wpvSvtIOJQinrBoY0HGSw00oozDTLzKnEsgYMIE39o=",
+    "cargoHash": "sha256-fkbeo8sDKUA4RIy5flLZ84oO3EBZ4nY7vjXnAPihUxw=",
     "sources": {
       "skia": {
         "owner": "rust-skia",
         "repo": "skia",
-        "rev": "6a8fe80eadfac737c12e64229a1b9530bc78f3d1",
-        "hash": "sha256-L2kQNj+8A5S1ALHV/R0oD7H1QyHtb1APRTwymo7ndFQ="
+        "rev": "3b6062db18ae32ce20a6fe09274a114968fa0ca4",
+        "hash": "sha256-kVjgrO1FbJScLVgNIvKsSWVq5PAPjTaIf039lofE/7U="
       },
       "vulkanmemoryallocator": {
         "owner": "GPUOpen-LibrariesAndSDKs",
@@ -25,18 +25,18 @@
       "wuffs": {
         "owner": "google",
         "repo": "wuffs-mirror-release-c",
-        "rev": "7411f488fe2e2c205c3d3b3d28638b7356522930",
-        "hash": "sha256-AMuAaCbNJYnSeac1B1IRSUh4rlE2KphT04/Ak4Pig5M="
+        "rev": "3bbda65fd6e7266f6cd80bc48f0c7ebce4e8f24b",
+        "hash": "sha256-fsvJf1VgSAyoGSJO+lohFM++q8hHz8l5WG3EoHDphu8="
       }
     },
     "darwinBinaries": {
       "x86_64-darwin": {
-        "key": "30669978c3f39a73e8a7-x86_64-apple-darwin-ganesh-gl-jpegd-jpege-metal-pdf",
-        "hash": "sha256-uizlTxt9sKF/X48cd/5mZSh+dYXVSZdMhOmHdtXTBY8="
+        "key": "92f4495fa0fd94959e3b-x86_64-apple-darwin-ganesh-gl-jpegd-jpege-metal-pdf",
+        "hash": "sha256-oWZN4LF4B5CyCGXzuQ4zS9AhJdrqN/8OIE8muHPyXFY="
       },
       "aarch64-darwin": {
-        "key": "30669978c3f39a73e8a7-aarch64-apple-darwin-ganesh-gl-jpegd-jpege-metal-pdf",
-        "hash": "sha256-gII1kzsNUisebMnCoYmdBAwna9pqfB2dnluixredHEQ="
+        "key": "92f4495fa0fd94959e3b-aarch64-apple-darwin-ganesh-gl-jpegd-jpege-metal-pdf",
+        "hash": "sha256-daV/Vr+eByaFE7OHUuIbN8cWFJireyPjVGbAWfpTRh0="
       }
     }
   }

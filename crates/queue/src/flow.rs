@@ -1,14 +1,14 @@
 //! A shuffled queue arranged for AutoMix: the next songs of it, so that each mixes with the one before it on the beat
-//! where one of those waiting does (`nori_player::automix::flow`). Only a few songs ahead are arranged, one more as
+//! where one of those waiting does (`nori_mix::automix::flow`). Only a few songs ahead are arranged, one more as
 //! each song starts: what is arranged stays, and an analysis that comes later still counts for the songs after.
 
 use nori_automix::planner::Heard;
 use nori_model::ItemKey;
-use nori_player::automix::flow::{next_in_run, Audition, Run, Waiting, LOOK};
-use nori_player::automix::plan::Assessment;
-use nori_player::playlist::{Hand, Playlist};
-use nori_player::transitions::WindowSong;
-use nori_player::types::AutoMixSettings;
+use nori_mix::automix::flow::{next_in_run, Audition, Run, Waiting, LOOK};
+use nori_mix::automix::plan::Assessment;
+use nori_audio::playlist::{Hand, Playlist};
+use nori_mix::transitions::WindowSong;
+use nori_audio::types::AutoMixSettings;
 
 use crate::queue::window_song_of;
 use crate::Session;
@@ -363,7 +363,7 @@ mod tests {
     use super::*;
     use crate::playlist::tests::ids;
     use nori_model::{PageOrigin, Song};
-    use nori_player::types::TrackAnalysis;
+    use nori_audio::types::TrackAnalysis;
     use nori_settings::settings::AutoMixMode;
 
     thread_local! {
@@ -742,7 +742,7 @@ mod tests {
     fn a_repeated_queue_plays_in_the_order_it_had() {
         let (_dir, _db, s) = session(AutoMixMode::Dj);
         long(&s);
-        s.repeat(nori_player::playlist::REPEAT_ALL);
+        s.repeat(nori_audio::playlist::REPEAT_ALL);
         s.arrange();
         play_on(&s, 5);
         // One of the other tempo among those that follow each other.
@@ -786,7 +786,7 @@ mod tests {
 
     /// Songs that differ in how they open only: `t0` ends like `t7` begins, and the drums of the others are far below.
     fn textured(s: &Session, db: &parking_lot::Mutex<rusqlite::Connection>) {
-        use nori_player::types::{BarProfile, Edge};
+        use nori_audio::types::{BarProfile, Edge};
         for i in 0..11 {
             let id = format!("t{i}");
             let mut parts = vec![44; Edge::LEVELS * 4];
@@ -829,7 +829,7 @@ mod tests {
             before.push(q.flow.arranged.unwrap());
             run.resume(before.into_iter().rev(), None)
         };
-        assert_eq!(previous(), Some(nori_player::types::TransitionKind::ReverbWash));
+        assert_eq!(previous(), Some(nori_audio::types::TransitionKind::ReverbWash));
         // Another entry between the two ends it.
         let (from, to) = s.playlist(|p| (p.next().unwrap() as u32, p.upcoming().nth(9).unwrap() as u32));
         s.move_range(from, from + 1, to);

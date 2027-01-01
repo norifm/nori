@@ -1,6 +1,6 @@
 module(name = "nori")
 
-bazel_dep(name = "rules_rust", version = "0.76.2")
+bazel_dep(name = "rules_rust", version = "0.76.3")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_cc", version = "0.2.31")
@@ -11,9 +11,16 @@ use_repo(rust, "rust_toolchains")
 register_toolchains("@rust_toolchains//:all")
 
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate.annotation(
+    crate = "libsqlite3-sys",
+    build_script_env = {"LIBSQLITE3_FLAGS": "-DSQLITE_ENABLE_MEMORY_MANAGEMENT"},
+)
 crate.from_cargo(
     name = "crates",
     cargo_lockfile = "//:Cargo.lock",
+    # rules_rust 0.76.3's in-process resolver rejects path dependencies on
+    # workspace prereleases. Recheck it on the next rules_rust update.
+    resolver = "cargo_tree",
     manifests = ["//:Cargo.toml"],
     supported_platform_triples = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"],
 )

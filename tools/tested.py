@@ -209,7 +209,7 @@ def dependencies_of(users):
 
 def workspace_checks(mode):
     """Use the test profile for examples and leave the mobile libraries out of rustdoc."""
-    workspace = ["--workspace", "--exclude", "nori-desktop", "--exclude", "nori-desktop-ui"]
+    workspace = ["--workspace", "--exclude", "nori-desktop", "--exclude", "nori-desktop-ui", "--exclude", "nori-glsl"]
     # Only nextest uses the RAM disk. Rustdoc may need to execute binaries in its temporary directory.
     env = os.environ.copy()
     env.pop("TMPDIR", None)

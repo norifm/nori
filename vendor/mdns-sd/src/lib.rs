@@ -205,12 +205,14 @@ pub use error::{Error, Result};
 #[doc(hidden)]
 pub use packet_filter::only_mentioning;
 pub use service_daemon::{
-    DaemonEvent, DaemonStatus, DnsNameChange, HostnameResolutionEvent, IfKind, IfPredicate,
-    Metrics, ServiceDaemon, ServiceEvent, UnregisterStatus, IP_CHECK_INTERVAL_IN_SECS_DEFAULT,
-    MDNS_PORT, SERVICE_NAME_LEN_MAX_DEFAULT, VERIFY_TIMEOUT_DEFAULT,
+    BrowseOptions, DaemonEvent, DaemonStatus, DnsNameChange, EnabledIntf, HostnameResolutionEvent,
+    IfKind, IfPredicate, Membership, Metrics, RunningState, ServiceDaemon, ServiceEvent,
+    SocketState, UnregisterStatus, IP_CHECK_INTERVAL_IN_SECS_DEFAULT, MDNS_PORT,
+    SERVICE_NAME_LEN_MAX_DEFAULT, VERIFY_TIMEOUT_DEFAULT,
 };
 pub use service_info::{
-    AsIpAddrs, IntoTxtProperties, ResolvedService, ServiceInfo, TxtProperties, TxtProperty,
+    instance_name_unescaped, AsIpAddrs, IntoTxtProperties, ResolvedService, ServiceInfo,
+    TxtProperties, TxtProperty,
 };
 
 /// A handler to receive messages from [ServiceDaemon]. Re-export from `flume` crate.

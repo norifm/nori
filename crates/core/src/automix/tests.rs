@@ -1,6 +1,6 @@
 
-use nori_player::automix::synth::Synth;
-use nori_player::pcm::Encoding;
+use nori_mix::automix::synth::Synth;
+use nori_mix::pcm::Encoding;
 
 use super::*;
 use crate::{Core, ItemKey};
@@ -19,7 +19,7 @@ fn analysis_stored_or_missing() {
     let t = core.analysis_run("a".into(), bytes, s.rate as i32, 1, Encoding::Float).unwrap();
     assert_eq!(core.analysis_get(ItemKey::own("a")).unwrap(), Some(t.clone()));
     assert_eq!(core.analysis_missing(vec![ItemKey::own("a"), ItemKey::own("b")]).unwrap(), keys(&["a", "b"]), "no vocal curve yet");
-    let curve = nori_player::automix::vocal::VocalCurve { fps: 10.0, t0: 0.0, level: vec![1, 2, 3], loudness: vec![4, 5, 6] };
+    let curve = nori_mix::automix::vocal::VocalCurve { fps: 10.0, t0: 0.0, level: vec![1, 2, 3], loudness: vec![4, 5, 6] };
     nori_automix::store::put_voice(&core.db.lock(), "a", &curve).unwrap();
     assert_eq!(core.analysis_missing(vec![ItemKey::own("a"), ItemKey::own("b")]).unwrap(), keys(&["b"]));
     core.analysis_store(TrackAnalysis { song_id: "b".into(), analysis_version: 38, ..t.clone() }).unwrap();
@@ -61,7 +61,7 @@ impl Core {
 
 #[test]
 fn what_the_model_read_stays() {
-    use nori_player::automix::beats::{EndGrid, EndRead, GRID_CHECKED, GRID_NEURAL};
+    use nori_mix::automix::beats::{EndGrid, EndRead, GRID_CHECKED, GRID_NEURAL};
     let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
     let id = ItemKey::own("s");
     let s = Synth { secs: 60.0, ..Synth::new(120.0) };
@@ -106,7 +106,7 @@ fn what_the_model_read_stays() {
 /// The loudness by itself is what a whole analysis finds, and counts until either is out of date.
 #[test]
 fn loudness_alone_is_the_analysis_loudness() {
-    use nori_player::gain::{GainMode, GainPrefs};
+    use nori_audio::gain::{GainMode, GainPrefs};
 
     let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
     let id = ItemKey::own("s");
@@ -242,7 +242,7 @@ mod order {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use nori_player::playlist::Hand;
+    use nori_audio::playlist::Hand;
 
     use super::*;
     use crate::queue::Session;

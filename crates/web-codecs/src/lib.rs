@@ -2,7 +2,7 @@
 //! itself (`web/src/decoder.ts`). Apart from the player, which is then built once.
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
-use nori_player::decode::{Codec, Decoder, Fault};
+use nori_decode::{Codec, Decoder, Fault};
 use wasm_bindgen::prelude::*;
 
 /// A panic, said to the page for the crash's report as the player's own are (crates/web's `said_panic`).

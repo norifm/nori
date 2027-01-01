@@ -230,9 +230,14 @@ its error log, so corruption detection there depends on the opening checks.
 The `core` feature connects it to the queue through `CoreQueue`, `CoreLibrary` and `CoreApp`
 in `crates/engine/src/core.rs`.
 
-`nori-player` decodes audio, applies effects, handles transitions and tracks queue order.
-It performs no I/O. Tests in `pipeline.rs` and `sim.rs` can therefore drive the pipeline with
-simulated output. `nori-stretch` handles time stretching and pitch shifting.
+`nori-player` drives the playback pipeline without I/O. It takes packets from the engine,
+decodes them with `nori-decode` and applies the sound chain from `nori-audio`. The library
+and settings can use the same playback records and queue rules without building the pipeline.
+`nori-mix` plans and renders transitions. It shares FFTs with `nori-stretch`, which handles
+time stretching and pitch shifting.
+
+Clients driving the player can use all of these through `nori-player`. The pipeline tests
+use simulated output from `sim.rs`.
 
 ### AutoMix
 
@@ -275,7 +280,7 @@ only line starts, it estimates how long the words take to sing. The recording
 can still reveal an earlier pickup or a held ending. Older entries with
 two times give the first and last word.
 
-`nori-player` tries sections of the two recordings against each other. It can start
+`nori-mix` tries sections of the two recordings against each other. It can start
 both decks early to keep a pickup on the incoming song. It checks where the voices
 meet after a loop or tempo change. A key change needs enough time to return to the
 recorded pitch before the first line and the next transition. If the next cue
@@ -464,13 +469,15 @@ a short gap.
 
 | Change | Where |
 |---|---|
-| How music plays or sounds | `crates/player`, `crates/engine` |
+| Streaming and playback | `crates/engine`, `crates/player` |
+| Decoders and the sound chain | `crates/decode`, `crates/audio` |
+| AutoMix measurements and transitions | `crates/mix`, `crates/automix` |
 | What a session does: queue saving, autofill, remote control and jam rules | `crates/core`, `crates/host` |
 | A setting | `StoredPrefs` in `crates/settings/src/settings.rs`, then each client's settings page |
 | A page's layout or a menu | `nori-library`: `pages`, `rows`, `menus` |
 | A provider | `crates/core/src/providers/` ([Providers](providers.md)) |
 | A plugin extension point | `wit/plugin.wit` and `crates/plugins` ([The plugin host](plugin-host.md)) |
-| A sound stage from a plugin | `crates/player/src/stage.rs` |
+| A sound stage from a plugin | `crates/audio/src/stage.rs` |
 | A JNI method | `crates/android/src/lib.rs` and the Kotlin `external fun` ([Calling the core cheaply](writing-a-client.md#calling-the-core-cheaply)) |
 | UI labels and translations | [Translations](translations.md) and the [client resources](#rules-that-hold) |
 | A new crate | Its row in the [crate map](../../crates/README.md), checked by `crates/testdir/tests/agents_map.rs` |

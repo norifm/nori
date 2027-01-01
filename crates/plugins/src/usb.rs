@@ -10,7 +10,7 @@ use wasmtime::component::Resource;
 
 use crate::manifest::{Manifest, UsbFilter};
 use crate::runtime::nori::plugin::usb_hid as w;
-use crate::runtime::{types, Host};
+use crate::runtime::{types, Host, Kept};
 use crate::sockets::{error, table};
 use crate::Plugins;
 
@@ -270,6 +270,10 @@ fn failed(f: UsbFailure) -> types::Error {
     error(kind, f.to_string())
 }
 
+impl Kept for w::Connection {
+    type Entry = Connection;
+}
+
 impl w::Host for Host {
     fn connected(&mut self) -> Vec<w::Device> {
         self.usb.attached(&self.manifest).into_iter().map(|d| w::Device { id: d.id, vendor: d.model.vendor, product: d.model.product, name: d.name }).collect()
@@ -277,12 +281,12 @@ impl w::Host for Host {
 }
 
 impl crate::runtime::nori::plugin::usb_reports::Host for Host {
-    fn get_report(&mut self, c: Resource<Connection>, feature: bool, id: u8, size: u16) -> Result<Vec<u8>, types::Error> {
+    fn get_report(&mut self, c: Resource<w::Connection>, feature: bool, id: u8, size: u16) -> Result<Vec<u8>, types::Error> {
         let key = self.table.get(&c).map_err(table)?.key;
         self.mark.waiting(|| self.usb.get_report(key, feature, id, size))
     }
 
-    fn wait(&mut self, c: Resource<Connection>, ms: u32) -> Result<(), types::Error> {
+    fn wait(&mut self, c: Resource<w::Connection>, ms: u32) -> Result<(), types::Error> {
         let key = self.table.get(&c).map_err(table)?.key;
         self.usb.state().open(key)?;
         if ms > MOST_WAIT_MS {
@@ -294,23 +298,23 @@ impl crate::runtime::nori::plugin::usb_reports::Host for Host {
 }
 
 impl w::HostConnection for Host {
-    fn open(&mut self, device: String) -> Result<Resource<Connection>, types::Error> {
+    fn open(&mut self, device: String) -> Result<Resource<w::Connection>, types::Error> {
         let key = self.mark.waiting(|| self.usb.open(&self.manifest, &device, || self.pipes.stopped()))?;
         self.usb_open = Some(key);
         self.table.push(Connection { key, bus: self.usb.clone() }).map_err(table)
     }
 
-    fn send(&mut self, c: Resource<Connection>, report: Vec<u8>) -> Result<(), types::Error> {
+    fn send(&mut self, c: Resource<w::Connection>, report: Vec<u8>) -> Result<(), types::Error> {
         let key = self.table.get(&c).map_err(table)?.key;
         self.mark.waiting(|| self.usb.send(key, report, &mut self.usb_writes))
     }
 
-    fn receive(&mut self, c: Resource<Connection>, timeout_ms: u32) -> Result<Vec<u8>, types::Error> {
+    fn receive(&mut self, c: Resource<w::Connection>, timeout_ms: u32) -> Result<Vec<u8>, types::Error> {
         let key = self.table.get(&c).map_err(table)?.key;
         self.mark.waiting(|| self.usb.receive(key, timeout_ms))
     }
 
-    fn drop(&mut self, c: Resource<Connection>) -> wasmtime::Result<()> {
+    fn drop(&mut self, c: Resource<w::Connection>) -> wasmtime::Result<()> {
         self.table.delete(c)?;
         Ok(())
     }

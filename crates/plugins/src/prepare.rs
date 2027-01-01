@@ -13,8 +13,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::Waker;
 
 use nori_model::{ItemKey, Keyed, Song};
-use nori_player::pcm::Format;
-use nori_player::stage::{Preparing, Tap};
+use nori_audio::pcm::Format;
+use nori_audio::stage::{Preparing, Tap};
 
 use crate::convert::song_out;
 use crate::Worker;
@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn a_feed_wakes_its_thread_once_each_time_it_becomes_ready() {
         let woken = Arc::new(Count(AtomicUsize::new(0)));
-        let format = Format { rate: 10, channels: 1, encoding: nori_player::pcm::Encoding::Float };
+        let format = Format { rate: 10, channels: 1, encoding: nori_audio::pcm::Encoding::Float };
         let feed = Arc::new(Feed::new(format, 0, Waker::from(woken.clone())));
         let mut tap = FeedTap { feed: feed.clone(), next: 0, channels: 1 };
         let woke = || woken.0.load(Ordering::Relaxed);

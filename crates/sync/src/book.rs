@@ -11,11 +11,10 @@ use std::collections::BTreeMap;
 use nori_settings::pictures::Pictures;
 use nori_settings::settings::{new_server_id, SavedServer, ServerKind};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
 use crate::keys::{b64, random};
 use crate::picture::Picture;
-use crate::profile::{bases, body, guest, moves, sign_in_check, Here, NeededPlugin, Shared, SignInCheck, Stamp};
+use crate::profile::{bases, body, guest, sign_in_check, Body, Here, NeededPlugin, Shared, SignInCheck, Stamp};
 
 /// How long a removal marker stays: a device away longer may bring the profile back.
 pub(crate) const MARKER_MS: i64 = 90 * 24 * 60 * 60 * 1000;
@@ -203,8 +202,8 @@ fn second(alt: &mut String, first: &str, others: [&str; 2]) {
 }
 
 /// Only carry device-local secrets over to a profile that can still use them.
-fn on_device(profile: &Shared, local: &SavedServer, notices: &mut Vec<Notice>) -> Option<SavedServer> {
-    let mut made = profile.server(Some(local), &local.id)?;
+fn on_device(profile: &Shared, local: &SavedServer, notices: &mut Vec<Notice>) -> SavedServer {
+    let mut made = profile.server(Some(local), &local.id);
     if local.url != made.url || local.alt_url != made.alt_url || local.user != made.user || local.kind != made.kind {
         made.jam_user.clear();
         made.jam_password.clear();
@@ -213,7 +212,7 @@ fn on_device(profile: &Shared, local: &SavedServer, notices: &mut Vec<Notice>) -
         (made.client_cert, made.client_cert_password) = (String::new(), String::new());
         notices.push(Notice::CertificateDropped { name: made.name.clone() });
     }
-    Some(made)
+    made
 }
 
 impl Record {
@@ -232,18 +231,18 @@ impl Record {
 
     fn has_credentials(&self, servers: &[SavedServer]) -> bool {
         // A provider that copies its login already supplied those fields with the profile.
-        servers.iter().any(|s| s.id == self.local && [("user", &s.user), ("apiKey", &s.api_key), ("password", &s.password)]
-            .iter().any(|(key, value)| !value.is_empty() && self.shared.profile.get(*key).and_then(Value::as_str) != Some(value.as_str())))
+        let p = &self.shared.profile;
+        servers.iter().any(|s| s.id == self.local && [(&s.user, &p.user), (&s.api_key, &p.api_key), (&s.password, &p.password)]
+            .iter().any(|(value, shared)| !value.is_empty() && shared.as_ref() != Some(value)))
     }
 
     /// A book saved before isolation was enforced may already name an unverified session.
     fn isolate_existing(&mut self, servers: &mut Vec<SavedServer>) {
         if self.off || !self.other_account(self.shared.account.as_deref(), servers) { return }
         let id = new_server_id();
-        if let Some(made) = self.shared.server(None, &id) {
-            self.isolate_account(servers, id);
-            servers.push(made);
-        }
+        let made = self.shared.server(None, &id);
+        self.isolate_account(servers, id);
+        servers.push(made);
     }
 
     /// Legacy profiles lack an origin. They could be two channels of one account.
@@ -259,7 +258,7 @@ impl Record {
 
     /// `s`, this device's profile, at the address the others know it by.
     fn at_shared_address(&self, s: &SavedServer) -> SavedServer {
-        SavedServer { url: self.shared.address("url").into(), alt_url: self.shared.address("altUrl").into(), own_address: false, ..s.clone() }
+        SavedServer { url: self.shared.profile.url.clone(), alt_url: self.shared.profile.alt_url.clone(), own_address: false, ..s.clone() }
     }
 
     /// Whether giving `s`, this device's profile as edited, another address concerns the other devices:
@@ -299,7 +298,7 @@ fn merge_source(group: &mut SavedServer, drop: &String, keep: &String) {
 }
 
 /// A group that contained both profiles keeps the merged one at their first position.
-fn merge_member<T: Clone + PartialEq>(members: &mut Vec<T>, drop: &T, keep: &T) {
+fn merge_member(members: &mut Vec<String>, drop: &String, keep: &String) {
     if !members.contains(drop) { return }
     let mut found = false;
     members.retain_mut(|id| {
@@ -371,11 +370,10 @@ impl Book {
         // Deleting a profile also removes it from every local group. Keep its old place by
         // sync ID, as for a member that has yet to arrive. A peer can still have that source.
         for group in servers.iter_mut().filter(|s| s.is_group() && !s.sync_off) {
-            let Some(before) = self.record(&group.id).and_then(|r| r.shared.profile.get("members")).and_then(Value::as_array) else { continue };
+            let Some(before) = self.record(&group.id).map(|r| &r.shared.profile.members) else { continue };
             for (at, id) in before.iter().enumerate() {
-                let Some(id) = id.as_str() else { continue };
-                if gone.iter().any(|r| r.shared.id == id) && !group.members.iter().any(|m| m == id) {
-                    group.members.insert(at.min(group.members.len()), id.into());
+                if gone.iter().any(|r| &r.shared.id == id) && !group.members.iter().any(|m| m == id) {
+                    group.members.insert(at.min(group.members.len()), id.clone());
                 }
             }
         }
@@ -458,16 +456,16 @@ impl Book {
                     let plugin = here.plugin(&s.kind).or_else(|| before.plugin.clone());
                     // One added here before profiles said where they are from says so now.
                     let origin = before.origin.clone().or_else(|| (!self.records[i].from_sync && identifies_account(&s.kind)).then(|| by.into()));
-                    if self.records[i].off || profile != before.profile || plugin != before.plugin || origin != before.origin {
+                    if self.records[i].off || profile != *before.profile || plugin != before.plugin || origin != before.origin {
                         // Switched back on after a removal: made over it, so it is not a change the removal beats.
                         let marker = self.removed.iter().find(|m| m.id == before.id).map(|m| [m.stamp.clone()].into_iter().chain(m.base.iter().cloned()));
                         let base = bases(before.as_base().into_iter().chain(marker.into_iter().flatten()));
                         let stamp = self.next(by);
                         let r = &mut self.records[i];
-                        if !s.own_address && moves(&profile, &r.shared.profile) {
+                        if !s.own_address && (profile.url != r.shared.profile.url || profile.alt_url != r.shared.profile.alt_url) {
                             r.shared.moved = Some(stamp.clone());
                         }
-                        (r.off, r.shared.profile, r.shared.plugin, r.shared.origin, r.shared.stamp, r.shared.base) = (false, profile, plugin, origin, stamp, base);
+                        (r.off, *r.shared.profile, r.shared.plugin, r.shared.origin, r.shared.stamp, r.shared.base) = (false, profile, plugin, origin, stamp, base);
                         let same = r.shared.picture() == picture.as_ref();
                         r.shared.picture = picture;
                         let id = r.shared.id.clone();
@@ -482,7 +480,7 @@ impl Book {
                 }
                 None => {
                     let profile = self.members_out(body(s, here, None));
-                    let shared = Shared { id: new_sync_id(), stamp: self.next(by), base: Vec::new(), moved: None, profile, account: None, account_name: None, beside: false, origin: identifies_account(&s.kind).then(|| by.into()), plugin: here.plugin(&s.kind), picture: self.picked(s, None), newer: Default::default() };
+                    let shared = Shared { id: new_sync_id(), stamp: self.next(by), base: Vec::new(), moved: None, profile: Box::new(profile), account: None, account_name: None, beside: false, origin: identifies_account(&s.kind).then(|| by.into()), plugin: here.plugin(&s.kind), picture: self.picked(s, None), newer: Default::default() };
                     out.profiles.push(shared.clone());
                     self.records.push(Record { shared, local: s.id.clone(), verified: None, unchecked: false, pending: None, from_sync: false, off: false });
                 }
@@ -592,7 +590,7 @@ impl Book {
     /// The pictures profiles here name whose files aren't in the book: those a browser is to hand.
     pub(crate) fn pictures_unsent(&self) -> Vec<String> {
         let named = self.records.iter().filter(|r| !r.off && r.shared.picture().is_none());
-        named.filter_map(|r| Some(r.shared.profile.get("ownPicture")?.as_str()?.to_string())).collect()
+        named.filter_map(|r| r.shared.profile.own_picture.clone()).collect()
     }
 
     /// The side of profile `id` a clash set aside.
@@ -684,7 +682,10 @@ impl Book {
         let mut notices = Vec::new();
         let changed = match here_now {
             Some(i) => self.apply(i, p, servers, here, &mut notices),
-            None => self.add(p, servers, here),
+            None => {
+                let made = p.server(None, "");
+                self.add(p, made, servers, here)
+            }
         };
         let shared = self.records.iter().find(|r| r.shared.id == id).map(|r| r.shared.clone());
         (Changes { profiles: shared.filter(|_| changed).into_iter().collect(), ..Changes::default() }, notices)
@@ -732,12 +733,9 @@ impl Book {
         // A group that arrived before its sources also remembers the new id on the wire,
         // so no device mistakes a merge for a fresh edit of the group.
         if let Some(into) = &m.into {
-            let (drop, keep) = (Value::from(m.id.clone()), Value::from(into.clone()));
             for record in &mut self.records {
-                for key in ["members", "playbackOnly"] {
-                    let Some(Value::Array(members)) = record.shared.profile.get_mut(key) else { continue };
-                    merge_member(members, &drop, &keep);
-                }
+                merge_member(&mut record.shared.profile.members, &m.id, into);
+                merge_member(&mut record.shared.profile.playback_only, &m.id, into);
             }
         }
         let Some(at) = at else {
@@ -767,8 +765,7 @@ impl Book {
         };
         let into_here = self.records.iter().position(|r| &r.shared.id == into && !r.off);
         // One server at two addresses: every device gets the one it did not use as its second.
-        let dropped = [gone.shared.address("url").to_string(), gone.shared.address("altUrl").to_string()];
-        let dropped = [dropped[0].as_str(), dropped[1].as_str()];
+        let dropped = [gone.shared.profile.url.as_str(), gone.shared.profile.alt_url.as_str()];
         if let Some(kept) = into_here.map(|t| &mut self.records[t]) {
             // Older peers may send a merge based on the account alone. Keep an ambiguous
             // channel locally even if that peer already dropped its sync identity.
@@ -785,16 +782,12 @@ impl Book {
                 kept.pending = gone.pending.or(kept.pending.take());
                 return true;
             }
-            let mut alt = kept.shared.address("altUrl").to_string();
-            second(&mut alt, kept.shared.address("url"), dropped);
-            if alt != kept.shared.address("altUrl") {
-                kept.shared.profile.insert("altUrl".into(), alt.into());
-            }
+            second(&mut kept.shared.profile.alt_url, &kept.shared.profile.url, dropped);
             if let Some(s) = servers.iter_mut().find(|s| s.id == kept.local) {
                 if s.own_address {
                     second(&mut s.alt_url, &s.url, dropped);
                 } else {
-                    s.alt_url = kept.shared.address("altUrl").into();
+                    s.alt_url = kept.shared.profile.alt_url.clone();
                 }
             }
         }
@@ -812,13 +805,12 @@ impl Book {
                 kept.unchecked = gone.unchecked;
                 if let Some(s) = servers.iter_mut().find(|s| s.id == kept.local) {
                     // Added here at an address that works here: this device goes on using it.
-                    s.own_address |= !address(&s.url).is_empty() && address(&s.url) != address(kept.shared.address("url"));
-                    if let Some(mut made) = on_device(&kept.shared, s, notices) {
-                        if made.own_address {
-                            second(&mut made.alt_url, &made.url, [kept.shared.address("url"), kept.shared.address("altUrl")]);
-                        }
-                        *s = made;
+                    s.own_address |= !address(&s.url).is_empty() && address(&s.url) != address(&kept.shared.profile.url);
+                    let mut made = on_device(&kept.shared, s, notices);
+                    if made.own_address {
+                        second(&mut made.alt_url, &made.url, [&kept.shared.profile.url, &kept.shared.profile.alt_url]);
                     }
+                    *s = made;
                 }
                 (dropped, &kept.local)
             }
@@ -896,7 +888,7 @@ impl Book {
         if let Some(i) = self.records.iter().position(|r| r.shared.id == p.id) {
             return !self.records[i].off && self.lay(i, p, servers, here, notices);
         }
-        let Some(theirs) = p.server(None, "") else { return false };
+        let theirs = p.server(None, "");
         let is_theirs = |r: &Record| {
             r.same_account(&p) || servers.iter().find(|s| s.id == r.local).is_some_and(|s|
                 same_server(s, &theirs) || s.own_address && same_server(&r.at_shared_address(s), &theirs))
@@ -925,15 +917,15 @@ impl Book {
         if servers.iter().any(|s| s.sync_off && same_server(s, &theirs)) {
             return false;
         }
-        self.add(p, servers, here)
+        self.add(p, theirs, servers, here)
     }
 
-    /// Adds profile `p`, new here.
-    fn add(&mut self, p: Shared, servers: &mut Vec<SavedServer>, here: &Here) -> bool {
+    /// Adds a new profile, reusing the server already checked for a match.
+    fn add(&mut self, mut shared: Shared, mut made: SavedServer, servers: &mut Vec<SavedServer>, here: &Here) -> bool {
         let id = new_server_id();
-        let Some(mut made) = p.server(None, &id) else { return false };
+        made.id = id.clone();
         self.members_in(&mut made);
-        let shared = Shared { profile: self.members_out(body(&made, here, Some(&p.profile))), ..p };
+        *shared.profile = self.members_out(body(&made, here, Some(&shared.profile)));
         // A group that came first named this profile by its sync id.
         for m in servers.iter_mut().flat_map(|s| s.members.iter_mut().chain(&mut s.playback_only)).filter(|m| **m == shared.id) {
             m.clone_from(&id);
@@ -984,7 +976,7 @@ impl Book {
         let r = &mut self.records[i];
         let took = r.shared.complete(p);
         if let Some(s) = servers.iter_mut().find(|s| s.id == r.local).filter(|_| took) {
-            s.provider_name = r.shared.server(Some(s), "").and_then(|made| made.provider_name);
+            s.provider_name = r.shared.profile.provider_name.as_ref().filter(|n| !n.is_empty()).cloned();
         }
         took
     }
@@ -993,34 +985,33 @@ impl Book {
     /// given to all devices.
     /// A move to another server drops this device's client certificate for the profile: it was made
     /// for the server before.
-    fn apply(&mut self, i: usize, p: Shared, servers: &mut Vec<SavedServer>, here: &Here, notices: &mut Vec<Notice>) -> bool {
+    fn apply(&mut self, i: usize, mut p: Shared, servers: &mut Vec<SavedServer>, here: &Here, notices: &mut Vec<Notice>) -> bool {
         if self.records[i].other_account(p.account.as_deref(), servers) {
-            if p.server(None, "").is_none() { return false }
             self.records[i].isolate_account(servers, new_server_id());
         }
         let local = self.records[i].local.clone();
         let at = servers.iter().position(|s| s.id == local);
         let before = &self.records[i].shared;
         let moved = p.moved.is_some() && p.moved != before.moved && p.knows(&before.stamp);
-        let made = match at {
-            Some(at) => {
-                let mine = SavedServer { own_address: servers[at].own_address && !moved, ..servers[at].clone() };
+        let mut made = match at {
+            Some(at) if moved && servers[at].own_address => {
+                let mine = SavedServer { own_address: false, ..servers[at].clone() };
                 on_device(&p, &mine, notices)
             }
+            Some(at) => on_device(&p, &servers[at], notices),
             None => p.server(None, &local),
         };
-        let Some(mut made) = made else { return false };
         // The profile a merge made of this one has arrived.
         if made.own_address && before.stamp == Stamp::default() {
-            second(&mut made.alt_url, &made.url, [p.address("url"), p.address("altUrl")]);
+            second(&mut made.alt_url, &made.url, [&p.profile.url, &p.profile.alt_url]);
         }
         self.members_in(&mut made);
-        let profile = self.members_out(body(&made, here, Some(&p.profile)));
+        *p.profile = self.members_out(body(&made, here, Some(&p.profile)));
         let r = &mut self.records[i];
         let plugin = p.plugin.clone().or_else(|| r.shared.plugin.clone());
         // Sent only by its name when it is the one held here.
         let picture = p.picture.clone().or_else(|| r.shared.picture.take());
-        r.shared = Shared { profile, plugin, id: r.shared.id.clone(), picture, ..p };
+        r.shared = Shared { plugin, id: r.shared.id.clone(), picture, ..p };
         r.shared.picture = r.shared.picture().cloned();
         match at {
             Some(at) => servers[at] = made,
@@ -1030,14 +1021,11 @@ impl Book {
     }
 
     /// `profile` with a group's members named by their sync ids, as the group's devices know them.
-    fn members_out(&self, mut profile: Map<String, Value>) -> Map<String, Value> {
-        for key in ["members", "playbackOnly"] {
-            let Some(Value::Array(members)) = profile.get_mut(key) else { continue };
-            for m in members.iter_mut() {
-                // A member whose sync is off here keeps its identity: it still syncs on the others.
-                if let Some(r) = m.as_str().and_then(|local| self.records.iter().find(|r| r.local == local)) {
-                    *m = r.shared.id.clone().into();
-                }
+    fn members_out(&self, mut profile: Body) -> Body {
+        for m in profile.members.iter_mut().chain(&mut profile.playback_only) {
+            // A member whose sync is off here keeps its identity: it still syncs on the others.
+            if let Some(r) = self.records.iter().find(|r| r.local == *m) {
+                m.clone_from(&r.shared.id);
             }
         }
         profile
@@ -1202,7 +1190,7 @@ impl Book {
         let Some(original) = servers.iter_mut().find(|s| s.id == local && s.sync_off && s.kind == r.shared.kind()) else {
             return false;
         };
-        let Some(mut restored) = on_device(&r.shared, original, &mut Vec::new()) else { return false };
+        let mut restored = on_device(&r.shared, original, &mut Vec::new());
         restored.sync_off = false;
         *original = restored;
         let temporary = std::mem::replace(&mut r.local, local.into());

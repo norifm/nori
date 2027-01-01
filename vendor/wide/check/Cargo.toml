@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "wide-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+oracle = { package = "wide", version = "=1.8.0" }
+candidate = { package = "wide", path = "..", features = ["nori-neon"] }
+
+# Exercise the debug-only implementation with optimizations enabled.
+[profile.release]
+debug-assertions = true

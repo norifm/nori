@@ -3,7 +3,7 @@
 /// A FLAC file of a second of `hz` with `comments` (Vorbis comments, "KEY=value") and, with
 /// `picture`, an embedded front cover holding those bytes.
 pub fn flac(hz: f64, comments: &[&str], picture: Option<&[u8]>) -> Vec<u8> {
-    let plain = nori_player::files::flac(8000, &nori_player::files::sine(8000, hz, 1.0, 8000.0), None);
+    let plain = nori_decode::files::flac(8000, &nori_decode::files::sine(8000, hz, 1.0, 8000.0), None);
     // fLaC, then STREAMINFO (4-byte header, 34 bytes) marked last; the blocks go after it.
     let (head, frames) = plain.split_at(4 + 4 + 34);
     let mut out = head.to_vec();

@@ -29,7 +29,8 @@ url = "2"
 base64 = "0.23"
 # rustls, no OpenSSL: one small TLS stack that builds the same everywhere. Its "rustls" feature would build
 # AWS's crypto beside ring, a C library that needs CMake; every agent is given ring instead (lib.rs).
-ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+# 3.6.1 forwards HTTP instead of tunneling it. The environment proxy must still get CONNECT.
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 
 # Classify TLS errors wrapped by socket I/O and validate saved client keys; the sync server's
 # WebSockets (socket.rs): TLS by the rustls, ring and Mozilla roots ureq uses, its handshake key by

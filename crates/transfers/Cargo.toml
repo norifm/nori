@@ -16,7 +16,6 @@ ffi = ["dep:uniffi", "nori-model/ffi", "nori-db/ffi"]
 # Time, read the same way natively and in a browser.
 nori-time = { path = "../time" }
 uniffi = { workspace = true, optional = true }
-serde_json.workspace = true
 rusqlite = { workspace = true, features = ["bundled", "functions"] }
 parking_lot.workspace = true
 nori-model = { path = "../model" }

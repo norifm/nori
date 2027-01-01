@@ -25,7 +25,7 @@ nori-plugins = { path = "../plugins" }
 nori-sync = { path = "../sync" }
 serde.workspace = true
 serde_json.workspace = true
-rmp-serde.workspace = true
+nori-pack = { path = "../pack" }
 thiserror = "2"
 # The key from the password (Argon2id) and the sealed contents (XChaCha20-Poly1305).
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }

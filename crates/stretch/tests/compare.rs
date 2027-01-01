@@ -144,7 +144,7 @@ fn level_db(a: &[f32], b: &[f32]) -> f64 {
 /// those where `b` is within 60 dB of its loudest band.
 fn spectral_distance(a: &[f32], b: &[f32], ch: usize) -> f64 {
     let n = 2048;
-    let fft = rustfft::FftPlanner::new().plan_fft_forward(n);
+    let fft = nori_stretch::FftPlanner::default().forward(n);
     let edges: Vec<usize> = (0..=24).map(|k| (60.0 * (16000.0f64 / 60.0).powf(k as f64 / 24.0) / RATE as f64 * n as f64) as usize).collect();
     let (mut sum, mut count) = (0.0, 0usize);
     for c in 0..ch {

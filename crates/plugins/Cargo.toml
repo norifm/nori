@@ -33,25 +33,22 @@ uniffi = { workspace = true, optional = true }
 nori-model = { path = "../model" }
 # The deep sink protocol (deep.rs).
 nori-sink-protocol = { path = "../sink-protocol" }
-# The clock a plugin's WASI monotonic clock reads.
 nori-time = { path = "../time" }
 nori-net = { path = "../net" }
 nori-plugin-index = { path = "../plugin-index" }
-nori-player = { path = "../player" }
+nori-audio = { path = "../audio" }
 nori-settings = { path = "../settings" }
-# The AutoMix seams plugins fill (mixing.rs).
-nori-automix = { path = "../automix" }
 # A plugin's lyrics service runs in nori's race.
 nori-lyrics = { path = "../lyrics" }
 nori-tasks = { path = "../tasks" }
 # The runtime: components compiled by Cranelift once at install (never downloaded as native code),
 # fuel for every call's budget.
 wasmtime = { version = "52", default-features = false, features = ["cranelift", "runtime", "component-model", "std", "parallel-compilation"] }
+# The types, imports and calls of wit/, and the WASI a plugin's std takes.
+nori-plugin-bindings = { path = "../plugin-bindings" }
 # index.json (the plugins' order) and a backup's plugins.
 serde.workspace = true
-rmp-serde.workspace = true
-# The manifest, in the wasm's `nori:plugin` custom section; wasmtime's own parser.
-wasmparser = "0.261"
+nori-pack = { path = "../pack" }
 # A compiled plugin's cache key (the hash of its wasm).
 sha2 = "0.11"
 # index.json and a repo's index.json.
@@ -65,8 +62,6 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 futures-channel.workspace = true
 # The repos' indexes read together.
 futures-util.workspace = true
-# A plugin's randomness, the system's on every one of them.
-getrandom.workspace = true
 # TLS over a plugin's socket (`sockets.tcp.tls`), ring's crypto as nori-http's ureq has it, and the
 # roots a `system` check trusts.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -88,6 +83,7 @@ libc.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [dev-dependencies]
+nori-player = { path = "../player" }
 # tests/lan.rs: a deep sink's side of the protocol.
 nori-sink-protocol = { path = "../sink-protocol" }
 nori-plugins = { path = ".", features = ["testing"] }

@@ -1,8 +1,8 @@
 //! Per-device sound profile calls over the core's database: arrivals, AutoEQ curves, undo and device
 //! list choices. The decisions are nori-devices'.
 
-use nori_player::device::{self, BYPASS, FLAT};
-use nori_player::outputs::SPEAKER;
+use nori_audio::device::{self, BYPASS, FLAT};
+use nori_audio::outputs::SPEAKER;
 use rusqlite::{params, OptionalExtension};
 
 use crate::settings::{self, SoundError, SoundProfile, SoundSettings};
@@ -342,8 +342,7 @@ impl Core {
         let tx = c.transaction()?;
         let rows: Vec<(String, String)> = {
             let mut st = tx.prepare("SELECT name, outputs FROM profiles")?;
-            let r = db::decoded(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?, "sound profiles")?;
-            r
+            crate::db::read_rows(&mut st, [], "sound profiles", &mut |r| Ok((r.get(0)?, r.get(1)?)))?
         };
         for (profile, outputs) in rows {
             let mut list: Vec<&str> = outputs.lines().filter(|l| !l.is_empty() && *l != output).collect();
@@ -391,7 +390,7 @@ impl Core {
         if let Some(d) = self.session.deciders() {
             let nori = bound.map_or("", |i| profiles[i].name.as_str());
             let fits = |name: &str| name.is_empty() || profiles.iter().any(|p| p.name == name);
-            if let Some(name) = d.sound_profile(nori_player::outputs::parts(output).0, output, nori, &fits) {
+            if let Some(name) = d.sound_profile(nori_audio::outputs::parts(output).0, output, nori, &fits) {
                 return profiles.into_iter().find(|p| p.name == name);
             }
         }
@@ -1162,7 +1161,7 @@ pub(crate) mod tests {
         assert_eq!((offered(&d).as_deref(), d.effect), (Some("Sony WH-1000XM6"), DeviceEffect::none()));
         // Nothing to do: nothing asked.
         let (c, fake) = fresh(true);
-        assert_eq!(block(c.device_curve(nori_player::outputs::SPEAKER.into(), false)), DeviceCurve::none());
+        assert_eq!(block(c.device_curve(nori_audio::outputs::SPEAKER.into(), false)), DeviceCurve::none());
         assert!(fake.asked().is_empty());
 
         // Yes to an offer: applied; or, with no curve for it, the next best offered.

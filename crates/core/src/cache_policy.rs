@@ -1444,7 +1444,7 @@ impl Core {
             return None;
         }
         if !matches!(body.first(), Some(b'{' | b'[')) {
-            return Some((rmp_serde::from_slice(&body).ok()?, digest(&body)));
+            return Some((nori_pack::from_slice(&body).ok()?, digest(&body)));
         }
         let value = old(&body)?;
         let packed = db::pack(&value).ok()?;

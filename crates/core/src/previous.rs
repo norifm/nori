@@ -313,7 +313,7 @@ impl Core {
     fn stored_header(&self, now: i64) -> crate::Result<Option<Header>> {
         let db = self.db.lock();
         let Some(stored) = previous_bytes(&db, HEADER)? else { return Ok(None) };
-        let header: Header = rmp_serde::from_slice(&stored).map_err(|e| nori_model::CoreError::Parse { reason: e.to_string() })?;
+        let header: Header = nori_pack::from_slice(&stored).map_err(|e| nori_model::CoreError::Parse { reason: e.to_string() })?;
         if offered(header.at, now) && !header.dismissed && header.account == nori_db::kv_get(&db, "server")? {
             // Another window may have signed in since this one opened.
             return Ok((header.account == *self.queue_account.read()).then_some(header));
@@ -431,7 +431,7 @@ impl Core {
                 let Some(stored) = previous_bytes(&tx, SONGS)? else { return Ok(None) };
                 drop(tx);
                 drop(db);
-                let q: QueueList = rmp_serde::from_slice(&stored).map_err(|e| nori_model::CoreError::Parse { reason: e.to_string() })?;
+                let q: QueueList = nori_pack::from_slice(&stored).map_err(|e| nori_model::CoreError::Parse { reason: e.to_string() })?;
                 (q.at == id).then(|| self.restorable(q))
             }
         };
@@ -523,7 +523,7 @@ mod tests {
     use super::*;
     use crate::playlist::tests::core;
     use crate::{OriginKind, PageOrigin};
-    use nori_player::playlist::{REPEAT_ALL, REPEAT_OFF};
+    use nori_audio::playlist::{REPEAT_ALL, REPEAT_OFF};
 
     fn known(core: &Core, ids: &[&str]) {
         core.session.register(ids.iter().map(|id| Song { duration: 200, ..Song::only_id(id.to_string()) }).collect());

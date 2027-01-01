@@ -2,7 +2,7 @@
 //! downloads, then resume the queue where it was parked. This picks the songs.
 
 use nori_model::{ItemKey, Keyed, Song};
-use nori_player::queue::shuffle;
+use nori_audio::queue::shuffle;
 
 /// Downloads added per bridge batch.
 pub const BATCH: u32 = 12;

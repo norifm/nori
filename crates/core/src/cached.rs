@@ -113,8 +113,7 @@ impl Core {
         let noted: HashSet<String> = {
             let c = self.db.lock();
             let mut st = c.prepare_cached("SELECT DISTINCT key FROM stream_cached")?;
-            let rows = st.query_map([], |r| r.get(0))?;
-            db::decoded(rows, "cached songs")?.into_iter().collect()
+            crate::db::read_rows(&mut st, [], "cached songs", &mut |r| r.get(0))?.into_iter().collect()
         };
         // A song may have become whole since the listing.
         let gone: Vec<&String> = noted.iter().filter(|k| {
@@ -140,8 +139,7 @@ impl Core {
         let mut copies: HashMap<ItemKey, Vec<String>> = HashMap::new();
         {
             let mut st = c.prepare_cached(concat!("SELECT nullif(server, sid()), id, key FROM stream_cached WHERE server ", crate::db::in_profile!(), " ORDER BY ts DESC"))?;
-            let rows = st.query_map([], |r| Ok((db::key_of(r, 0)?, r.get(2)?)))?;
-            for (id, key) in db::decoded(rows, "cached songs")? {
+            for (id, key) in crate::db::read_rows(&mut st, [], "cached songs", &mut |r| Ok((db::key_of(r, 0)?, r.get(2)?)))? {
                 copies.entry(id).or_default().push(key);
             }
         }
@@ -163,7 +161,7 @@ impl Core {
             ),
             db::items::SONG
         ))?;
-        let mut songs = db::decoded(st.query_map([], |r| db::items::song(r, 0))?, "cached songs")?;
+        let mut songs = crate::db::read_rows(&mut st, [], "cached songs", &mut |r| db::items::song(r, 0))?;
         // One song may be cached at several qualities.
         let mut seen = HashSet::new();
         songs.retain(|s| seen.insert(crate::Keyed::key(s)));

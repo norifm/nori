@@ -46,8 +46,6 @@ enum Ask {
     Write(HostWrite),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_CATALOG: usize = 512 << 10;
 const MAX_PENDING: usize = 16;
 
 /// Keep the normal page full. Long tags can exceed the byte limit before the row limit:
@@ -219,17 +217,15 @@ impl Remote {
             let page = match me.owner_of(&asked, &member) {
                 Some(owner) => {
                     me.beside_scanned(&owner).await;
-                    catalog_reply(&owner, read, select, |p| {
-                        super::Budget(MAX_CATALOG).fits(&p).then(|| Box::new(p))
-                    }).await
+                    catalog_reply(&owner, read, select, |page| nori_remote::wire::packed::GroupMessage::catalog(id, page)).await
                 }
                 None => None,
             };
             let mut i = me.inner.lock();
             if i.catalogs.serving.remove(&request) && me.offers(&i, &asked, &member) {
                 match page {
-                    Some(page) if selected => me.out(Out::Catalog { profile: asked, to: device, id, page }),
-                    page => me.answer_reader(asked, device, GroupSaid::CatalogPage { id, page }),
+                    Some(page) => me.out(Out::Catalog { profile: asked, to: device, id, page, selected }),
+                    None => me.answer_reader(asked, device, GroupSaid::CatalogPage { id, page: None }),
                 }
             }
         });

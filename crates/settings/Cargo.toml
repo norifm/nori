@@ -19,13 +19,13 @@ nori-time = { path = "../time" }
 uniffi = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-rmp-serde.workspace = true
+nori-pack = { path = "../pack" }
 rusqlite = { workspace = true, features = ["bundled", "functions"] }
 parking_lot.workspace = true
 thiserror = "2"
 nori-model = { path = "../model" }
 nori-db = { path = "../db" }
-nori-player = { path = "../player" }
+nori-audio = { path = "../audio" }
 nori-look = { path = "../look" }
 # The settings table, read off `StoredPrefs`' fields.
 nori-settings-derive = { path = "../settings-derive" }

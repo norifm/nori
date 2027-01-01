@@ -19,7 +19,7 @@ use std::time::Duration;
 use wasmtime::component::Resource;
 
 use crate::runtime::nori::plugin::pipes;
-use crate::runtime::{types, Host};
+use crate::runtime::{types, Host, Kept};
 use crate::sockets::{error, table, wait};
 
 /// Whether a pipe opens on this platform.
@@ -246,11 +246,15 @@ fn failed(e: std::io::Error) -> types::Error {
     }
 }
 
+impl Kept for pipes::Pipe {
+    type Entry = Pipe;
+}
+
 impl pipes::Host for Host {}
 
 impl Host {
     /// Pipe `p`, while no stop ended it.
-    fn pipe(&mut self, p: &Resource<Pipe>) -> Result<&mut Pipe, types::Error> {
+    fn pipe(&mut self, p: &Resource<pipes::Pipe>) -> Result<&mut Pipe, types::Error> {
         let pipe = self.table.get_mut(p).map_err(table)?;
         if !pipe.open.live(pipe.key) {
             return Err(stopped());
@@ -260,7 +264,7 @@ impl Host {
 }
 
 impl pipes::HostPipe for Host {
-    fn connect(&mut self, name: String, timeout_ms: u32) -> Result<Resource<Pipe>, types::Error> {
+    fn connect(&mut self, name: String, timeout_ms: u32) -> Result<Resource<pipes::Pipe>, types::Error> {
         if let Some(refused) = self.pipes.refused(&name) {
             return Err(refused);
         }
@@ -279,7 +283,7 @@ impl pipes::HostPipe for Host {
         self.table.push(Pipe { stream, key, open: self.pipes.open.clone() }).map_err(table)
     }
 
-    fn read(&mut self, p: Resource<Pipe>, max: u32, timeout_ms: u32) -> Result<Vec<u8>, types::Error> {
+    fn read(&mut self, p: Resource<pipes::Pipe>, max: u32, timeout_ms: u32) -> Result<Vec<u8>, types::Error> {
         if max == 0 {
             return Err(error(types::ErrorKind::Other, "a read takes at least one byte"));
         }
@@ -296,7 +300,7 @@ impl pipes::HostPipe for Host {
         Ok(got)
     }
 
-    fn write(&mut self, p: Resource<Pipe>, bytes: Vec<u8>) -> Result<(), types::Error> {
+    fn write(&mut self, p: Resource<pipes::Pipe>, bytes: Vec<u8>) -> Result<(), types::Error> {
         if bytes.len() > MOST_BYTES as usize {
             return Err(error(types::ErrorKind::Other, format!("a write takes at most {MOST_BYTES} bytes")));
         }
@@ -309,7 +313,7 @@ impl pipes::HostPipe for Host {
         wrote.map_err(failed)
     }
 
-    fn drop(&mut self, p: Resource<Pipe>) -> wasmtime::Result<()> {
+    fn drop(&mut self, p: Resource<pipes::Pipe>) -> wasmtime::Result<()> {
         self.table.delete(p)?;
         Ok(())
     }

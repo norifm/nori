@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use wasmtime::component::Resource;
 
 use crate::runtime::nori::plugin::bluetooth as w;
-use crate::runtime::{types, Host};
+use crate::runtime::{types, Host, Kept};
 
 /// A Bluetooth device the platform has connected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,13 +355,21 @@ impl Host {
         self.radio.platform().ok_or_else(|| error(types::ErrorKind::Unsupported, "no Bluetooth here"))
     }
 
-    fn rfcomm_id(&self, r: &Resource<Rfcomm>) -> Result<u64, types::Error> {
+    fn rfcomm_id(&self, r: &Resource<w::Rfcomm>) -> Result<u64, types::Error> {
         self.table.get(r).map(|r| r.0.id).map_err(|e| error(types::ErrorKind::Other, e.to_string()))
     }
 
-    fn gatt_id(&self, g: &Resource<Gatt>) -> Result<u64, types::Error> {
+    fn gatt_id(&self, g: &Resource<w::Gatt>) -> Result<u64, types::Error> {
         self.table.get(g).map(|g| g.0.id).map_err(|e| error(types::ErrorKind::Other, e.to_string()))
     }
+}
+
+impl Kept for w::Rfcomm {
+    type Entry = Rfcomm;
+}
+
+impl Kept for w::Gatt {
+    type Entry = Gatt;
 }
 
 impl w::Host for Host {
@@ -371,65 +379,65 @@ impl w::Host for Host {
 }
 
 impl w::HostRfcomm for Host {
-    fn open(&mut self, device: String, service: String) -> Result<Resource<Rfcomm>, types::Error> {
+    fn open(&mut self, device: String, service: String) -> Result<Resource<w::Rfcomm>, types::Error> {
         let to = (device.clone(), uuid(&service)?);
         let link = self.link(device, LinkKind::Rfcomm { service: to.1.clone() }, |p, id| p.rfcomm(id, to.0, to.1))?;
         self.table.push(Rfcomm(link)).map_err(|e| error(types::ErrorKind::Other, e.to_string()))
     }
 
-    fn read(&mut self, r: Resource<Rfcomm>, max: u32, timeout_ms: u32) -> Result<Vec<u8>, types::Error> {
+    fn read(&mut self, r: Resource<w::Rfcomm>, max: u32, timeout_ms: u32) -> Result<Vec<u8>, types::Error> {
         let id = self.rfcomm_id(&r)?;
         self.mark.waiting(|| self.radio.read(id, max as usize, Duration::from_millis(timeout_ms as u64)))
     }
 
-    fn write(&mut self, r: Resource<Rfcomm>, bytes: Vec<u8>) -> Result<(), types::Error> {
+    fn write(&mut self, r: Resource<w::Rfcomm>, bytes: Vec<u8>) -> Result<(), types::Error> {
         let id = self.rfcomm_id(&r)?;
         self.platform()?.rfcomm_write(id, bytes).map_err(failed)
     }
 
-    fn drop(&mut self, r: Resource<Rfcomm>) -> wasmtime::Result<()> {
+    fn drop(&mut self, r: Resource<w::Rfcomm>) -> wasmtime::Result<()> {
         self.table.delete(r)?;
         Ok(())
     }
 }
 
 impl w::HostGatt for Host {
-    fn open(&mut self, device: String) -> Result<Resource<Gatt>, types::Error> {
+    fn open(&mut self, device: String) -> Result<Resource<w::Gatt>, types::Error> {
         let to = device.clone();
         let link = self.link(device, LinkKind::Gatt, |p, id| p.gatt(id, to))?;
         self.table.push(Gatt(link)).map_err(|e| error(types::ErrorKind::Other, e.to_string()))
     }
 
-    fn mtu(&mut self, g: Resource<Gatt>) -> u16 {
+    fn mtu(&mut self, g: Resource<w::Gatt>) -> u16 {
         match (self.gatt_id(&g), self.platform()) {
             (Ok(id), Ok(p)) => p.gatt_mtu(id),
             _ => 23,
         }
     }
 
-    fn services(&mut self, g: Resource<Gatt>) -> Vec<String> {
+    fn services(&mut self, g: Resource<w::Gatt>) -> Vec<String> {
         match (self.gatt_id(&g), self.platform()) {
             (Ok(id), Ok(p)) => p.gatt_services(id),
             _ => Vec::new(),
         }
     }
 
-    fn read(&mut self, g: Resource<Gatt>, service: String, characteristic: String) -> Result<Vec<u8>, types::Error> {
+    fn read(&mut self, g: Resource<w::Gatt>, service: String, characteristic: String) -> Result<Vec<u8>, types::Error> {
         let id = self.gatt_id(&g)?;
         self.platform()?.gatt_read(id, uuid(&service)?, uuid(&characteristic)?).map_err(failed)
     }
 
-    fn write(&mut self, g: Resource<Gatt>, service: String, characteristic: String, bytes: Vec<u8>, with_response: bool) -> Result<(), types::Error> {
+    fn write(&mut self, g: Resource<w::Gatt>, service: String, characteristic: String, bytes: Vec<u8>, with_response: bool) -> Result<(), types::Error> {
         let id = self.gatt_id(&g)?;
         self.platform()?.gatt_write(id, uuid(&service)?, uuid(&characteristic)?, bytes, with_response).map_err(failed)
     }
 
-    fn notify(&mut self, g: Resource<Gatt>, service: String, characteristic: String, on: bool) -> Result<(), types::Error> {
+    fn notify(&mut self, g: Resource<w::Gatt>, service: String, characteristic: String, on: bool) -> Result<(), types::Error> {
         let id = self.gatt_id(&g)?;
         self.platform()?.gatt_notify(id, uuid(&service)?, uuid(&characteristic)?, on).map_err(failed)
     }
 
-    fn drop(&mut self, g: Resource<Gatt>) -> wasmtime::Result<()> {
+    fn drop(&mut self, g: Resource<w::Gatt>) -> wasmtime::Result<()> {
         self.table.delete(g)?;
         Ok(())
     }

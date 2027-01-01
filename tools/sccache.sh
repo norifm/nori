@@ -3,21 +3,112 @@
 # caches C and C++ only behind a wrapper called sccache. Debian's sh would lose CARGO_BIN_EXE_nori-cli, whose
 # name is no shell variable's.
 #
-# The generated desktop interface (crates/desktop-ui) is 780k lines in one crate, and rustc checks types and
-# borrows on one core unless told otherwise. The flag is unstable, so only this crate's compiler gets it.
-# It takes up to 9 GB, so the builds of two worktrees take turns.
+# Changing worktrees should not change the metadata read by dependent crates.
+# Leave debug paths, profiling and explicit path mappings alone.
+shared=yes
+case "${CARGO_PKG_NAME-} $* " in
+  *" --remap-path-prefix"*|*" -Zremap-cwd-prefix"*|*" -C debuginfo="*|*"instrument-coverage"*) ;;
+  rustversion" "*" -C strip=debuginfo "*)
+    # This proc macro compiles from the registry but includes a generated file
+    # from this target. Its path otherwise invalidates Slint and WebRTC.
+    if [[ ${OUT_DIR-} == /*/debug/build/* ]]; then set -- "$@" "--remap-path-prefix=$OUT_DIR=."; fi
+    ;;
+  nori-beat-model" "*" -C strip=debuginfo "*)
+    if [[ " $* " == *" --out-dir $PWD/target/"*"/debug/"* || " $* " == *" --out-dir $PWD/target/debug/"* ]]; then
+      set -- "$@" "--remap-path-prefix=$PWD=."
+    fi
+    ;;
+  nori-*" -C incremental="*" -C strip=debuginfo "*)
+    # A cloned incremental build needs both paths to match. Rustc hashes its working
+    # directory into saved queries and its output directory into every codegen unit.
+    args=("$@")
+    output= incremental= name=
+    for ((i = 1; i < $#; i++)); do
+      case ${args[i-1]} in
+        --crate-name) name=${args[i]} ;;
+        --out-dir) output=${args[i]}; index=$i ;;
+        -C) if [[ ${args[i]} == incremental=* ]]; then incremental=${args[i]#incremental=}; fi ;;
+      esac
+    done
+    if [[ $output == "$PWD"/target/debug/* || $output == "$PWD"/target/*/debug/* ]]; then
+      args[index]=${output#"$PWD"/}
+      export RUSTC_BOOTSTRAP=1
+      set -- "${args[@]}" -Zremap-cwd-prefix=.
+      # A first build or a new feature set can use the shared cache. On local edits
+      # reuse rustc's session without storing a full library per edit, per dependent.
+      if [[ ${CI-} != true && -n $name && -n $incremental && -f $output/../fingerprint/dep-lib-$name ]]; then
+        for graph in "$incremental"/"$name"-*/s-*-final/dep-graph.bin; do
+          if [[ -f $graph ]]; then shared=no; break; fi
+        done
+      fi
+    fi
+    ;;
+esac
+# Check types and borrows in parallel on the longest compiles. The generated
+# interface can take up to 9 GB, so the builds of two worktrees take turns.
 turn=
 case " $* " in
   *" --crate-name nori_desktop_ui "*)
     export RUSTC_BOOTSTRAP=1
     turn="${TMPDIR:-/tmp}/nori-desktop-ui-$(id -u)-${1##*/}.lock"
     set -- "$@" -Zthreads=0
+    # Slint generates deeply nested types. Their full symbol names and archive index outweigh
+    # the code. Keep readable names for release builds, profiling and user-written code.
+    case " $* " in
+      *" -C opt-level="*|*" -C debuginfo="*|*" -C instrument-coverage"*) ;;
+      *" -C strip=debuginfo "*)
+        # Repeated long names compress better than distinct hashes in the CI archive.
+        if [[ ${CI:-} != true ]]; then set -- "$@" -Zunstable-options -Csymbol-mangling-version=hashed; fi
+        ;;
+    esac
+    ;;
+  *" --crate-name nori_desktop "*)
+    # After each link on a Mac rustc runs a second program to strip the debug information that came with
+    # the standard library, and it rewrites the whole app. The linker can leave it out itself.
+    if [[ ${OSTYPE-} == darwin* && ${CI-} != true ]]; then
+      case " $* " in
+        *" --target "*|*" -C opt-level="*|*" -C debuginfo="*|*"instrument-coverage"*) ;;
+        *" --emit="*link*" -C strip=debuginfo "*) set -- "$@" -C strip=none -C link-arg=-Wl,-S ;;
+      esac
+    fi
+    ;;
+  *" --crate-name nori_player "*|*" --crate-name nori_mix "*|*" --crate-name nori_core "*|*" --crate-name nori_remote "*)
+    case " $* " in
+      *" -C opt-level=3 "*|*" -C debuginfo="*) ;;
+      *" --emit="*link*" -C strip=debuginfo "*)
+        export RUSTC_BOOTSTRAP=1
+        set -- "$@" -Zthreads=0
+        ;;
+    esac
+    ;;
+  *" --crate-name syn "*)
+    # UniFFI parses our source with syn 2. Keep that library optimized. The
+    # separate host copy used by proc macros has no explicit lto=off and
+    # costs about 11 extra CPU seconds to optimize on a cold desktop build.
+    case " $* " in
+      *" lto="*|*" -Clto"*|*"linker-plugin-lto"*|*" debuginfo="*|*"instrument-coverage"*) ;;
+      *" --emit="*link*" -C opt-level=1 "*)
+        if [[ ${CARGO_PKG_VERSION_MAJOR-} == 2 && " $* " == *" --out-dir "*/debug/*" -C strip=debuginfo "* ]]; then
+          set -- "$@" -C opt-level=0
+        fi
+        ;;
+    esac
+    ;;
+  *" --crate-name i_slint_compiler "*)
+    # Cargo omits the dev profile's lto=off on build dependencies. Reoptimizing Slint's
+    # compiler across codegen units cost 15 CPU seconds and saved under 0.2 s per UI edit.
+    case " $* " in
+      *" lto="*|*" -Clto"*|*"linker-plugin-lto"*|*" debuginfo="*) ;;
+      *" -C opt-level=2 "*) set -- "$@" -C lto=off ;;
+    esac
     ;;
 esac
 # Cargo sets this for the crates its command line names, and sccache would keep a copy for each selection
 # that builds a crate. Only Clippy reads it.
 case "$1" in *clippy-driver*) ;; *) unset CARGO_PRIMARY_PACKAGE ;; esac
-if command -v sccache >/dev/null; then set -- sccache "$@"; fi
+# Copying the model weights into the cache costs more than compiling them directly.
+if [[ ${CARGO_PKG_NAME-} == nori-beat-model ]]; then exec "$@"; fi
+if command -v sccache >/dev/null && [[ $shared == yes ]]; then set -- sccache "$@"; fi
 if [ -n "$turn" ]; then
   # The Mac's and the BSDs' command, then Linux's. Neither passes the lock on to an sccache server it starts.
   if command -v lockf >/dev/null; then set -- lockf -k "$turn" "$@"

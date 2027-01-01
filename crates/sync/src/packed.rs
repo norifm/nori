@@ -9,7 +9,7 @@ const STATE_UNPACKED_MOST: usize = 1 << 20;
 /// field left out reads as its default), compressed. Every guest let in reads the whole state, so
 /// compressing it tells none of them more.
 pub fn pack_state<T: Serialize>(state: &T) -> Option<Vec<u8>> {
-    let plain = rmp_serde::to_vec_named(state).ok()?;
+    let plain = nori_pack::to_vec_named(state).ok()?;
     (plain.len() <= STATE_UNPACKED_MOST).then(|| miniz_oxide::deflate::compress_to_vec_zlib(&plain, 1))
 }
 
@@ -19,10 +19,10 @@ pub fn unpack_state<T: DeserializeOwned>(packed: &[u8]) -> Option<T> {
 }
 
 pub(crate) fn decode<T: DeserializeOwned>(plain: &[u8]) -> Option<T> {
-    let mut reader = rmp_serde::Deserializer::new(std::io::Cursor::new(plain));
+    let mut reader = nori_pack::Deserializer::new(plain);
     reader.set_max_depth(64);
     let state = T::deserialize(&mut reader).ok()?;
-    (reader.position() == plain.len() as u64).then_some(state)
+    (reader.is_empty()).then_some(state)
 }
 
 /// A direct request between paired devices, or its answer; None past `limit` bytes. Small reads, audio range
@@ -30,7 +30,7 @@ pub(crate) fn decode<T: DeserializeOwned>(plain: &[u8]) -> Option<T> {
 pub fn pack_message(value: &impl Serialize, limit: usize) -> Option<Vec<u8>> {
     // Zero marks a plain payload. A compressed one starts with its zlib header.
     let mut bytes = vec![0];
-    rmp_serde::encode::write_named(&mut bytes, value).ok()?;
+    nori_pack::write_named(&mut bytes, value).ok()?;
     let plain = &bytes[1..];
     if plain.len() > limit { return None }
     if plain.len() >= 512 {
@@ -55,7 +55,7 @@ mod tests {
     #[test]
     fn messages_keep_to_their_limit_and_short_ones_are_not_compressed() {
         for value in ["local-12".to_string(), "local-12".repeat(4096)] {
-            let size = rmp_serde::to_vec_named(&value).unwrap().len();
+            let size = nori_pack::to_vec_named(&value).unwrap().len();
             let bytes = pack_message(&value, size).unwrap();
             assert_eq!(bytes[0], if size < 512 { 0 } else { 0x78 });
             assert_eq!(unpack_message(&bytes, size), Some(value.clone()));

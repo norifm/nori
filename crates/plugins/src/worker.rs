@@ -10,17 +10,16 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use wasmtime::component::{Component, Linker};
-use wasmtime::Store;
 
 use crate::host::{Caller, Reading};
 use crate::manifest::{Manifest, Refusal};
 use crate::runtime::points::provider::{Page, ProviderInfo};
-use crate::runtime::{self, Exports, Host};
+use crate::runtime::{self, Exports, State, Store};
 use crate::safe::Mark;
 
 /// A running instance: its store and its exports.
 pub struct Running {
-    pub store: Store<Host>,
+    pub store: Store,
     pub plugin: Exports,
 }
 
@@ -44,7 +43,7 @@ impl Job {
 pub type Parts = Box<dyn Fn(Page) + Send>;
 
 /// What tells an instance a profile is the one open.
-type Opens = Box<dyn Fn(&mut Store<Host>, &Exports) -> wasmtime::Result<()> + Send + Sync>;
+type Opens = Box<dyn Fn(&mut Store, &Exports) -> wasmtime::Result<()> + Send + Sync>;
 
 /// A profile a provider's calls are made for ([`Worker::serving`]): its id, and what tells the instance
 /// it is the one open.
@@ -269,7 +268,7 @@ struct ReadTurn<R, F> {
     f: F,
 }
 
-impl<R: Send + 'static, F: Fn(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static> ReadTurn<R, F> {
+impl<R: Send + 'static, F: Fn(&mut Store, &Exports) -> wasmtime::Result<R> + Send + 'static> ReadTurn<R, F> {
     fn job(self) -> Job {
         Job(Box::new(move |running| self.run(running)))
     }
@@ -378,7 +377,7 @@ impl Worker {
             .name(name)
             .spawn(move || {
                 // Compiled once it can be, with the install it was compiled from.
-                let mut compiled: Option<(Component, Linker<Host>, crate::package::Code)> = None;
+                let mut compiled: Option<(Component, Linker<State>, crate::package::Code)> = None;
                 // A fresh instance (the first, or one after a call failed), started when it has a lifecycle.
                 let mut make = || -> wasmtime::Result<Running> {
                     let (component, linker, code) = match compiled.as_ref() {
@@ -387,7 +386,7 @@ impl Worker {
                     };
                     let mut store = runtime::store(manifest.clone(), &dir, shared.clone(), mark.clone(), code.clone());
                     store.set_fuel(runtime::CALL_FUEL)?;
-                    let plugin = Exports::instantiate(&mut store, component, linker)?;
+                    let plugin = Exports::instantiate(&mut store, component, linker, &|point| manifest.extends(point))?;
                     if manifest.extends("lifecycle") {
                         plugin.nori_plugin_lifecycle().call_start(&mut store)?;
                         // What it started and never took is no first call's.
@@ -449,7 +448,7 @@ impl Worker {
     /// kind (a group's members among them), so before a call the instance is told `open` (the profile's
     /// open, which a plugin keeps in memory) when it last served another. A fresh instance (started
     /// after a failed call) opens the profile it served last before its calls.
-    pub fn serving(&self, profile: String, open: impl Fn(&mut Store<Host>, &Exports) -> wasmtime::Result<()> + Send + Sync + 'static) -> Worker {
+    pub fn serving(&self, profile: String, open: impl Fn(&mut Store, &Exports) -> wasmtime::Result<()> + Send + Sync + 'static) -> Worker {
         let mut worker = self.clone();
         worker.served.serves = Some(Arc::new(Opening { profile, open: Box::new(open) }));
         worker
@@ -525,7 +524,7 @@ impl Worker {
     }
 
     /// Runs `f` on the plugin's thread without waiting for it.
-    pub fn post(&self, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<()> + Send + 'static) {
+    pub fn post(&self, f: impl FnOnce(&mut Store, &Exports) -> wasmtime::Result<()> + Send + 'static) {
         let job = self.job(move |running| {
             attempt(running, f);
         });
@@ -535,14 +534,14 @@ impl Worker {
     /// Runs `f` on the plugin's thread; None when it isn't running or its call failed (a trap, its
     /// budget spent). Dropped before its answer, the call is skipped, or, begun, its requests are dropped
     /// ([`crate::host::Caller`]).
-    pub async fn call<R: Send + 'static>(&self, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
+    pub async fn call<R: Send + 'static>(&self, f: impl FnOnce(&mut Store, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
         self.call_checked(false, move |s, x| f(s, x).map(Some)).await.flatten()
     }
 
     /// Like [`Worker::call`], but a pending change can be withdrawn (Some(None)).
     /// Check the explicit opening on the worker before a retired call can reopen
     /// its old account. The caller checks its own reservation just before writing.
-    pub async fn call_checked<R: Send + 'static>(&self, require_current: bool, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<Option<R>> + Send + 'static) -> Option<Option<R>> {
+    pub async fn call_checked<R: Send + 'static>(&self, require_current: bool, f: impl FnOnce(&mut Store, &Exports) -> wasmtime::Result<Option<R>> + Send + 'static) -> Option<Option<R>> {
         let (tx, rx) = futures_channel::oneshot::channel();
         let caller = Arc::new(Caller::default());
         let answering = caller.clone();
@@ -580,7 +579,7 @@ impl Worker {
     /// one, the requests answered before answered as they were. Only for a read whose every request matters
     /// to its answer: one a plugin does without (a search's extras) would leave a poorer answer in the
     /// plugin's memory.
-    pub async fn read<R: Send + 'static>(&self, long: bool, parts: Option<Parts>, f: impl Fn(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
+    pub async fn read<R: Send + 'static>(&self, long: bool, parts: Option<Parts>, f: impl Fn(&mut Store, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
         let (answer, answered) = futures_channel::oneshot::channel();
         let caller = Arc::new(Caller::default());
         let reading = long.then(|| Reading::new(self.waiting.clone()));
@@ -626,7 +625,7 @@ pub(crate) fn load(dir: &std::path::Path, manifest: &Manifest) -> Result<(Compon
     })?
 }
 
-fn compile(dir: &std::path::Path, manifest: &Manifest) -> Result<(Component, Linker<Host>, crate::package::Code), Refusal> {
+fn compile(dir: &std::path::Path, manifest: &Manifest) -> Result<(Component, Linker<State>, crate::package::Code), Refusal> {
     let (component, code) = load(dir, manifest)?;
     let linker = runtime::linker(&component)?;
     Ok((component, linker, code))
@@ -647,7 +646,7 @@ pub(crate) const DECIDE_FUEL: u64 = 2_000_000_000;
 impl Worker {
     /// Runs `f` on the plugin's thread with a decider's fuel; None when its call failed. Dropped before
     /// its turn (its caller's budget spent, [`crate::Plugins::within`]), the call is skipped.
-    pub(crate) async fn decide<R: Send + 'static>(&self, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
+    pub(crate) async fn decide<R: Send + 'static>(&self, f: impl FnOnce(&mut Store, &Exports) -> wasmtime::Result<R> + Send + 'static) -> Option<R> {
         let (answer, answered) = futures_channel::oneshot::channel();
         let job = Job::once(move |running| {
             // Its caller has gone: the thread goes on to what is still awaited.
@@ -666,7 +665,7 @@ impl Worker {
 }
 
 /// `f` on the running instance; a failed call lets it go, and the next job starts a fresh one.
-fn attempt<R>(running: &mut Option<Running>, f: impl FnOnce(&mut Store<Host>, &Exports) -> wasmtime::Result<R>) -> Option<R> {
+fn attempt<R>(running: &mut Option<Running>, f: impl FnOnce(&mut Store, &Exports) -> wasmtime::Result<R>) -> Option<R> {
     let r = running.as_mut()?;
     let called = f(&mut r.store, &r.plugin);
     r.store.data_mut().call_ended();

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use nori_model::deciders::{ButtonAct, Deciders, Focus, FocusAct, Press, Shown};
 use nori_model::{ItemKey, Song};
 use nori_look::theme::{readable, Palette};
-use nori_player::gain::BOOST_MAX_DB;
+use nori_audio::gain::BOOST_MAX_DB;
 
 use crate::Session;
 
@@ -87,7 +87,7 @@ impl Session {
         q.list.rev() == rev && q.list.reorder(order.into_iter().map(|i| i as usize).collect())
     }
 
-    /// What a change of the audio focus does where nori would do `nori` (`nori_player::focus`): a
+    /// What a change of the audio focus does where nori would do `nori` (`nori_audio::focus`): a
     /// plugin's answer, or nori's.
     pub fn decide_focus(&self, focus: Focus, nori: FocusAct) -> FocusAct {
         self.deciders().and_then(|d| d.audio_focus(focus, nori)).unwrap_or(nori)
@@ -156,7 +156,7 @@ impl Session {
 pub(crate) mod tests {
     use super::*;
     use nori_model::deciders::{Later, Roles};
-    use nori_player::outputs::OutputPort;
+    use nori_audio::outputs::OutputPort;
     use parking_lot::Mutex;
 
     /// Answers as it is told, counting what it is asked.

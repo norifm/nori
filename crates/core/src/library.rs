@@ -5,6 +5,7 @@ use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Starrable, Write};
 use crate::mixes::board::{MixDraw, MixLookup, FAVOURITES_MIX};
 use crate::Song;
+use crate::order::Arrange;
 use futures_channel::oneshot;
 use futures_util::future::Either;
 use futures_util::StreamExt;
@@ -202,7 +203,7 @@ impl Client {
             if takes { held.extend(theirs) } else { refused.extend(theirs) }
         }
         // Stable for equal or unknown edit times.
-        held.sort_by_key(|(p, _)| std::cmp::Reverse(p.changed_ms));
+        held.arrange_by_key(|(p, _)| std::cmp::Reverse(p.changed_ms));
         held.extend(refused);
         Ok(crate::menus::playlist_choices(held, songs))
     }

@@ -30,16 +30,14 @@ nori-host = { path = "../host" }
 nori-plugins = { path = "../plugins" }
 nori-covers = { path = "../covers" }
 nori-look = { path = "../look" }
-parking_lot.workspace = true
 # The transport an offline session hands the core (already in the tree through nori-http).
 async-trait.workspace = true
 # The screen: ratatui over crossterm (its re-export, so the two always agree on a version). MIT.
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 crossterm = { version = "0.29", default-features = false, features = ["osc52"] }
 # Covers in the terminal: kitty graphics, sixel, iTerm2 or half blocks, whichever the terminal answers to.
-# Without its default features: no chafa, and image with no codecs (nori-covers decodes). MIT.
-ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
-image = { version = "0.25", default-features = false }
+# nori's copy, which scales pictures itself (vendor/ratatui-image/NORI.md; nori-covers decodes). MIT.
+ratatui-image = { version = "12", features = ["crossterm"] }
 # Text cut to the columns it has (already in the tree through ratatui). MIT or Apache-2.0.
 unicode-width = "0.2"
 # A pairing link copied through the terminal (OSC 52), base64 (already in the tree). MIT or Apache-2.0.
@@ -67,6 +65,6 @@ nori-plugins = { path = "../plugins", features = ["testing"] }
 # Check the bundled model and its credits.
 nori-player = { path = "../player" }
 # The jam invite's QR code, read back from the drawn screen. MIT or Apache-2.0, and ISC.
-rqrr = { version = "0.11", default-features = false }
+rqrr = { version = "0.12", default-features = false }
 # The catalog, read by the Spanish screens test (tests.rs).
 serde_json.workspace = true

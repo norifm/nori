@@ -3,19 +3,19 @@ name = "nori-automix"
 version.workspace = true
 edition.workspace = true
 
-# AutoMix over the app's database. The analysis and planning themselves are nori-player's.
+# AutoMix over the app's database. The analysis and planning themselves are in nori-mix.
 [lib]
 name = "nori_automix"
 
 [dependencies]
 rusqlite = { workspace = true, features = ["bundled", "functions"] }
 parking_lot.workspace = true
+nori-audio = { path = "../audio" }
 nori-model = { path = "../model" }
 nori-db = { path = "../db" }
-nori-player = { path = "../player" }
+nori-mix = { path = "../mix" }
 nori-tasks = { path = "../tasks" }
 
 [dev-dependencies]
-nori-testdir = { path = "../testdir" }
 # Test songs to measure.
 nori-player = { path = "../player", features = ["synth", "neural-beats"] }

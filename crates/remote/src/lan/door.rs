@@ -516,7 +516,7 @@ const BAD_REQUEST: Reply = ("400 Bad Request", Vec::new());
 const UNAUTHORIZED: Reply = ("401 Unauthorized", Vec::new());
 const FORBIDDEN: Reply = ("403 Forbidden", Vec::new());
 
-fn encoded(body: Result<Vec<u8>, rmp_serde::encode::Error>) -> Reply {
+fn encoded(body: Result<Vec<u8>, nori_pack::Error>) -> Reply {
     match body {
         Ok(bytes) => ("200 OK", bytes),
         Err(_) => ("500 Internal Server Error", Vec::new()),
@@ -639,7 +639,7 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
             } else { (ROOM, vec![i.me.clone()]) };
             let timing_us = guest.is_none().then(|| (received_us, s.tasks.now_us()));
             let a = Answer { seq: i.seq, timing_us, you: dev.clone(), rooms: vec![Room { room: room.into(), jam: guest.is_some(), members }], events, along: guest.is_some(), ..Default::default() };
-            Some(encoded(rmp_serde::to_vec_named(&a)))
+            Some(encoded(nori_pack::to_vec_named(&a)))
         }
         "/rest/noriRemote.leave" if guest.is_some() => {
             let mut jams = s.jam.lock();
@@ -656,7 +656,7 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
         "/rest/noriRemote.time" => {
             let Some(t1) = query(target, "t1").and_then(|v| v.parse().ok()) else { return Some(BAD_REQUEST) };
             let times = Body::Clock { t1, t2: received_us, t3: s.tasks.now_us() };
-            Some(encoded(rmp_serde::to_vec_named(&times)))
+            Some(encoded(nori_pack::to_vec_named(&times)))
         }
         "/rest/noriRemote.send" if method == "POST" => {
             let Ok(out) = read_body::<Outgoing>(body) else { return Some(BAD_REQUEST) };
@@ -670,7 +670,7 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
             #[derive(serde::Serialize)]
             struct Sent { seq: u64 }
             let seq = s.inside.lock().seq;
-            Some(encoded(rmp_serde::to_vec_named(&Sent { seq })))
+            Some(encoded(nori_pack::to_vec_named(&Sent { seq })))
         }
         "/rest/noriRemote.sync" if guest.is_none() && method == "POST" => {
             let (Ok(said), Some(carry)) = (unpack_frames(body), s.carry.lock().clone()) else { return Some(BAD_REQUEST) };
@@ -695,8 +695,8 @@ fn asked(s: &Shared, ask: Ask) -> Reply {
     let asker = s.jam.lock().as_ref().map(|jam| jam.asker.clone());
     let Some(asker) = asker else { return UNAUTHORIZED };
     match asker(ask) {
-        Ok(Told::Page(page)) => encoded(rmp_serde::to_vec_named(&page)),
-        Ok(Told::Source(source)) => encoded(rmp_serde::to_vec_named(&source)),
+        Ok(Told::Page(page)) => encoded(crate::wire::packed::write_page(&page)),
+        Ok(Told::Source(source)) => encoded(nori_pack::to_vec_named(&source)),
         // Bytes go through noriRemote.audio alone.
         Ok(Told::Audio(_)) => ("502 Bad Gateway", Vec::new()),
         Err(Unanswered::NotAllowed) => FORBIDDEN,
@@ -1085,7 +1085,7 @@ mod tests {
     #[test]
     fn a_connection_that_panics_gives_its_place_back() {
         let door = opened(Member { id: "desk".into(), ..Default::default() }, "pw", Box::new(|_, _, _| panic!("the handler fails")));
-        let send = rmp_serde::to_vec_named(&Outgoing { body: Some(Body::Command { id: 1, jam: None, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
+        let send = nori_pack::to_vec_named(&Outgoing { body: Some(Body::Command { id: 1, jam: None, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
         let target = signed("pw", "POST", "/rest/noriRemote.send?dev=phone", &send, WALL_MS);
         for _ in 0..MAX_CONNECTIONS {
             let mut c = TcpStream::connect(("127.0.0.1", door.port())).unwrap();
@@ -1122,7 +1122,7 @@ mod tests {
         assert!(answer.rooms[0].jam && answer.along);
         assert_ne!(answer.you, "host", "identity comes from the credential");
         assert_eq!(members.lock().len(), 1);
-        let command = rmp_serde::to_vec_named(&Outgoing { body: Some(Body::Command { id: 1, jam: None, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
+        let command = nori_pack::to_vec_named(&Outgoing { body: Some(Body::Command { id: 1, jam: None, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
         assert_eq!(request(door.port(), &secret, "POST", "/rest/noriRemote.send?dev=host", &command).0, 200);
         assert!(device_commands.lock().is_empty(), "guests only reach the jam permission boundary");
         assert_eq!(jam_commands.lock()[0].0, answer.you);
@@ -1157,7 +1157,7 @@ mod tests {
         let nonce = "b".repeat(64);
         assert_eq!(request(port, "invite-secret", "GET", &format!("/rest/noriRemote.join?name=Guest&nonce={nonce}"), b"").0, 200);
         let member = super::super::member_secret("invite-secret", &nonce);
-        let read = rmp_serde::to_vec_named(&HostRead::Song { id: "s".into() }).unwrap();
+        let read = nori_pack::to_vec_named(&HostRead::Song { id: "s".into() }).unwrap();
         let of = |id: &str| super::super::target("noriRemote.source", &[("id".into(), id.into()), ("kbps".into(), "160".into())]);
         for outsider in ["invite-secret", "paired-secret", "wrong"] {
             assert_ne!(request(port, outsider, "POST", "/rest/noriRemote.read?dev=host", &read).0, 200, "{outsider} reads");
@@ -1256,7 +1256,7 @@ mod tests {
         let waiting: Answer = read_body(&request(port, &member, "GET", "/rest/noriRemote.poll", b"").1).unwrap();
         assert_eq!(waiting.rooms[0].members.len(), 1, "only the host appears before admission");
         assert_eq!(polled(), (you.clone(), false, 0), "waiting, it sees nothing of the jam");
-        let read = rmp_serde::to_vec_named(&HostRead::Song { id: "s".into() }).unwrap();
+        let read = nori_pack::to_vec_named(&HostRead::Song { id: "s".into() }).unwrap();
         assert_eq!(request(port, &member, "POST", "/rest/noriRemote.read", &read).0, 403);
         let source = super::super::target("noriRemote.source", &[("id".into(), "s1".into())]);
         assert_eq!(request(port, &member, "GET", &source, b"").0, 403);
@@ -1337,7 +1337,7 @@ mod tests {
         let door = opened(me, "pw", Box::new(move |from, body, _| g.lock().push((from.to_string(), body))));
         door.publish(DeviceState { playing: true, rev: 3, ..Default::default() });
 
-        let send = rmp_serde::to_vec_named(&Outgoing { body: Some(Body::Command { id: 1, jam: None, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
+        let send = nori_pack::to_vec_named(&Outgoing { body: Some(Body::Command { id: 1, jam: None, op: Box::new(Op::Pause) }), ..Default::default() }).unwrap();
         assert_eq!(request(door.port(), "wrong", "POST", "/rest/noriRemote.send?dev=phone", &send).0, 401);
         let trailing = [send.as_slice(), &[0xcc]].concat();
         for bad in [b"{}".as_slice(), &send[..send.len() - 1], &trailing] {

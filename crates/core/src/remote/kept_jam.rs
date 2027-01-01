@@ -167,7 +167,7 @@ pub(super) fn handoff(seal: &JamSeal, h: &mut Hosted, until: Until, rows: Option
     }
     jam.each_waiting(out);
     let kept = Kept { link: h.link.clone(), profile: String::new(), seal: seal.kept_text()?, along: h.along, nearby: h.nearby, jam, generation: Some(next), starts: 0, offered_as: 0 };
-    let bytes = rmp_serde::to_vec_named(&Handoff { jam: kept, until, guests: h.along && h.jam.state().members.len() > 1 }).ok()?;
+    let bytes = nori_pack::to_vec_named(&Handoff { jam: kept, until, guests: h.along && h.jam.state().members.len() > 1 }).ok()?;
     h.offered_as = next;
     Some((bytes, named(seal, next)))
 }
@@ -220,7 +220,7 @@ fn taken_before(settings: &Settings, server_us: Option<i64>, unix_ms: i64) -> Ve
 impl Offered {
     /// What [`handoff`] wrote, `name` naming its songs as this device does.
     pub(super) fn decode(bytes: &[u8], name: impl FnMut(&mut Song)) -> Option<Offered> {
-        let Handoff { mut jam, until, guests } = rmp_serde::from_slice(bytes).ok()?;
+        let Handoff { mut jam, until, guests } = nori_pack::from_slice(bytes).ok()?;
         jam.jam.each_waiting(name);
         let generation = jam.generation.filter(|g| *g < 0xffff)?;
         Some(Offered { taken: Taken::of(jam, generation, 0)?, until, guests })
@@ -264,7 +264,7 @@ impl Offered {
 pub(super) fn left(settings: &Settings, profile: &str, instance: u64) -> Option<(String, JamSeal, Returning)> {
     let read = settings.app_record_from(KEPT, |text| {
         let (at_ms, kept) = text.split_once('\n')?;
-        Some(Saved::<Kept<Jam>> { at_ms: at_ms.parse().ok()?, kept: serde_json::from_str(kept).ok()? })
+        Some(Saved::<Kept<Jam>> { at_ms: at_ms.parse().ok()?, kept: serde_json::from_slice(kept.as_bytes()).ok()? })
     });
     let Some(saved) = crate::db::Undecodable::new(KEPT).kept(read).ok()? else {
         forget(settings);

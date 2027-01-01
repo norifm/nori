@@ -22,10 +22,11 @@ pub struct LegacyCheck {
 }
 
 impl LegacyCheck {
-    pub async fn improves(&self, client: &Client) -> bool {
+    /// Checks the original on the loader thread before replacing a download.
+    pub fn blocking_improves(&self, client: &Client) -> bool {
         let Ok(other) = client.other_source(&self.id) else { return false };
         let source = other.as_deref().unwrap_or(client);
-        let Some(song) = source.original_for_playback(&self.id.id).await else { return false };
+        let Some(song) = crate::transport::block_on(source.original_for_playback(&self.id.id)) else { return false };
         original_improves(&self.saved, &song)
     }
 }
@@ -544,7 +545,7 @@ mod tests {
         let (target, check) = rc.resolve_playback(&ItemKey::own("s1")).unwrap();
         assert_eq!(target.key, "s1\u{1f}t:0");
         fake.answer(r#"{"subsonic-response":{"status":"ok","song":{"id":"s1","title":"Q","suffix":"flac","bitRate":950,"size":25000000,"isDir":false}}}"#);
-        assert!(block(check.unwrap().improves(&rc)));
+        assert!(check.unwrap().blocking_improves(&rc));
         assert!(fake.asked().last().unwrap().contains("getSong"));
         *fake.metered.lock() = true;
         settings.edit_by_name("mobile", "128:opus");
@@ -557,9 +558,9 @@ mod tests {
         let (_, check) = rc.resolve_playback(&ItemKey::own("s5")).unwrap();
         let check = check.unwrap();
         fake.answer(r#"{"subsonic-response":{"status":"ok","song":{"id":"s5","title":"Q","suffix":"mp3","bitRate":320,"size":8000000,"isDir":false}}}"#);
-        assert!(!block(check.improves(&rc)));
+        assert!(!check.blocking_improves(&rc));
         fake.answer("not a song");
-        assert!(!block(check.improves(&rc)));
+        assert!(!check.blocking_improves(&rc));
         // Legacy probed untouched 320k MP3 stays on download.
         assert_eq!(rc.resolve_now(&ItemKey::own("s5")).unwrap().key, "dl:s5\u{1f}t");
     }

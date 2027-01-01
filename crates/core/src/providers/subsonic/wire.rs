@@ -5,6 +5,7 @@ use serde::Deserialize;
 use crate::cache_policy::{Page, Read};
 use crate::client::NetResult;
 use crate::{lyrics, Album, AlbumDetail, Artist, ArtistDetail, ArtistInfo, CoreError, DiscTitle, Directory, Genre, MusicFolder, PlayQueue, Playlist, PlaylistDetail, RadioStation, Result, SearchResult, ServerInfo, Song, Starred};
+use crate::order::Arrange;
 
 /// Parses a cached `getPlaylists` response body without a client.
 pub(crate) fn playlists(body: &[u8]) -> Option<Vec<Playlist>> {
@@ -40,7 +41,7 @@ pub(super) fn page(read: &Read, r: Response) -> NetResult<Page> {
         Read::StarredItems => Page::StarredPage { v: r.starred2.unwrap_or_default().into() },
         Read::GenreList => {
             let mut v = r.genres.unwrap_or_default().genre;
-            v.sort_by_key(|g| std::cmp::Reverse(g.song_count));
+            v.arrange_by_key(|g| std::cmp::Reverse(g.song_count));
             Page::Genres { v }
         }
         Read::RadioList => Page::Stations { v: r.internet_radio_stations.unwrap_or_default().internet_radio_station },

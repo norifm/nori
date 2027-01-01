@@ -383,11 +383,26 @@ and sequence before inflating and caps decoded bytes. Profile credentials, keys 
 share addresses never enter the compressor.
 
 The initial exchange, direct LAN messages, and the encrypted copy use named MessagePack fields.
+[Nori pack](../../crates/pack) reads and writes those messages and the existing saved records.
+[Catalog lists](../../crates/remote/src/wire/rows.rs) store queue entries, songs, albums, artists,
+playlists and genres with a version and a presence mask per row. Keep the bit assignments stable and
+change the version if their meaning changes. The reader also accepts earlier lists of named
+records. External JSON representations stay the same.
+
+Update both ends together for paired remote control, direct LAN and jam catalog reads.
+Remote control encodes every message in binary before taking the sync lock. A routing byte
+identifies library requests, replies and data eligible for compression. Only requests can go
+to another profile's library. The reader checks the tag against the decoded message outside
+the lock. A reply is always directed. A library retries with fewer rows if the whole binary
+reply exceeds 512 KiB.
+
 When a device reads an old copy, it replaces it only if the server still holds that version.
 An unreadable copy stays intact. The relay handles opaque frames and connection events.
 
-Upgrade paired devices together before leaving a group or transferring a jam. Live sync needs version 4
-of the encrypted group messages. Older introductions get an update notice without exchanging profiles.
+Upgrade paired devices together before leaving a group or transferring a jam. Live sync needs version 5
+of the encrypted group messages. Version 4 introductions get a binary update notice without
+exchanging profiles. Older JSON introductions are ignored. Saved copies keep version 4.
+Existing JSON records remain readable and migrate on the next save.
 Jam hosts and guests also need the same message format. The relay protocol
 has its own version. Clients request `v=3` and check the welcome before sending queued messages.
 Direct LAN profile exchanges accept only greetings and profile changes. They use the profile
@@ -1032,9 +1047,10 @@ A guest reads a cover from the host's server itself where it can (`Remote::cover
 account on that server, then at the share's public address, which Navidrome gives for the songs of the
 share. The host sends only the other covers through the room. A server that does not answer is left out until the network changes.
 
-A small reply uses `JamSaid::Page`. Larger replies use consecutive `PagePart` messages, each sealed
-to the requesting guest. Only outstanding reads can receive data. A gap, duplicate offset or room
-change cancels the read. The limits live in [room.rs](../../crates/core/src/remote/room.rs).
+The host encodes a catalog page once and seals one or more consecutive `PagePart` messages
+to the requesting guest. A refusal still uses `JamSaid::Page`, and guests can read inline pages from
+older hosts. Only outstanding reads can receive data. A gap, duplicate offset or room change cancels
+the read. The limits live in [room.rs](../../crates/core/src/remote/room.rs).
 
 **Auto-accept song requests** applies to new requests from admitted guests. Pending requests still
 need a decision and external songs still need permission. In terminal jam settings, use `a` for

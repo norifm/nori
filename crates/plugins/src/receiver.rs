@@ -11,8 +11,7 @@ use wasmtime::{Store, StoreLimitsBuilder};
 
 use crate::runtime::{
     self,
-    receiver::{Action, Event},
-    ReceivedAudio,
+    receiver::{Action, Event, GuestIndices},
 };
 use crate::{held, safe, worker, Manifest, Plugins};
 
@@ -96,13 +95,17 @@ fn run(dir: &Path, manifest: &Manifest, mark: safe::Mark, calls: mpsc::Receiver<
     // No lifecycle, shared LAN ownership, HTTP, or other host calls in this
     // instance. Allow the same WASI clocks and randomness as the provider.
     let mut linker = Linker::new(runtime::engine());
-    runtime::wasi(&mut linker, &component)?;
+    nori_plugin_bindings::link_receiver(&mut linker, &component)?;
     let limits = StoreLimitsBuilder::new().memory_size(64 << 20).instances(16).build();
     let mut store = Store::new(runtime::engine(), limits);
     store.limiter(|limits| limits);
     store.set_fuel(worker::DECIDE_FUEL)?;
-    let plugin = mark.calling(|| ReceivedAudio::instantiate(&mut store, &component, &linker))?;
-    let receiver = plugin.nori_plugin_receiver();
+    let receiver = mark.calling(|| {
+        let plugin = linker.instantiate_pre(&component)?;
+        let receiver = GuestIndices::new(&plugin)?;
+        let instance = plugin.instantiate(&mut store)?;
+        receiver.load(&mut store, &instance)
+    })?;
     for Call { event, now_us, reply } in std::iter::once(first).chain(calls) {
         if reply.is_canceled() {
             break;

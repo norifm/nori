@@ -57,7 +57,7 @@ fn audio(sung: &Sung, at: i64, row: &mut [f32]) {
 
 impl Detector {
     fn load() -> Self {
-        let mut b = Bytes(&nori_beat_model::SYLLABLE_CUTS);
+        let mut b = Bytes(nori_beat_model::syllable_cuts());
         assert_eq!(b.take::<4>(), b"CUT1");
         assert_eq!(u32::from_le_bytes(*b.take()) as usize, WIDTH);
         let model = Self {

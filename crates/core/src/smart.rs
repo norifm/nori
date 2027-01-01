@@ -50,8 +50,7 @@ impl Core {
     pub fn smart_list(&self) -> Result<Vec<SmartPlaylist>> {
         let c = self.db.lock();
         let mut st = c.prepare_cached("SELECT id, name FROM smart_playlists WHERE server=sid() ORDER BY updated_ms DESC, id")?;
-        let rows = st.query_map([], |r| Ok(SmartPlaylist { id: r.get(0)?, name: r.get(1)?, builtin: None }))?;
-        Ok(db::decoded(rows, "smart playlists")?)
+        Ok(crate::db::read_rows(&mut st, [], "smart playlists", &mut |r| Ok(SmartPlaylist { id: r.get(0)?, name: r.get(1)?, builtin: None }))?)
     }
 
     pub fn smart_save(&self, edit: SmartEdit) -> Result<String> {

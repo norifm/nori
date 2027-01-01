@@ -1,0 +1,22 @@
+[package]
+name = "nori-plugin-bindings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The host's side of wit/: the plugin API's generated types, imports and calls, compiled for one store type"
+publish = false
+
+# Apart from nori-plugins so that wasmtime's generic code is compiled once: not for every feature set and
+# test build of the host, nor kept in its incremental state (the profile in the workspace's Cargo.toml).
+[lib]
+name = "nori_plugin_bindings"
+
+[dependencies]
+# nori-plugins picks the features.
+wasmtime = { version = "52", default-features = false, features = ["runtime", "component-model", "std"] }
+# A plugin's randomness, the system's.
+getrandom.workspace = true
+# The clock a plugin's WASI monotonic clock reads.
+nori-time = { path = "../time" }
+# Use the same semver features as the WIT compiler so native builds share wasmparser.
+semver = "1"

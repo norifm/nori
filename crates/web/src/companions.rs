@@ -135,6 +135,6 @@ impl Companions for PagePlugins {
 }
 
 /// The items of the page's answer: `[[kind, id]]`, null for none.
-pub fn items(bytes: &[u8]) -> Result<Named, rmp_serde::decode::Error> {
-    rmp_serde::from_slice::<Option<Vec<(Kind, String)>>>(bytes)
+pub fn items(bytes: &[u8]) -> Result<Named, nori_pack::Error> {
+    nori_pack::from_slice::<Option<Vec<(Kind, String)>>>(bytes)
 }

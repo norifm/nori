@@ -38,11 +38,11 @@ use fetch::Fetch;
 
 /// Page fields are named because the web client reads them as objects.
 fn packed(value: &impl serde::Serialize) -> Vec<u8> {
-    rmp_serde::to_vec_named(value).expect("web records serialize")
+    nori_pack::to_vec_named(value).expect("web records serialize")
 }
 
 fn unpack<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, JsValue> {
-    rmp_serde::from_slice(bytes).map_err(error)
+    nori_pack::from_slice(bytes).map_err(error)
 }
 
 /// Enum values by name, for the page to word.

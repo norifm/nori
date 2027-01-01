@@ -508,7 +508,7 @@ impl ByteSource for CheckedStream {
     }
 
     fn open_cancellable(&self, url: &str, key: Option<&str>, from: u64, cancel: &crate::source::Cancel) -> Result<crate::source::Body, OpenError> {
-        if !self.improves.get_or_init(|| nori_core::transport::block_on(self.check.improves(&self.client))) {
+        if !self.improves.get_or_init(|| self.check.blocking_improves(&self.client)) {
             return Err(OpenError::Refused("No confirmed improvement over the download".into()));
         }
         if cancel.cancelled() { return Err(OpenError::TimedOut) }

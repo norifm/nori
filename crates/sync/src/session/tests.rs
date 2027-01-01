@@ -26,7 +26,7 @@ fn saved_copy(hub: &Hub, key: &GroupKey) -> Copy {
 fn assert_copy(hub: &Hub, device: &Device, expected: &[(&str, &str)]) {
     let copy = saved_copy(hub, device.session().key());
     let mut profiles: Vec<_> = copy.changes.profiles.iter().map(|p| {
-        (p.profile["name"].as_str().unwrap(), p.profile["url"].as_str().unwrap())
+        (p.profile.name.as_str(), p.profile.url.as_str())
     }).collect();
     profiles.sort_unstable();
     assert_eq!(profiles, expected);
@@ -112,8 +112,8 @@ fn a_device_that_cannot_play_a_profile_gets_its_sign_in_too() {
     pixel.link.drop_connection();
     web.link.drop_connection();
     let saved = read_copy(pixel.session().key(), &hub.copy(&pixel.session().room()).unwrap(), NOW + 2).unwrap();
-    let plugin = saved.profiles.profiles.iter().find(|p| p.profile["name"] == "YT").unwrap();
-    assert_eq!(plugin.profile.get("apiKey").and_then(Value::as_str), Some("new cookie"), "the kept copy has the latest sign-in");
+    let plugin = saved.profiles.profiles.iter().find(|p| p.profile.name == "YT").unwrap();
+    assert_eq!(plugin.profile.api_key.as_deref(), Some("new cookie"), "the kept copy has the latest sign-in");
     late.act(|s, l| s.connect(l));
     settle(&mut [&mut late], NOW + 2);
     assert_eq!(key(&late, "YT").1, "new cookie");
@@ -362,7 +362,7 @@ fn a_departure_in_the_copy_ends_a_connection_not_yet_noticed_as_lost() {
     let gone = pixel.session().group().device.clone();
     let mut copy = saved_copy(&hub, mac.session().key());
     copy.contacts.insert(gone.clone(), None);
-    let blob = mac.session().key().seal(Sealed::Copy, &rmp_serde::to_vec_named(&copy).unwrap());
+    let blob = mac.session().key().seal(Sealed::Copy, &nori_pack::to_vec_named(&copy).unwrap());
     let room = mac.session().room();
     assert!(mac.session().devices()[0].online);
     let out = mac.act(|s, l| s.heard(l, Heard::Copy { room, blob: Some(blob) }, &[], &phone(), NOW));
@@ -393,11 +393,11 @@ fn devices_with_versions_apart_say_which_needs_an_update() {
     let key = mac.session().key().clone();
     let newer = |said: serde_json::Value| {
         let env = serde_json::json!({ "v": VERSION + 1, "readBy": VERSION + 1, "said": said });
-        key.seal(Sealed::Message, &rmp_serde::to_vec_named(&env).unwrap())
+        key.seal(Sealed::Message, &nori_pack::to_vec_named(&env).unwrap())
     };
     let older = Card { own: None, names: Default::default(), plays_on_broadcast: false, contacts: Default::default(), public: None, jam: None, device: "d".into(), name: "Old phone".into(), kind: Default::default(), plays: Plays::Servers, version: 0, open: None, held: None };
     let hello = serde_json::json!({ "v": 0, "readBy": 0, "said": Said::Hello { card: older, answer: true, new: false } });
-    let hello = key.seal(Sealed::Message, &rmp_serde::to_vec_named(&hello).unwrap());
+    let hello = key.seal(Sealed::Message, &nori_pack::to_vec_named(&hello).unwrap());
     mac.link.send(&room, To::Everyone, newer(serde_json::json!({ "t": "future" })));
     mac.link.send(&room, To::Everyone, hello);
     settle(&mut [&mut pixel, &mut mac], NOW);
@@ -410,7 +410,7 @@ fn a_message_a_newer_nori_added_is_passed_over() {
     let (mut pixel, mut mac) = two(&hub);
     let room = mac.session().room();
     let env = serde_json::json!({ "v": 2, "readBy": 1, "said": { "t": "lyricsShared" } });
-    let sealed = mac.session().key().seal(Sealed::Message, &rmp_serde::to_vec_named(&env).unwrap());
+    let sealed = mac.session().key().seal(Sealed::Message, &nori_pack::to_vec_named(&env).unwrap());
     mac.link.send(&room, To::Everyone, sealed);
     settle(&mut [&mut pixel, &mut mac], NOW);
     assert!(pixel.take_events().is_empty());
@@ -683,7 +683,7 @@ fn an_older_peer_gets_playback_changes_on_their_own() {
     let (mut pixel, mut mac) = two(&hub);
     let mut music = Open {
         profile: pixel.session().sync_id("a").unwrap().to_string(),
-        remote: serde_json::json!({ "id": "player" }),
+        remote: RemoteCard { id: "player".into(), ..Default::default() },
         playing: false,
     };
     pixel.act(|s, l| s.opened(l, Some(music.clone()), true, true, 0));
@@ -704,20 +704,74 @@ fn an_older_peer_gets_playback_changes_on_their_own() {
 }
 
 #[test]
+fn paired_catalog_keeps_the_binary_page_through_sealing_and_defers_at_the_sealed_cost() {
+    use nori_remote::wire::{packed::write_page, GroupSaid, HostPage};
+
+    let (mut phone_device, mut desk) = two(&Hub::new(NOW));
+    let to = phone_device.session().group().device.clone();
+    let profile = phone_device.session().sync_id("a").unwrap().to_string();
+    let mut open = Open { profile: profile.clone(), remote: RemoteCard::default(), playing: false };
+    desk.act(|s, l| s.opened(l, Some(open.clone()), true, true, 0));
+    settle(&mut [&mut phone_device, &mut desk], NOW);
+    open.playing = true;
+    desk.act(|s, l| s.opened(l, Some(open.clone()), true, false, 1));
+    let songs = (0..128).map(|i| nori_model::Song {
+        id: format!("track-{i}"), title: "Repeated title".into(), artist: "Artist".into(), ..Default::default()
+    }.dressed()).collect();
+    let page = HostPage::Songs { songs };
+    let reply = || GroupMessage::catalog(42, page.clone()).unwrap();
+    let cost = Cell::new((0, 0));
+    assert!(desk.session().remote_say(&desk.link, Some(&to), &profile, reply(), |frames, bytes| {
+        cost.set((frames, bytes));
+        None
+    }));
+    let [message]: [Heard; 1] = phone_device.link.heard().try_into().unwrap();
+    let Heard::Message { from, payload, .. } = &message else { panic!() };
+    assert_eq!(cost.get(), (1, payload.len() + 3));
+    let plain = desk.session().key().open(Sealed::Message, payload).unwrap();
+    let (_, said) = phone_device.session().unpack(*from, &plain).unwrap();
+    let raw = write_page(&page).unwrap();
+    assert!(plain.len() < raw.len(), "the page was compressed");
+    assert!(serde_json::to_value(&said).is_err(), "the frame requires binary data");
+    let Said::Remote { message: binary, .. } = &said else { panic!() };
+    let body = nori_pack::to_vec_named(binary).unwrap();
+    assert!(body.windows(raw.len()).any(|w| w == raw), "one intact binary HostPage");
+    let receive = |d: &mut Device, m| d.act(|s, l| s.heard(l, m, &[], &phone(), NOW)).remote;
+    let heard = receive(&mut phone_device, message.clone());
+    let [RemoteHeard::Opened, RemoteHeard::Said { device, profile: got, message: bytes }] = heard.as_slice() else { panic!() };
+    assert_eq!(device, &desk.session().group().device);
+    assert_eq!(got, &profile);
+    assert_eq!(bytes.read(), Some(GroupSaid::CatalogPage { id: 42, page: Some(Box::new(page.clone())) }));
+    assert!(receive(&mut phone_device, message).is_empty(), "replay");
+
+    let wait = GroupSaid::CatalogPage { id: 42, page: Some(Box::new(HostPage::Wait { ms: 500 })) }.message().unwrap();
+    assert!(desk.session().remote_say(&desk.link, Some(&to), &profile, reply(), |frames, bytes| {
+        assert!(frames == 1 && bytes > 0);
+        Some(wait.clone())
+    }));
+    let [message]: [Heard; 1] = phone_device.link.heard().try_into().unwrap();
+    assert_eq!(receive(&mut phone_device, message), [RemoteHeard::Said { device: device.clone(), profile: profile.clone(), message: wait }]);
+
+    assert!(!desk.session().remote_say(&desk.link, None, &profile, reply(), |_, _| None));
+    assert!(phone_device.link.heard().is_empty(), "a reply can never be broadcast");
+}
+
+#[test]
 fn a_control_message_is_for_one_connection_and_runs_once() {
     let hub = Hub::new(NOW);
     let (mut pixel, mut mac) = two(&hub);
     let mut ipad = Device::new(&hub, "iPad", phone(), vec![]);
     pair(&mut mac, &mut ipad, NOW);
     settle(&mut [&mut pixel, &mut mac, &mut ipad], NOW);
+    let next = nori_remote::wire::GroupSaid::Gone { id: "next".into(), instance: None }.message().unwrap();
     let send = |mac: &Device, to: &Device| {
-        assert!(mac.session().remote_say(&mac.link, Some(&to.session().group().device), "a", serde_json::json!("next"), |_, _| None));
+        assert!(mac.session().remote_say(&mac.link, Some(&to.session().group().device), "a", next.clone(), |_, _| None));
         let [message]: [Heard; 1] = to.link.heard().try_into().expect("one command");
         message
     };
     let receive = |d: &mut Device, message| d.act(|s, l| s.heard(l, message, &[], &phone(), NOW)).remote;
     let message = send(&mac, &pixel);
-    let command = RemoteHeard::Said { device: mac.session().group().device.clone(), profile: "a".into(), message: serde_json::json!("next") };
+    let command = RemoteHeard::Said { device: mac.session().group().device.clone(), profile: "a".into(), message: next.clone() };
     assert_eq!(receive(&mut pixel, message.clone()), std::slice::from_ref(&command));
     assert!(receive(&mut pixel, message.clone()).is_empty(), "duplicate");
     assert!(receive(&mut ipad, message).is_empty(), "redirected to another device");
@@ -908,10 +962,10 @@ fn legacy_copy_import_preserves_unknown_profile_data_on_the_next_save() {
     let profile = &mut copy.changes.profiles[0];
     profile.base.push(profile.stamp.clone());
     profile.stamp.n += 1;
-    profile.profile.insert("name".into(), "Imported".into());
+    profile.profile.name = "Imported".into();
     let extra = serde_json::json!({"values": [null, true, u64::MAX, "音楽"]});
     profile.newer.insert("future".into(), extra.clone());
-    profile.profile.insert("futureSetting".into(), extra.clone());
+    profile.profile.newer.insert("futureSetting".into(), extra.clone());
     let mut original = serde_json::to_value(&copy).unwrap();
     original["future"] = extra.clone();
     original["changes"]["future"] = extra.clone();
@@ -935,19 +989,22 @@ fn legacy_copy_import_preserves_unknown_profile_data_on_the_next_save() {
     let profile = &saved.changes.profiles[0];
     assert_eq!(profile.name(), "Edited");
     assert_eq!(profile.newer["future"], extra);
-    assert_eq!(profile.profile["futureSetting"], extra);
+    assert_eq!(profile.profile.newer["futureSetting"], extra);
 }
 
 #[test]
-fn an_old_introduction_only_gets_an_update_notice() {
+fn an_old_binary_introduction_only_gets_an_update_notice_and_live_json_is_ignored() {
     let (phone, mut desk) = two(&Hub::new(NOW));
     let s = phone.session();
     let mut card = s.card(&phone.here);
-    card.version = 3;
+    card.version = 4;
     let hello = Said::Hello { card, answer: false, new: false };
-    let old = serde_json::to_vec(&Envelope { v: 3, read_by: 1, live: None, said: hello }).unwrap();
+    let old = nori_pack::to_vec_named(&Envelope { v: 4, read_by: 4, live: None, said: &hello }).unwrap();
+    let json = serde_json::to_vec(&Envelope { v: 3, read_by: 1, live: None, said: &hello }).unwrap();
     let store = desk.store.clone();
     let mut exchange = |payload| desk.act(|d, link| d.direct(link, vec![payload], &store, &phone.here, NOW));
+    let (out, device, answer) = exchange(s.key().seal(Sealed::Message, &json));
+    assert!(device.is_none() && out.events.is_empty() && !out.profiles_changed() && answer.is_empty());
     let (out, device, answer) = exchange(s.key().seal(Sealed::Message, &old));
     assert!(device.is_none());
     assert_eq!(out.events, [SyncEvent::UpdateOther { name: "Pixel".into() }]);
@@ -955,15 +1012,17 @@ fn an_old_introduction_only_gets_an_update_notice() {
     let check_notice = |answer: Vec<Vec<u8>>| {
         assert_eq!(answer.len(), 1);
         let bytes = s.key().open(Sealed::Message, &answer[0]).unwrap();
-        let notice: Envelope<Value> = serde_json::from_slice(&bytes).unwrap();
-        assert!(notice.read_by > 3 && notice.said.is_null());
+        let notice: Envelope<()> = crate::packed::decode(&bytes).unwrap();
+        assert_eq!((notice.v, notice.read_by), (VERSION, READ_BY));
+        assert!(notice.read_by > 4);
     };
     check_notice(answer);
     assert_eq!(exchange(s.direct_hello(&phone.here)).2.len(), 1);
 
-    // The first relay message has no name. Only the older peer knows which device to update.
-    let challenge = br#"{"v":3,"readBy":3,"live":{"sender":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16],"target":null,"sequence":1},"said":{"t":"challenge","nonce":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]}}"#;
-    let payload = s.key().seal(Sealed::Message, challenge);
+    // Relay challenges have no device name yet.
+    let live = Live { sender: [157; 16], target: None, sequence: 1 };
+    let challenge = Envelope { v: 4, read_by: 4, live: Some(live), said: Said::Challenge { nonce: [173; 16] } };
+    let payload = s.key().seal(Sealed::Message, &nori_pack::to_vec_named(&challenge).unwrap());
     let relay = Direct::new(None);
     desk.act(|d, _| {
         let peer = *d.peers.keys().next().unwrap();
@@ -1005,8 +1064,9 @@ fn lan_and_server_copies_hold_the_same_named_profiles_and_markers() {
     let mut changes = s.kept.book.state();
     assert!(!changes.profiles.is_empty() && !changes.removed.is_empty());
     let copy = saved_copy(&hub, s.key());
+    assert_eq!((copy.v, copy.read_by), (COPY_VERSION, COPY_VERSION));
     let old = serde_json::to_vec(&copy).unwrap();
-    let packed = rmp_serde::to_vec_named(&copy).unwrap();
+    let packed = nori_pack::to_vec_named(&copy).unwrap();
     let sealed = |bytes: &[u8]| s.key().seal(Sealed::Copy, bytes).len();
     println!("copy sealed bytes, JSON {} binary {}", sealed(&old), sealed(&packed));
     assert!(packed.len() < old.len());
@@ -1014,7 +1074,7 @@ fn lan_and_server_copies_hold_the_same_named_profiles_and_markers() {
     let keep = s.group().keep.clone();
     changes.profiles.sort_by(|a, b| a.id.cmp(&b.id));
     changes.removed.sort_by(|a, b| a.id.cmp(&b.id));
-    let held = rmp_serde::to_vec_named(&(&changes, &keep)).unwrap();
+    let held = nori_pack::to_vec_named(&(&changes, &keep)).unwrap();
     println!("digest input bytes, JSON {} binary {}", serde_json::to_vec(&(&changes, &keep)).unwrap().len(), held.len());
     assert_eq!(s.held(), b64(&sha256(&held)[..12]));
 
@@ -1032,14 +1092,22 @@ fn live_messages_are_binary_and_preserve_future_profile_fields() {
     let mut changes = s.kept.book.state();
     changes.profiles[0].newer.insert("future".into(), serde_json::json!({"values": [null, true, u64::MAX, "音楽"]}));
     let profile = Said::Profiles { changes, keep: s.group().keep.clone(), whole: true, saving: false };
-    let command = Said::Remote { playing: None, profile: "a".repeat(22), message: serde_json::json!({
-        "t":"event", "from":"phone", "to":"desktop", "body":{"t":"command", "id":42, "op":{"t":"pause"}}
-    }) };
-    for (name, said) in [("profile", profile), ("pause", command)] {
-        let live = || Live { sender: [157; 16], target: Some([173; 16]), sequence: 42 };
-        let plain = serde_json::to_vec(&Envelope { v: 3, read_by: 3, live: Some(live()), said: &said }).unwrap();
+    use nori_remote::wire::{Body, GroupSaid, Op};
+    let pause = GroupSaid::Event {
+        from: "phone".into(), to: "desktop".into(), at: None,
+        body: Body::Command { id: 42, jam: None, op: Box::new(Op::Pause) },
+    };
+    let command = Said::Remote { playing: None, profile: "a".repeat(22), message: pause.message().unwrap() };
+    let live = || Live { sender: [157; 16], target: Some([173; 16]), sequence: 42 };
+    let old = |said| serde_json::to_vec(&Envelope { v: 3, read_by: 3, live: Some(live()), said }).unwrap();
+    let old_command = serde_json::json!({"t":"remote", "profile":"a".repeat(22), "message":pause});
+    for (name, plain, said) in [("profile", old(serde_json::to_value(&profile).unwrap()), profile), ("pause", old(old_command), command)] {
         let packed = compact::encode(&said, &live()).unwrap();
-        assert_eq!(&packed[42..], rmp_serde::to_vec_named(&said).unwrap());
+        let body = match &said {
+            Said::Remote { profile, playing, message } => nori_pack::to_vec_named(&(profile, playing, message)).unwrap(),
+            _ => nori_pack::to_vec_named(&said).unwrap(),
+        };
+        assert_eq!(&packed[42..], body);
         let size = |bytes: &[u8]| s.key().seal(Sealed::Message, bytes).len();
         println!("{name} sealed bytes, JSON {} binary {}", size(&plain), size(&packed));
         assert!(size(&packed) < size(&plain));

@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use nori_model::{ItemKey, Keyed, PlayQueue, Song};
-use nori_player::gain::{song_gain, stereo_loudness_of_mid, GainMode as PlayerGainMode, GainPrefs, GainTags as PlayerGainTags, SongLoudness};
-use nori_player::transitions::{in_album_order, WindowSong};
+use nori_audio::gain::{song_gain, stereo_loudness_of_mid, GainMode as PlayerGainMode, GainPrefs, GainTags as PlayerGainTags, SongLoudness};
+use nori_mix::transitions::{in_album_order, WindowSong};
 
 use crate::Session;
 

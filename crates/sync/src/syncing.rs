@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use futures_util::future::{select, Either};
+use nori_remote::wire::packed::GroupMessage;
 use nori_settings::settings::{SavedServer, StoredPrefs};
 use nori_settings::settings_store::Settings;
 use nori_tasks::{Notify, Tasks};
@@ -33,7 +34,7 @@ use crate::jam::{JamHeard, JamRoom};
 use crate::keys::{AuthKey, GroupKey, RoomName};
 use crate::nearby::{self, Doors, Nearby, NearbyAnnouncement, NearbyDevice, NearbyJam, NearbyService, NearbyTxt};
 use crate::room::{Heard, Refusal, Relay, RoomKind};
-use crate::session::{Edited, Elsewhere, LanTargets, Login, Open, Outcome, Profiles, RemoteHeard, Session, SyncEvent};
+use crate::session::{Edited, Elsewhere, LanTargets, Login, Open, Outcome, Profiles, RemoteCard, RemoteHeard, Session, SyncEvent};
 use crate::short::{Seeking, ShortCode, Sought};
 
 /// What a client does with what sync brings. Notifications come on any thread, after sync
@@ -66,10 +67,10 @@ pub trait RemoteRoom: Send + Sync {
     /// Device `device` proved it is live. Publish the playback state it missed during setup.
     fn ready(&self, device: String);
     /// Device `device` (its group id) with the same synced profile open said `message`.
-    fn heard(&self, device: String, message: serde_json::Value);
+    fn heard(&self, device: String, message: GroupMessage);
     /// The same of device `device` with another synced profile open, `profile` (its id here): what it asks
     /// of a library this device holds.
-    fn asked(&self, _profile: String, _device: String, _message: serde_json::Value) {}
+    fn asked(&self, _profile: String, _device: String, _message: GroupMessage) {}
     /// Device `device`'s connection to the room ended. It may be back in a moment: a reconnect takes
     /// a second or two.
     fn left(&self, device: String);
@@ -146,7 +147,7 @@ struct Attached {
     local: String,
     room: Arc<dyn RemoteRoom>,
     /// Who the remote says it is, for the group's devices with another profile open.
-    card: serde_json::Value,
+    card: RemoteCard,
     /// The profile's sync identity and the group room it is in, while the room is open.
     in_room: Option<(String, RoomName)>,
     /// The sync identity it was in the room with before it left: its last word still goes as it.
@@ -161,8 +162,8 @@ enum ToRemote {
     Keyed,
     Clock,
     Changed(LanTargets),
-    Heard { device: String, message: serde_json::Value },
-    Asked { profile: String, device: String, message: serde_json::Value },
+    Heard { device: String, message: GroupMessage },
+    Asked { profile: String, device: String, message: GroupMessage },
     Left { device: String },
     Gone { device: String },
     Elsewhere,
@@ -1139,10 +1140,12 @@ impl Syncing {
             let told = match h {
                 RemoteHeard::Ready { device } => ToRemote::Ready(device),
                 RemoteHeard::Said { profile, device, message } if profile == *ours => ToRemote::Heard { device, message },
-                RemoteHeard::Said { profile, device, message } => match session.local_of(&profile) {
+                RemoteHeard::Said { profile, device, message } if message.is_request() => match session.local_of(&profile) {
                     Some(local) => ToRemote::Asked { profile: local.to_string(), device, message },
                     None => continue,
                 },
+                // Only library requests can cross profiles.
+                RemoteHeard::Said { .. } => continue,
                 RemoteHeard::Left { device, for_good: false } => ToRemote::Left { device },
                 RemoteHeard::Left { device, for_good: true } => ToRemote::Gone { device },
                 RemoteHeard::Opened => ToRemote::Elsewhere,
@@ -2690,7 +2693,7 @@ impl Syncing {
     /// device is in its group room and the profile syncs, it hears what the group's devices with that
     /// profile open say, and what it says reaches them. The group's devices with another profile open
     /// list it with `card`. Replaces the one attached before.
-    pub fn remote_open(&self, local: String, room: Arc<dyn RemoteRoom>, card: serde_json::Value) {
+    pub fn remote_open(&self, local: String, room: Arc<dyn RemoteRoom>, card: RemoteCard) {
         self.with(|_, inner, _| inner.remote = Some(Attached { playing: false, local, room, card, in_room: None, left_as: None, lan_secret: None }));
     }
 
@@ -2785,13 +2788,13 @@ impl Syncing {
     /// profile does not sync, or `to` is not there. It goes whether a remote is attached or not, so a
     /// remote's last word goes after it was detached, and after the profile stopped syncing, as the
     /// identity it was in the room with.
-    pub fn remote_say(&self, local: &str, to: Option<String>, message: serde_json::Value) -> bool {
+    pub fn remote_say(&self, local: &str, to: Option<String>, message: GroupMessage) -> bool {
         self.remote_message(local, to, message, None)
     }
 
     /// A page of a long library read can wait. If it would exhaust this socket's
     /// allowance, send the reader a small reply telling it when to ask again.
-    pub fn remote_page(&self, local: &str, to: String, message: serde_json::Value, wait: impl Fn(u32) -> serde_json::Value) -> bool {
+    pub fn remote_page(&self, local: &str, to: String, message: GroupMessage, wait: impl Fn(u32) -> GroupMessage) -> bool {
         self.remote_message(local, Some(to), message, Some(&wait))
     }
 
@@ -2802,7 +2805,7 @@ impl Syncing {
         p.link.page_wait(&p.session.room(), Syncing::now(&inner), 1, 512)
     }
 
-    fn remote_message(&self, local: &str, to: Option<String>, message: serde_json::Value, wait: Option<&dyn Fn(u32) -> serde_json::Value>) -> bool {
+    fn remote_message(&self, local: &str, to: Option<String>, message: GroupMessage, wait: Option<&dyn Fn(u32) -> GroupMessage>) -> bool {
         self.with(|_, inner, now| {
             let Some(p) = inner.running.as_ref().and_then(|r| r.paired.as_ref()).filter(|p| p.in_room()) else { return false };
             let profile = p.session.sync_id(local).or_else(|| inner.remote.as_ref().filter(|a| a.local == local)?.left_as.as_deref());

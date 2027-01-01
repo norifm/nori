@@ -3,6 +3,10 @@
 //! rooms, their last published states and events addressed to the caller. A send publishes
 //! the sender's state or posts an event.
 
+#[cfg(feature = "std")]
+pub mod packed;
+mod rows;
+
 use alloc::{boxed::Box, string::String, vec::Vec};
 use nori_model::{PageOrigin, PreviousQueue, QueueMarks, QueueModes, Song};
 use serde::{Deserialize, Serialize};
@@ -41,11 +45,27 @@ pub struct Member {
     pub state: Option<DeviceState>,
 }
 
-/// A value another version of nori wrote differently reads as its default rather than failing the
-/// whole answer.
+// Buffer just this field. A newer enum variant or event must not hide the rest of a
+// device's state. Serde's untagged reader also preserves byte strings in binary data.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Readable<T> {
+    Known(T),
+    Unknown(serde::de::IgnoredAny),
+}
+
+impl<T> Readable<T> {
+    fn known(self) -> Option<T> {
+        match self {
+            Self::Known(value) => Some(value),
+            Self::Unknown(_) => None,
+        }
+    }
+}
+
+/// A field another version wrote differently reads as its default.
 pub fn lenient<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
-    let v = serde_json::Value::deserialize(d)?;
-    Ok(T::deserialize(v).unwrap_or_default())
+    Ok(Readable::<T>::deserialize(d)?.known().unwrap_or_default())
 }
 
 /// A room: the caller's account (its devices) or a jam.
@@ -91,8 +111,8 @@ pub struct Answer {
 /// The events this version reads; one from a newer client (an op it does not know) is passed over
 /// rather than failing the whole answer.
 fn readable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Event>, D::Error> {
-    let all = Vec::<serde_json::Value>::deserialize(d)?;
-    Ok(all.into_iter().filter_map(|e| Event::deserialize(e).ok()).collect())
+    let all = Vec::<Readable<Event>>::deserialize(d)?;
+    Ok(all.into_iter().filter_map(Readable::known).collect())
 }
 
 /// What a send carries: the sender's state, an event, or both.
@@ -158,47 +178,6 @@ pub enum GroupSaid {
     },
 }
 
-impl GroupSaid {
-    /// Prepare the value that sync packs and seals. Omit only fields equal to
-    /// the defaults the library models supply on read. For example, an explicit
-    /// zero album count must survive because its default is unknown.
-    pub fn message(&self) -> Result<serde_json::Value, serde_json::Error> {
-        use serde_json::Value;
-        fn records<T: Serialize + Default>(value: &mut Value) -> Result<(), serde_json::Error> {
-            if value.as_array().is_some_and(Vec::is_empty) { return Ok(()) }
-            let defaults = serde_json::to_value(T::default())?;
-            let rows = match value {
-                Value::Array(rows) => rows.as_mut_slice(),
-                other => core::slice::from_mut(other),
-            };
-            for row in rows {
-                if let Value::Object(fields) = row {
-                    fields.retain(|name, field| defaults.get(name) != Some(field));
-                }
-            }
-            Ok(())
-        }
-
-        let mut message = serde_json::to_value(self)?;
-        if let Self::CatalogPage { page: Some(_), .. } = self {
-            let page = message.get_mut("page").and_then(Value::as_object_mut).and_then(|v| v.values_mut().next());
-            if let Some(Value::Object(fields)) = page {
-                for (name, value) in fields {
-                    match name.as_str() {
-                        "songs" | "top_songs" | "song" => records::<Song>(value)?,
-                        "albums" | "album" => records::<nori_model::Album>(value)?,
-                        "artists" | "artist" => records::<nori_model::Artist>(value)?,
-                        "playlists" | "playlist" => records::<nori_model::Playlist>(value)?,
-                        "genres" => records::<nori_model::Genre>(value)?,
-                        _ => {}
-                    }
-                }
-            }
-        }
-        Ok(message)
-    }
-}
-
 /// An event's content.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
@@ -219,6 +198,7 @@ pub enum Body {
         id: u64,
         rev: u64,
         from: u32,
+        #[serde(with = "rows")]
         entries: Vec<Entry>,
         /// The digest of the whole queue at `rev` ([`crate::digest`]), with `edit` or if that is the
         /// revision asked about.
@@ -242,6 +222,7 @@ pub struct Edited {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gone: Vec<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(with = "rows")]
     pub came: Vec<Entry>,
 }
 
@@ -628,6 +609,7 @@ pub struct DeviceState {
     pub len: u32,
     /// The songs around the current one, in play order; the rest by [`Op::Page`].
     #[serde(skip_serializing_if = "unset")]
+    #[serde(with = "rows")]
     pub entries: Vec<Entry>,
     /// The device's media volume, 0 to 100, when it can be set.
     #[serde(skip_serializing_if = "unset")]
@@ -1011,7 +993,7 @@ pub enum JamSaid {
     /// The host's answers, to guest `to`.
     Ack { to: String, id: u64, refusal: Option<Refusal> },
     Page { to: String, id: u64, page: Option<Box<HostPage>> },
-    /// A large page's named MessagePack follows in fragments. Offsets are bytes from the start of this reply.
+    /// One or more frames carry a named MessagePack page. Offsets are bytes from the start of this reply.
     PagePart { to: String, id: u64, offset: u32, last: bool },
     /// What guest `to` joins the host's LAN door with (`lan::door_key`), said to it alone.
     Door { to: String, key: String },
@@ -1226,43 +1208,69 @@ impl FavoritesEdit {
 #[serde(rename_all = "camelCase")]
 pub enum HostPage {
     Cover { data: String },
-    Albums { albums: Vec<nori_model::Album> },
+    Albums {
+        #[serde(with = "rows")]
+        albums: Vec<nori_model::Album>,
+    },
     Artists {
+        #[serde(with = "rows")]
         artists: Vec<nori_model::Artist>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<CatalogCursor>,
     },
     Genres {
+        #[serde(with = "rows")]
         genres: Vec<nori_model::Genre>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<CatalogCursor>,
     },
-    Songs { songs: Vec<Song> },
+    Songs {
+        #[serde(with = "rows")]
+        songs: Vec<Song>,
+    },
     About { info: nori_model::ArtistInfo },
     Lyrics { lyrics: nori_model::Lyrics },
-    Found { songs: Vec<Song>, albums: Vec<nori_model::Album>, artists: Vec<nori_model::Artist>, playlists: Vec<nori_model::Playlist> },
+    Found {
+        #[serde(with = "rows")]
+        songs: Vec<Song>,
+        #[serde(with = "rows")]
+        albums: Vec<nori_model::Album>,
+        #[serde(with = "rows")]
+        artists: Vec<nori_model::Artist>,
+        #[serde(with = "rows")]
+        playlists: Vec<nori_model::Playlist>,
+    },
     Album {
         album: Box<nori_model::Album>,
+        #[serde(with = "rows")]
         songs: Vec<Song>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<CatalogCursor>,
     },
     Artist {
         artist: nori_model::Artist,
+        #[serde(with = "rows")]
         albums: Vec<nori_model::Album>,
+        #[serde(with = "rows")]
         top_songs: Vec<Song>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<CatalogCursor>,
     },
     Playlist {
         playlist: nori_model::Playlist,
+        #[serde(with = "rows")]
         songs: Vec<Song>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<CatalogCursor>,
     },
     Song { song: Option<Box<Song>> },
     Favorites {
-        songs: Vec<Song>, albums: Vec<nori_model::Album>, artists: Vec<nori_model::Artist>,
+        #[serde(with = "rows")]
+        songs: Vec<Song>,
+        #[serde(with = "rows")]
+        albums: Vec<nori_model::Album>,
+        #[serde(with = "rows")]
+        artists: Vec<nori_model::Artist>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         more: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1276,6 +1284,7 @@ pub enum HostPage {
     /// A conditional read matched the complete list the reader already has.
     Unchanged,
     Playlists {
+        #[serde(with = "rows")]
         playlists: Vec<nori_model::Playlist>,
         /// When asked, one bit per selection per playlist, in selection order.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1342,8 +1351,9 @@ mod tests {
         assert_eq!((older.queued, older.auto), (old.queued, old.auto));
     }
 
+    #[cfg(feature = "std")]
     #[test]
-    fn catalog_messages_omit_only_fields_the_reader_reconstructs() {
+    fn binary_catalog_preserves_explicit_zero_false_and_missing_counts() {
         let song = Song {
             id: "local-5".into(), title: "Five".into(), starred: true, starred_at: Some(0),
             cover_art: Some("picture-2-local-5".into()), ..Default::default()
@@ -1355,13 +1365,7 @@ mod tests {
         };
         let old = GroupSaid::CatalogPage { id: 8, page: Some(Box::new(page)) };
         let sent = old.message().unwrap();
-        let body = &sent["page"]["favorites"];
-        assert_eq!(body["songs"][0].as_object().unwrap().len(), 5);
-        assert_eq!(body["artists"][0]["albumCount"], 0);
-        assert!(body["artists"][1].get("albumCount").is_none());
-        assert_eq!(body["version"], 0);
-        assert_eq!(body["more"], false);
-        assert_eq!(serde_json::from_value::<GroupSaid>(sent).unwrap(), old);
+        assert_eq!(sent.read().unwrap(), old);
 
         let list = nori_model::Playlist {
             id: "local-pl-4".into(), name: "Tour".into(), song_count: Some(0), read_only: Some(false),
@@ -1370,10 +1374,7 @@ mod tests {
         let empty = HostPage::Playlist { playlist: list, songs: vec![], next: None };
         let page = GroupSaid::CatalogPage { id: 9, page: Some(Box::new(empty)) };
         let sent = page.message().unwrap();
-        let fields = &sent["page"]["playlist"]["playlist"];
-        assert_eq!(fields["readonly"], false);
-        assert!(fields.get("owner").is_none());
-        assert_eq!(serde_json::from_value::<GroupSaid>(sent).unwrap(), page);
+        assert_eq!(sent.read().unwrap(), page);
     }
 
     #[test]

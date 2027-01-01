@@ -267,12 +267,11 @@ impl Client {
         let prefix = share_prefix(device);
         let db = self.core.db.lock();
         let mut query = db.prepare_cached("SELECT key,value FROM kv WHERE server=sid() AND key GLOB 'jam_share:*'")?;
-        let rows = query.query_map([], |r| {
+        let mut left = crate::db::read_rows(&mut query, [], "unfinished jams", &mut |r| {
             let key: String = r.get(0)?;
             let left: Left = crate::db::unpack(r, 1)?;
             Ok((key, left))
         })?;
-        let mut left = crate::db::decoded(rows, "unfinished jams")?;
         left.retain(|(key, left)| key.strip_prefix(&prefix).is_some_and(|key| match (&left.playlist, &left.share) {
             (Some(playlist), _) => key == playlist,
             (None, share) => key.strip_prefix("track:").is_some_and(|key| Some(key) == share.as_deref()),

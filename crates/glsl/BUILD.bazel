@@ -1,0 +1,20 @@
+# Generated from Cargo manifests by tools/bazel/generate.py.
+load("//tools/bazel:workspace.bzl", "workspace_crate")
+
+workspace_crate({'name': 'nori-glsl',
+ 'edition': '2021',
+ 'version': '0.0.0',
+ 'targets': [{'name': 'nori_glsl', 'kind': 'lib', 'root': 'src/lib.rs', 'test': False},
+             {'name': 'build-script-build',
+              'kind': 'custom-build',
+              'root': 'build.rs',
+              'test': False}],
+ 'features': {'tests': [], 'desktop': [], 'desktop-tests': []},
+ 'local': [],
+ 'registry': [{'label': '@crates//:naga-30.0.2',
+               'kind': 'build',
+               'macro': False,
+               'systems': ['macos', 'linux', 'android', 'ios', 'windows'],
+               'profiles': ['tests', 'desktop', 'desktop-tests']}],
+ 'resources': [],
+ 'aliases': {}})

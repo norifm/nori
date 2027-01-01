@@ -1,0 +1,25 @@
+[package]
+name = "ratatui-image"
+version = "12.0.0"
+edition = "2024"
+rust-version = "1.86.0"
+authors = ["Benjamin Große <ste3ls@gmail.com>"]
+description = "An image widget for ratatui, supporting sixels, kitty, iterm2, and unicode-halfblocks (nori's copy, see NORI.md)"
+license = "MIT"
+repository = "https://github.com/ratatui/ratatui-image"
+
+[features]
+crossterm = ["ratatui/crossterm"]
+
+[dependencies]
+base64 = "0.23"
+icy_sixel = "0.5"
+png = "0.18"
+ratatui = { version = "0.30.1", default-features = false }
+thiserror = "2"
+
+[target.'cfg(not(windows))'.dependencies]
+rustix = { version = "1", features = ["event", "stdio", "termios"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading"] }

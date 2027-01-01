@@ -3,8 +3,10 @@
 
 use i_slint_core::graphics::{
     Image, ImageCacheKey, ImageInner, IntSize, OpaqueImage, OpaqueImageVTable, SharedImageBuffer,
-    SharedPixelBuffer, cache as core_cache,
+    SharedPixelBuffer,
 };
+#[cfg(feature = "image-decoders")]
+use i_slint_core::graphics::cache as core_cache;
 use i_slint_core::items::ImageFit;
 use i_slint_core::lengths::{LogicalSize, ScaleFactor};
 
@@ -56,6 +58,10 @@ pub(crate) fn as_skia_image(
     let image_inner: &ImageInner = (&image).into();
     match image_inner {
         ImageInner::None => None,
+        // The desktop supplies decoded pixels or a Skia image with its own lifetime.
+        #[cfg(not(feature = "image-decoders"))]
+        ImageInner::EmbeddedImage { buffer, .. } => image_buffer_to_skia_image(buffer),
+        #[cfg(feature = "image-decoders")]
         ImageInner::EmbeddedImage { buffer, cache_key } => {
             if let Some(ImageInner::BackendStorage(cached)) =
                 core_cache::lookup_cached_image(cache_key)
@@ -74,6 +80,7 @@ pub(crate) fn as_skia_image(
             }
             result
         }
+        #[cfg(feature = "image-decoders")]
         ImageInner::Svg(svg) => {
             // Query target_width/height here again to ensure that changes will invalidate the item rendering cache.
             let target_size = i_slint_core::graphics::transformed_scalable_render_size(
@@ -228,9 +235,11 @@ pub fn image_to_skia(image: &Image) -> Option<skia_safe::Image> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use i_slint_core::graphics::{Rgb8Pixel, load_image_from_embedded_data};
-    use i_slint_core::slice::Slice;
+    use i_slint_core::graphics::Rgb8Pixel;
+    #[cfg(feature = "image-decoders")]
+    use i_slint_core::{graphics::load_image_from_embedded_data, slice::Slice};
 
+    #[cfg(feature = "image-decoders")]
     static RED_PNG: &[u8] = include_bytes!("../../../tests/screenshots/cases/image/tiny-1x1.png");
 
     fn to_skia(image: Image) -> skia_safe::Image {
@@ -247,6 +256,7 @@ mod tests {
         .unwrap()
     }
 
+    #[cfg(feature = "image-decoders")]
     #[test]
     fn keyed_images_share_skia_image() {
         let load =

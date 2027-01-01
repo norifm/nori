@@ -27,6 +27,7 @@ READ_BY = {
     "android/app/src/main/assets/": ("nori-settings", "nori-desktop"),
     "android/app/src/main/res/font/": ("nori-desktop",),
     "crates/covers/testdata/": ("nori-mpris",),
+    "crates/player/testdata/": ("nori-decode",),
     "docs/brand/": ("nori-desktop", "nori-cli"),
     "i18n/": ("nori-desktop", "nori-cli"),
     "support/worker/src/offered.json": ("nori-core",),

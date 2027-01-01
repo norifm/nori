@@ -3,7 +3,7 @@
 { lib, zstd, stdenv, uiCompiler }:
 package:
 let
-  workspace = (builtins.fromTOML (builtins.readFile ../../Cargo.toml)).workspace;
+  workspace = import ./workspace.nix { inherit lib; };
   members = map (member: ../../. + "/${member}") workspace.members;
   manifests = map (dir: dir + "/Cargo.toml") members;
   names = map (file: (builtins.fromTOML (builtins.readFile file)).package.name) manifests;

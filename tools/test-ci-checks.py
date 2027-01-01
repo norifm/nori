@@ -44,11 +44,12 @@ class Checks(unittest.TestCase):
         self.assertEqual(runner_jobs(*self.plan("web/compress.sh", "crates/cli/src/main.rs")), (jobs, False))
 
     def test_desktop_keeps_workspace_doctests_and_focuses_nextest(self):
-        dirs = {f"crates/{name}/": f"nori-{name}" for name in ("desktop", "desktop-ui", "cli")}
+        dirs = {f"crates/{name}/": f"nori-{name}" for name in ("desktop", "desktop-ui", "glsl", "cli")}
         users = {crate: set() for crate in dirs.values()}
         users["nori-desktop-ui"] = {"nori-desktop"}
+        users["nori-glsl"] = {"nori-desktop"}
         jobs = {"desktop", "clippy", "rust"}
-        for path in ["crates/desktop/src/main.rs", "crates/desktop-ui/ui/root.slint"]:
+        for path in ["crates/desktop/src/main.rs", "crates/desktop-ui/ui/root.slint", "crates/glsl/glass.wgsl"]:
             with self.subTest(path=path):
                 with mock.patch.object(ci_checks, "changed_paths", return_value=[path, "web/src/app.ts"]):
                     self.assertEqual(plan("base", dirs, users), (jobs | {"web"}, {"nori-testdir"}, False))

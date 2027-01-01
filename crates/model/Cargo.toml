@@ -12,7 +12,7 @@ name = "nori_model"
 default = ["std"]
 # Everything but the library records: `CoreError`, the log, the heap counter, the display lines. Off,
 # the records build on `core` and `alloc`, for microcontrollers.
-std = ["dep:rusqlite", "dep:thiserror", "dep:nori-time", "nori-player/std", "serde/std"]
+std = ["dep:rusqlite", "dep:thiserror", "dep:nori-time", "nori-audio/std", "serde/std"]
 # The uniffi records the Android app's Kotlin bindings are generated from. A Rust client links the
 # crate without them.
 ffi = ["std", "dep:uniffi"]
@@ -27,7 +27,7 @@ rusqlite = { workspace = true, features = ["bundled", "functions"], optional = t
 thiserror = { version = "2", optional = true }
 # The player's own records (the equalizer's bands, AutoMix's analyses, the audio policy), described
 # again here for uniffi.
-nori-player = { path = "../player", default-features = false }
+nori-audio = { path = "../audio", default-features = false }
 
 [dev-dependencies]
 nori-testdir = { path = "../testdir" }

@@ -323,8 +323,8 @@ fn web_plugin(section: Section, imports: &[String], strings: &str, proxied: bool
 
 /// Read the manifest from `plugin.wasm` and check the host interfaces the generated bindings need.
 pub fn read_web_plugin(wasm: &[u8], strings: &str, proxied: bool, imports: &[String]) -> Result<WebPlugin, String> {
-    let bytes = section::custom_section(wasm, "nori:plugin").ok_or("no manifest")?;
-    let section = Section::read(&bytes).ok_or("unreadable manifest")?;
+    let bytes = section::custom_section_bytes(wasm, "nori:plugin").ok_or("no manifest")?;
+    let section = Section::read(bytes).ok_or("unreadable manifest")?;
     if !section::runs(section.api) {
         return Err(format!("built for plugin API {}", section.api));
     }

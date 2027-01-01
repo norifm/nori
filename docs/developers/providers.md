@@ -467,7 +467,7 @@ playlist change, the provider returns `NetError::PlaylistReadOnly` so clients ca
 
 ### Songs in the queue
 
-Use `ItemKey { source, id }` (`crates/player/src/key.rs`) to look up a recording.
+Use `ItemKey { source, id }` (`crates/audio/src/key.rs`) to look up a recording.
 Use the queue index or sequence to identify an occurrence. Two sources can reuse an ID,
 and a listener can queue the same recording twice. Preserve keys across playlist entries,
 the queue store, engine streams, transition plans, planner windows and downloads.

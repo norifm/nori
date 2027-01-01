@@ -22,6 +22,7 @@ use super::{playlists, SyncProgress};
 use crate::client::NetResult;
 use crate::transport::NetError;
 use crate::{db, Core, IngestStats, Result};
+use crate::order::Arrange;
 
 /// Files read between writes of what was read: a first sync of a large library fills in parts.
 const BATCH: usize = 256;
@@ -90,7 +91,7 @@ pub(super) async fn scan(core: &Core, files: &dyn Files, folders: &[String], mut
     let disc_pictures = others.iter().any(|f| Path::new(&f.path).parent().is_some_and(group::is_disc_folder));
     let picture_count = others.len();
     others.extend(of_kind(FileKind::Playlist));
-    others.sort_by(|a, b| a.path.cmp(&b.path));
+    others.arrange_by(|a, b| a.path.cmp(&b.path));
     let kept_lists = files.playlists().map_err(|e| {
         crate::alog::info(&format!("local: the device's playlists could not be read: {e}"));
         NetError::LocalScan { reason: "Could not read the device's playlists".into() }
@@ -410,7 +411,7 @@ fn keep(core: &Core, batch: Vec<Kept>) -> Result<()> {
     for k in batch {
         if let Kept::Moved { read, .. } | Kept::New { read, .. } = &k {
             tags.clear();
-            rmp_serde::encode::write_named(&mut tags, &read.tags).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+            nori_pack::write_named(&mut tags, &read.tags).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         }
         match k {
             Kept::Moved { row, found, read } => {

@@ -42,14 +42,12 @@ fn downcast<C: RepeatedItemTree>(instance: &ItemTreeRc) -> ItemTreeRc<C> {
 }
 
 /// ItemTree that can be instantiated by a repeater.
-pub trait RepeatedItemTree:
-    crate::item_tree::ItemTree + vtable::HasStaticVTable<ItemTreeVTable> + 'static
-{
+pub trait RepeatedItemTree: vtable::HasStaticVTable<ItemTreeVTable> + 'static {
     /// The data corresponding to the model
     type Data: Default + 'static;
 
     /// Update this ItemTree at the given index and the given data
-    fn update(&self, index: usize, data: Self::Data);
+    fn update(&self, _index: usize, _data: Self::Data) {}
 
     /// Called once after the ItemTree has been instantiated and update()
     /// was called once.
@@ -607,13 +605,13 @@ trait TypedInstanceOps {
 }
 
 struct RepeaterTypedOps<'a, C: RepeatedItemTree> {
-    init: &'a dyn Fn() -> ItemTreeRc<C>,
+    init: &'a dyn Fn() -> ItemTreeRc,
     model: &'a ModelRc<C::Data>,
 }
 
 impl<C: RepeatedItemTree> TypedInstanceOps for RepeaterTypedOps<'_, C> {
     fn create(&self) -> ItemTreeRc {
-        vtable::VRc::into_dyn((self.init)())
+        (self.init)()
     }
     fn update(&self, instance: &ItemTreeRc, row: usize) {
         as_typed::<C>(instance).update(row, self.model.row_data(row).unwrap_or_default());
@@ -995,13 +993,18 @@ impl<C: RepeatedItemTree + 'static> Repeater<C> {
     /// Returns `true` if instances were actually created or removed.
     /// Also recurses into child instances to ensure they are instantiated.
     pub fn ensure_updated(self: Pin<&Self>, init: impl Fn() -> ItemTreeRc<C>) -> bool {
+        self.dyn_ensure_updated(&|| vtable::VRc::into_dyn(init()))
+    }
+
+    /// Like [`Self::ensure_updated`], for an `init` that doesn't name the type.
+    pub(crate) fn dyn_ensure_updated(self: Pin<&Self>, init: &dyn Fn() -> ItemTreeRc) -> bool {
         let model = self.model();
         let changed = if self.data().project_ref().is_dirty.get() {
             let count = model.row_count();
             let offset = self.0.inner.borrow().layout_state.offset;
             let mut ops = RustRepeaterOps {
                 inner: &self.0.inner,
-                typed: &RepeaterTypedOps::<C> { init: &init, model: &model },
+                typed: &RepeaterTypedOps::<C> { init, model: &model },
                 instance_generation: self.data().project_ref().instance_generation,
             };
             self.data().is_dirty.set(false);
@@ -1073,6 +1076,32 @@ impl<C: RepeatedItemTree + 'static> Repeater<C> {
         listview_width: LogicalLength,
         listview_height: LogicalLength,
     ) -> bool {
+        let init = || vtable::VRc::into_dyn(init());
+        self.dyn_ensure_updated_listview(&init, props, listview_width, listview_height)
+    }
+
+    /// Like [`Self::ensure_updated_listview`], for an `init` that doesn't name the type.
+    #[doc(hidden)]
+    pub fn ensure_generated_listview(
+        self: Pin<&Self>,
+        init: &dyn Fn() -> ItemTreeRc,
+        content_width: Option<Pin<&Property<LogicalLength>>>,
+        content_height: Option<Pin<&Property<LogicalLength>>>,
+        content_y: Pin<&Property<LogicalLength>>,
+        listview_width: LogicalLength,
+        listview_height: Pin<&Property<LogicalLength>>,
+    ) -> bool {
+        let props = TypedListViewProps { content_width, content_height, content_y };
+        self.dyn_ensure_updated_listview(init, &props, listview_width, listview_height.get())
+    }
+
+    fn dyn_ensure_updated_listview(
+        self: Pin<&Self>,
+        init: &dyn Fn() -> ItemTreeRc,
+        props: &dyn ListViewProperties,
+        listview_width: LogicalLength,
+        listview_height: LogicalLength,
+    ) -> bool {
         self.data().project_ref().is_dirty.set(false);
 
         let model = self.model();
@@ -1083,7 +1112,7 @@ impl<C: RepeatedItemTree + 'static> Repeater<C> {
         let mut scroll_to_row = data.inner.borrow_mut().scroll_to_row.take();
         let mut ops = RustRepeaterOps {
             inner: &data.inner,
-            typed: &RepeaterTypedOps::<C> { init: &init, model: &model },
+            typed: &RepeaterTypedOps::<C> { init, model: &model },
             instance_generation: data.project_ref().instance_generation,
         };
         let changed = update_visible_instances(
@@ -1176,8 +1205,13 @@ impl<C: RepeatedItemTree + 'static> Repeater<C> {
     /// Return the instance for the given model index.
     /// The index should be within [`Self::range()`]
     pub fn instance_at(&self, index: usize) -> Option<ItemTreeRc<C>> {
+        self.dyn_instance_at(index).as_ref().map(downcast)
+    }
+
+    /// Like [`Self::instance_at`], without the type.
+    pub(crate) fn dyn_instance_at(&self, index: usize) -> Option<ItemTreeRc> {
         let inner = self.0.inner.borrow();
-        inner.instances.get(index.checked_sub(inner.layout_state.offset)?)?.1.as_ref().map(downcast)
+        inner.instances.get(index.checked_sub(inner.layout_state.offset)?)?.1.clone()
     }
 
     /// Return true if the Repeater as empty
@@ -1264,7 +1298,9 @@ fn visit_instances(
     crate::item_tree::VisitChildrenResult::CONTINUE
 }
 
+// `generated_code` finds the `ConditionalInner` at the address of the `Conditional`.
 #[pin_project]
+#[repr(transparent)]
 pub struct Conditional<C: RepeatedItemTree> {
     #[pin]
     inner: ConditionalInner,
@@ -1277,8 +1313,10 @@ impl<C: RepeatedItemTree> Default for Conditional<C> {
     }
 }
 
+/// What a [`Conditional`] is regardless of the type of its instance.
 #[pin_project]
-struct ConditionalInner {
+pub(crate) struct ConditionalInner {
+    /// The condition
     #[pin]
     model: Property<bool>,
     #[pin]
@@ -1300,8 +1338,25 @@ impl Default for ConditionalInner {
 }
 
 impl ConditionalInner {
+    pub(crate) fn track_model_changes(self: Pin<&Self>) {
+        self.project_ref().model.register_as_dependency();
+    }
+
+    pub(crate) fn track_instance_changes(self: Pin<&Self>) {
+        self.project_ref().instance_generation.register_as_dependency();
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.instance.borrow().is_some() as usize
+    }
+
+    /// Like [`Conditional::instance_at`]
+    pub(crate) fn dyn_instance_at(&self, index: usize) -> Option<ItemTreeRc> {
+        if index == 0 { self.instance.borrow().clone() } else { None }
+    }
+
     /// Implements [`Conditional::ensure_updated`].
-    fn ensure_updated(
+    pub(crate) fn ensure_updated(
         self: Pin<&Self>,
         create: &dyn Fn() -> ItemTreeRc,
         init: &dyn Fn(&ItemTreeRc),
@@ -1331,7 +1386,7 @@ impl ConditionalInner {
     }
 
     /// Implements [`Conditional::visit`].
-    fn visit(
+    pub(crate) fn visit(
         self: Pin<&Self>,
         order: TraversalOrder,
         mut visitor: crate::item_tree::ItemVisitorRefMut,
@@ -1356,14 +1411,14 @@ impl<C: RepeatedItemTree + 'static> Conditional<C> {
     /// Register the condition as a dependency of the current tracking scope
     /// (e.g. the redraw tracker) so it is notified when the condition changes.
     pub fn track_model_changes(self: Pin<&Self>) {
-        self.inner().project_ref().model.register_as_dependency();
+        self.inner().track_model_changes();
     }
 
     /// Register the instance generation as a dependency of the current
     /// tracking scope. Layout code uses this to re-evaluate when
     /// `ensure_updated` creates or removes the instance.
     pub fn track_instance_changes(self: Pin<&Self>) {
-        self.inner().project_ref().instance_generation.register_as_dependency();
+        self.inner().track_instance_changes();
     }
 
     /// Call this function to make sure that the model is updated.
@@ -1373,6 +1428,12 @@ impl<C: RepeatedItemTree + 'static> Conditional<C> {
         self.inner().ensure_updated(&|| vtable::VRc::into_dyn(init()), &|instance| {
             as_typed::<C>(instance).init()
         })
+    }
+
+    /// The condition, for generated code to bind
+    #[doc(hidden)]
+    pub fn model(&self) -> &Property<bool> {
+        &self.inner.model
     }
 
     /// Set the model binding
@@ -1405,7 +1466,7 @@ impl<C: RepeatedItemTree + 'static> Conditional<C> {
 
     /// Return the amount of instances (1 if the conditional is active, 0 otherwise)
     pub fn len(&self) -> usize {
-        self.inner.instance.borrow().is_some() as usize
+        self.inner.len()
     }
 
     /// Return the range of indices used by this Conditional.

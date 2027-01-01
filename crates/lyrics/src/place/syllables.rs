@@ -5,7 +5,6 @@
 use super::{fold, LyricWord, Sung, RATE};
 
 const FPS: f64 = RATE / 2.;
-const DATA: &[u8] = include_bytes!("syllables.weights");
 const DENSE: usize = 854;
 const FORMS: usize = 4 + DENSE * 4;
 const FORM_SIZE: usize = 23;
@@ -15,13 +14,15 @@ fn number(bytes: &[u8]) -> f32 {
     f32::from_le_bytes(bytes[..4].try_into().unwrap())
 }
 
-fn weight(index: usize) -> f32 {
-    number(&DATA[4 + 4 * index..])
+fn weights() -> impl Fn(usize) -> f32 {
+    let (dense, _) = nori_beat_model::syllables()[4..FORMS].as_chunks::<4>();
+    move |index| f32::from_le_bytes(dense[index])
 }
 
 // A spelling slot supplies 19 features. Alternative pronunciations add 11
 // more and set the last input to one. Both tasks use the same hidden units.
 fn score(input: &[f32]) -> f32 {
+    let weight = weights();
     let mut result = weight(792);
     for h in 0..24 {
         let start = h * 31;
@@ -58,8 +59,9 @@ struct Pronunciation {
 }
 
 fn pronunciation(word: &[u8]) -> Pronunciation {
-    let count = u32::from_le_bytes(DATA[..4].try_into().unwrap()) as usize;
-    let (forms, contexts) = DATA[FORMS..].split_at(count * FORM_SIZE);
+    let data = nori_beat_model::syllables();
+    let count = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
+    let (forms, contexts) = data[FORMS..].split_at(count * FORM_SIZE);
     let id = word.iter().fold(14695981039346656037u64, |v, &b| {
         (v ^ b as u64).wrapping_mul(1099511628211)
     });
@@ -356,6 +358,7 @@ impl Evidence<'_> {
 }
 
 fn adjusted(sung: &Sung, k: usize) -> i64 {
+    let weight = weights();
     let mut offset = weight(853) + weight(849 + k % 4);
     for j in 0..7 {
         let row = sung.events[(k + j).saturating_sub(3).min(sung.events.len() - 1)];

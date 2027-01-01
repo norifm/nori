@@ -1026,7 +1026,7 @@ impl Nori {
             });
             let already_sent = matches!((held, queue.since), (Some(held), Some(since)) if held >= since);
             let rows = (!already_sent).then(|| queue.rows_for(core, held, moves == Some(true)));
-            let report = rmp_serde::to_vec_named(&Report { playback, song: n.song.as_ref().map(|s| SongRow(core, s)), queue: rows }).map_err(error)?;
+            let report = nori_pack::to_vec_named(&Report { playback, song: n.song.as_ref().map(|s| SongRow(core, s)), queue: rows }).map_err(error)?;
             queue.since = queue.since.or(request);
             Ok(report)
         })
@@ -1047,7 +1047,7 @@ impl Nori {
     /// What the rhythm model read of an end handed to `hear`: a `beats::EndRead` as MessagePack, empty where it broke on it.
     pub fn end_read(&self, key: &str, intro: bool, read: &[u8]) {
         let Ok(request) = key.parse() else { return };
-        let read = if read.is_empty() { Ok(Default::default()) } else { rmp_serde::from_slice(read) };
+        let read = if read.is_empty() { Ok(Default::default()) } else { nori_pack::from_slice(read) };
         let Ok(read) = read else { return };
         if let Some(o) = self.live.open.borrow().as_ref() {
             o.driven.borrow().end_read(request, if intro { MixEnd::Intro } else { MixEnd::Outro }, read);
@@ -1430,7 +1430,7 @@ impl Nori {
                 ..Default::default()
             };
             // An order that no longer reads only loses the rows their old places.
-            let order = rmp_serde::from_slice(order).unwrap_or_default();
+            let order = nori_pack::from_slice(order).unwrap_or_default();
             let names = remote.as_ref().map(|r| nori_core::remote::device_names(devices.clone(), r.me(), words)).unwrap_or_default();
             let mut v = json!({
                 "on": remote.is_some(), "me": remote.as_ref().map(|r| r.id()), "here": here, "active": active,

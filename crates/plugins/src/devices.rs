@@ -381,7 +381,7 @@ impl Drop for Unanswered {
 pub fn output_device<'a>(devices: &'a [ControlledDevice], output: Option<&str>) -> Option<&'a ControlledDevice> {
     match output {
         Some(o) => {
-            let o = nori_player::outputs::parts(o).1.unwrap_or(o).trim();
+            let o = nori_audio::outputs::parts(o).1.unwrap_or(o).trim();
             devices.iter().find(|d| d.name.trim().eq_ignore_ascii_case(o) || d.id.eq_ignore_ascii_case(o))
         }
         None if devices.len() == 1 => devices.first(),
@@ -400,8 +400,8 @@ pub fn next_noise(modes: Vec<Noise>, now: Option<Noise>) -> Option<Noise> {
 /// phone's own speaker or wired headphones, whatever else is connected.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn controlled_on_output(devices: Vec<ControlledDevice>, output: String) -> Option<ControlledDevice> {
-    let (port, name) = nori_player::outputs::parts(&output);
-    if matches!(port, nori_player::outputs::OutputPort::Speaker | nori_player::outputs::OutputPort::Wired) {
+    let (port, name) = nori_audio::outputs::parts(&output);
+    if matches!(port, nori_audio::outputs::OutputPort::Speaker | nori_audio::outputs::OutputPort::Wired) {
         return None;
     }
     output_device(&devices, name).cloned()

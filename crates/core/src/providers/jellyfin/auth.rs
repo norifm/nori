@@ -242,7 +242,7 @@ impl Jellyfin {
     async fn poll(&self, client: &Client, code: &StartedCode) -> NetResult<Option<String>> {
         let mut login = self.login.read().clone();
         login.session = None;
-        let (device, secret): (String, String) = serde_json::from_str(&code.state).map_err(invalid)?;
+        let (device, secret): (String, String) = serde_json::from_slice(code.state.as_bytes()).map_err(invalid)?;
         let base = login.address(client);
         if device != login.device || code.shown.url != format!("{base}/web/#/quickconnect") {
             return Err(UNAUTHORIZED);

@@ -14,7 +14,7 @@ pub struct Listen {
 }
 
 // Player types, redeclared below for uniffi.
-pub use nori_player::types::{AutoMixSettings, BarProfile, Beat, Edge, EqBand, EqKind, FadeCurve, FileQuality, MixStyle, NamedPreset, PresetKind, TrackAnalysis, TransitionKind, VocalSpan};
+pub use nori_audio::types::{AutoMixSettings, BarProfile, Beat, Edge, EqBand, EqKind, FadeCurve, FileQuality, MixStyle, NamedPreset, PresetKind, TrackAnalysis, TransitionKind, VocalSpan};
 
 /// `starred` is a timestamp on the wire and a bool once stored.
 fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
@@ -415,7 +415,7 @@ pub fn analysable(id: &str) -> bool {
     !is_radio(id)
 }
 
-pub use nori_player::key::ItemKey;
+pub use nori_audio::key::ItemKey;
 
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Record)]
@@ -1470,7 +1470,7 @@ pub struct VocalSpan {
     pub end_ms: i64,
 }
 
-/// One `track_analysis` row (documented on `nori_player::types::TrackAnalysis`).
+/// One `track_analysis` row (documented on `nori_audio::types::TrackAnalysis`).
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Record)]
 pub struct TrackAnalysis {
@@ -1642,7 +1642,7 @@ pub enum FadeCurve {
     SineSquared,
 }
 
-pub use nori_player::policy::{AudioPrefs, GainMode, OutputState};
+pub use nori_audio::policy::{AudioPrefs, GainMode, OutputState};
 
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Enum)]
@@ -1653,7 +1653,7 @@ pub enum GainMode {
     Auto,
 }
 
-pub use nori_player::compressor::CompressorPreset;
+pub use nori_audio::compressor::CompressorPreset;
 
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Enum)]
@@ -1663,7 +1663,7 @@ pub enum CompressorPreset {
     Night,
 }
 
-pub use nori_player::device::{Arrival, ArrivalPlan, CurveStep};
+pub use nori_audio::device::{Arrival, ArrivalPlan, CurveStep};
 
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Record)]
@@ -1692,7 +1692,7 @@ pub struct ArrivalPlan {
 }
 
 #[cfg(feature = "std")]
-pub use nori_player::transitions::{TransitionPrefs, WindowSong};
+pub use nori_audio::transitions::{TransitionPrefs, WindowSong};
 
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Record)]
@@ -1723,7 +1723,7 @@ pub struct TransitionPrefs {
     pub style: MixStyle,
 }
 
-pub use nori_player::transport::{Dip, Switch};
+pub use nori_audio::transport::{Dip, Switch};
 
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Enum)]
@@ -1740,7 +1740,7 @@ pub struct Dip {
     pub up_ms: i32,
 }
 
-pub use nori_player::dac::{DacBlock, DacMode};
+pub use nori_audio::dac::{DacBlock, DacMode};
 
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Record)]
@@ -1760,7 +1760,7 @@ pub enum DacBlock {
 }
 
 #[cfg(feature = "std")]
-pub use nori_player::queue::PlaybackError;
+pub use nori_audio::queue::PlaybackError;
 
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Record)]

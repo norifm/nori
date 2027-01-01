@@ -49,62 +49,7 @@ pub fn samples(bytes: &[u8]) -> Vec<i16> {
     out
 }
 
-/// MPEG-1 layer III frames of a file, skipping ID3 and the Xing/Info frame.
-pub(crate) fn mp3_frames(file: &[u8]) -> Vec<&[u8]> {
-    let mut i = 0;
-    if file.starts_with(b"ID3") {
-        let size = file[6..10].iter().fold(0usize, |a, &b| (a << 7) | (b & 0x7F) as usize);
-        i = 10 + size;
-    }
-    let mut frames = Vec::new();
-    while i + 4 <= file.len() {
-        let h = u32::from_be_bytes([file[i], file[i + 1], file[i + 2], file[i + 3]]);
-        if h >> 21 != 0x7FF {
-            i += 1;
-            continue;
-        }
-        let bitrate = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320][((h >> 12) & 0xF) as usize] * 1000;
-        let rate = [44_100, 48_000, 32_000][((h >> 10) & 3) as usize];
-        let len = 144 * bitrate / rate + ((h >> 9) & 1) as usize;
-        if len == 0 || i + len > file.len() {
-            break;
-        }
-        let frame = &file[i..i + len];
-        let info = frame.windows(4).take(64).any(|w| w == b"Xing" || w == b"Info");
-        if !info {
-            frames.push(frame);
-        }
-        i += len;
-    }
-    frames
-}
-
-/// Opus packets of an Ogg file and media3's setup (OpusHead, pre-skip ns, 80 ms pre-roll ns).
-pub(crate) fn ogg_opus(file: &[u8]) -> (Vec<u8>, Vec<Vec<u8>>) {
-    let mut packets = Vec::new();
-    let mut cur = Vec::new();
-    let mut i = 0;
-    while i + 27 <= file.len() && &file[i..i + 4] == b"OggS" {
-        let segs = file[i + 26] as usize;
-        let table = &file[i + 27..i + 27 + segs];
-        let mut at = i + 27 + segs;
-        for &l in table {
-            cur.extend_from_slice(&file[at..at + l as usize]);
-            at += l as usize;
-            if l < 255 {
-                packets.push(std::mem::take(&mut cur));
-            }
-        }
-        i = at;
-    }
-    let head = packets.remove(0);
-    packets.remove(0); // OpusTags
-    let pre_skip = u16::from_le_bytes([head[10], head[11]]) as i64;
-    let mut setup = head.clone();
-    setup.extend_from_slice(&(pre_skip * 1_000_000_000 / 48_000).to_ne_bytes());
-    setup.extend_from_slice(&80_000_000i64.to_ne_bytes());
-    (setup, packets)
-}
+pub(crate) use crate::files::{mp3_frames, ogg_opus};
 
 /// 48 kHz samples in an Opus packet, from its TOC (RFC 6716 3.1).
 fn opus_frames(packet: &[u8]) -> i64 {

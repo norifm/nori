@@ -1,16 +1,16 @@
-//! Queue and transport rules the platform asks for (`nori_player::queue`, `nori_player::transport`):
+//! Queue and transport rules the platform asks for (`nori_audio::queue`, `nori_audio::transport`):
 //! prefetch and analysis targets, playback errors, the buttons, the sleep timer and service timings.
 //! Settings are read here, not passed in.
 
-use nori_player::queue::{self as q, ErrorRun};
-use nori_player::transport as t;
+use nori_audio::queue::{self as q, ErrorRun};
+use nori_audio::transport as t;
 
 use crate::Session;
 use nori_model::ItemKey;
 
 // Public so the uniffi scaffolding can name them.
 pub use nori_model::model::PlaybackError;
-pub use nori_player::queue::OnError;
+pub use nori_audio::queue::OnError;
 
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Enum)]
@@ -54,7 +54,7 @@ impl Controls {
 const UPCOMING: usize = 8;
 
 impl Session {
-    /// The upcoming ids to prefetch on this network (`nori_player::queue::precache_range`).
+    /// The upcoming ids to prefetch on this network (`nori_audio::queue::precache_range`).
     pub fn precache(&self, metered: bool) -> Vec<ItemKey> {
         let (count, mixing) = self.settings.in_effect(|p| {
             (q::precache_count(metered, p.songs_ahead_wifi, p.songs_ahead_mobile), q::mixing(self.planner.transitions_off(), p.crossfade_sec, p.auto_mix.on()))
@@ -73,7 +73,7 @@ impl Session {
         ids
     }
 
-    /// A song failed to play: what to do (`nori_player::queue::on_error`). `bridge_ready`: the platform
+    /// A song failed to play: what to do (`nori_audio::queue::on_error`). `bridge_ready`: the platform
     /// can hand a network failure to the offline bridge.
     pub fn error(&self, kind: PlaybackError, offload_refused: bool, bridge_ready: bool) -> OnError {
         // An unavailable stream is skipped here alone. Advancing locally would try songs
@@ -175,7 +175,7 @@ impl Session {
 }
 
 /// The repeat modes, in media3's numbering.
-pub use nori_player::playlist::{REPEAT_ALL, REPEAT_OFF, REPEAT_ONE};
+pub use nori_audio::playlist::{REPEAT_ALL, REPEAT_OFF, REPEAT_ONE};
 
 /// The repeat mode after a press of the button (media3 numbering: off 0, one 1, all 2).
 #[cfg_attr(feature = "ffi", uniffi::export)]
@@ -356,9 +356,9 @@ mod tests {
         assert_eq!(s.measure(), before, "the current song stays and the last explicit song has no successor");
         assert_eq!(plain(before), ["playing", "next", "last"]);
 
-        s.repeat(nori_player::playlist::REPEAT_ONE);
+        s.repeat(nori_audio::playlist::REPEAT_ONE);
         assert_eq!(plain(s.measure()), ["playing", "next"], "manual skips under repeat one can pass the last explicit entry");
-        s.repeat(nori_player::playlist::REPEAT_ALL);
+        s.repeat(nori_audio::playlist::REPEAT_ALL);
         assert_eq!(plain(s.measure()), ["playing", "next"], "an explicit final entry can now be skipped");
         s.set_shuffled(ids(&["playing", "next", "skipped"]), vec![1, 0, 2], Some(0), None);
         assert_eq!(plain(s.measure()), ["playing", "next"], "the playable song is across the wrap");
