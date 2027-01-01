@@ -2451,7 +2451,8 @@ mod tests {
         assert_eq!(read(&c).unwrap(), raw);
         assert_eq!(load(&s.backed_up_profiles().unwrap().values), prefs);
         assert!(c.prepare("SELECT value FROM settings").is_err(), "an old reader cannot reset the upgraded database");
-        assert_eq!(c.query_row("SELECT count(*) FROM settings WHERE kind='r' AND typeof(data)='blob'", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
+        let records = raw.values().filter(|v| matches!(v, PrefValue::Record { .. })).count();
+        assert_eq!(c.query_row("SELECT count(*) FROM settings WHERE kind='r' AND typeof(data)='blob'", [], |r| r.get::<_, i64>(0)).unwrap(), records as i64);
         c.execute_batch("CREATE TRIGGER no_rewrite BEFORE INSERT ON settings WHEN NEW.key!='eqPreampDb' BEGIN SELECT RAISE(ABORT, 'unexpected rewrite'); END;").unwrap();
         let mut next = SettingsStore::open(&path, Writer::default()).unwrap();
         assert_eq!(next.prefs, prefs);

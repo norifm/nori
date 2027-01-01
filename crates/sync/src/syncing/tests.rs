@@ -103,6 +103,14 @@ impl Device {
         Device { syncing, settings, tasks, net, told, made, _dir: dir }
     }
 
+    fn favorite(&self, server: &str, id: &str) {
+        let song = nori_model::Song { id: id.into(), ..Default::default() };
+        self.settings.app_db().unwrap().lock().execute(
+            "INSERT INTO favorites_here(server, kind, id, packed, sealed_ms) VALUES(?1, 2, ?2, ?3, 0)",
+            (server, id, rmp_serde::to_vec_named(&song).unwrap()),
+        ).unwrap();
+    }
+
     fn names(&self) -> Vec<String> {
         self.settings.current().unwrap().servers.iter().map(|s| s.name.clone()).collect()
     }
@@ -2710,7 +2718,7 @@ fn signing_in_after_pairing_merges_the_offline_peers_profile_immediately() {
         });
         let db = b.settings.app_db().unwrap();
         for id in [&imported, "phone"] {
-            db.lock().execute("INSERT INTO favorites_here VALUES(?1, 2, ?1, '{}', 0)", [id]).unwrap();
+            b.favorite(id, id);
         }
         // The profile watcher and the other device have not run since the sign-in.
         assert_eq!(b.syncing.signed_in("phone".into(), Some("account".into()), Some("Filip".into())), SignInCheck::Accepted);
@@ -2790,7 +2798,7 @@ fn the_current_login_wins_a_merge_and_takes_what_was_done_in_the_other() {
         a.settings.update(|p| p.servers.iter_mut().find(|s| s.id == "own").unwrap().user.clear());
         assert!(matches!(a.syncing.signed_in("own".into(), Some("UC2".into()), None), SignInCheck::OtherAccount { .. }));
         let db = a.settings.app_db().unwrap();
-        db.lock().execute("INSERT INTO favorites_here VALUES('own', 2, 'song', '{}', 0)", []).unwrap();
+        a.favorite("own", "song");
         if downloaded {
             // The library makes the table when it opens; no library is open here.
             db.lock().execute_batch("CREATE TABLE IF NOT EXISTS downloads(server TEXT NOT NULL, id TEXT NOT NULL); INSERT INTO downloads VALUES('own', 'song')").unwrap();
