@@ -2051,8 +2051,6 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             self.report(now);
             if s == State::Ended {
                 self.say_left_ended(now);
-            } else if s == State::Playing && self.told.heard.is_some() {
-                self.told.active = true;
             }
             (self.events)(Event::State(s));
         }
@@ -4034,6 +4032,10 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         self.told.output_playing = false;
         let seek = self.told.seek_landed;
         self.report_status(now);
+        // Play after the queue ends can restart the same entry without another Song event.
+        if !self.told.active && self.state() == State::Playing {
+            self.start_progress();
+        }
         if let Some(progress) = &mut self.told.progress {
             if let Some((_, ms)) = self.told.read {
                 progress.report(now, ms, self.told.output_playing, seek);
@@ -4568,10 +4570,15 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
         (self.events)(Event::Left { index, seq, ms: ms.max(0), ended });
     }
 
-    fn say_song(&mut self, i: usize, change: SongChange) {
+    fn start_progress(&mut self) {
+        let Some((_, id)) = &self.told.heard else { return };
         self.told.active = true;
+        self.told.progress = self.p.tracks.library.progress_writer(id).map(|write| Progress { write, playing: None, next_ms: 0 });
+    }
+
+    fn say_song(&mut self, i: usize, change: SongChange) {
+        self.start_progress();
         let (id, jumps, seq) = (self.told.heard.as_ref().map(|h| h.1.clone()).unwrap_or_default(), self.made(), self.told.heard_seq);
-        self.told.progress = self.p.tracks.library.progress_writer(&id).map(|write| Progress { write, playing: None, next_ms: 0 });
         (self.events)(match change {
             SongChange::New => Event::Song { index: i, seq, id, jumps },
             SongChange::Looped => Event::Looped { index: i, seq, id, jumps },

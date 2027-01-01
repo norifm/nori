@@ -371,19 +371,28 @@ pub(super) fn finish_move(dir: &Path, part: &Path, file: &str, from: File, layou
     finish(dir, part, file, layout)
 }
 
-fn candidates<'a>(folder: &Path, parts: &'a [String], request: Option<&str>, _sync_step: impl Fn(&File) -> io::Result<()>) -> io::Result<impl Iterator<Item = (PathBuf, String)> + 'a> {
+fn music_directory(parent: &Path, name: &str, _sync_step: &impl Fn(&File) -> io::Result<()>) -> io::Result<(PathBuf, String)> {
+    for n in 1..=9999 {
+        let candidate = if n == 1 { name.to_owned() } else { format!("{name} ({n})") };
+        let path = parent.join(&candidate);
+        match directory(&path, true) {
+            #[cfg(unix)]
+            Ok(true) => _sync_step(&File::open(parent)?)?,
+            Ok(_) => {}
+            // Only step around regular files. Keep rejecting linked folders.
+            Err(e) if e.kind() == io::ErrorKind::NotADirectory && fs::symlink_metadata(&path)?.is_file() => continue,
+            Err(e) => return Err(e),
+        }
+        return Ok((path, candidate));
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+fn candidates<'a>(folder: &Path, parts: &'a [String], request: Option<&str>, sync_step: impl Fn(&File) -> io::Result<()>) -> io::Result<impl Iterator<Item = (PathBuf, String)> + 'a> {
     let [artist, album, title] = parts else { return Err(io::ErrorKind::InvalidInput.into()) };
     let (stem, ext) = title.rsplit_once('.').ok_or(io::ErrorKind::InvalidInput)?;
-    let artist_dir = root(folder)?.join(artist);
-    if directory(&artist_dir, true)? {
-        #[cfg(unix)]
-        _sync_step(&File::open(root(folder)?)?)?;
-    }
-    let album_dir = artist_dir.join(album);
-    if directory(&album_dir, true)? {
-        #[cfg(unix)]
-        _sync_step(&File::open(&artist_dir)?)?;
-    }
+    let (artist_dir, artist) = music_directory(root(folder)?, artist, &sync_step)?;
+    let (album_dir, album) = music_directory(&artist_dir, album, &sync_step)?;
     let prefix = format!("{artist}\n{album}\n");
     let suffix = request.map_or_else(String::new, |key| format!("\n{}", super::file_name(key)));
     Ok((1..=9999).map(move |n| {
@@ -579,6 +588,26 @@ mod tests {
         rename_exclusive(&from, &to).unwrap();
         assert!(!from.exists());
         assert_eq!(fs::read(&to).unwrap(), b"fLaC");
+    }
+
+    #[test]
+    fn files_named_after_the_artist_and_album_survive_download_and_removal() {
+        let d = nori_testdir::TempDir::new("download-directory-collision");
+        let dir = d.join("music");
+        let folder = prepare_download_folder(&dir, &d).unwrap();
+        fs::write(d.join("Band"), b"artist").unwrap();
+        fs::create_dir(d.join("Band (2)")).unwrap();
+        fs::write(d.join("Band (2)/Album"), b"album").unwrap();
+        let part = folder.join("song.part");
+        fs::write(&part, b"fLaC").unwrap();
+        finish(&dir, &part, "song", track).unwrap();
+        let path = d.join("Band (2)/Album (2)/Track.flac");
+        assert_eq!(resolve(&folder, &index(&dir, &folder).join("song")).unwrap().0, path);
+        assert_eq!(fs::read(&path).unwrap(), b"fLaC");
+        remove(&dir, &folder, "song").unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read(d.join("Band")).unwrap(), b"artist");
+        assert_eq!(fs::read(d.join("Band (2)/Album")).unwrap(), b"album");
     }
 
     #[test]

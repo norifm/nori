@@ -6211,3 +6211,25 @@ fn provider_progress_uses_existing_wakes_and_an_explicit_zero_seek_wins() {
     rig.engine.stop();
     assert!(matches!(saved.lock().last(), Some((500..=1500, Stopped))));
 }
+
+#[test]
+fn provider_progress_restarts_when_play_replays_the_last_entry() {
+    use nori_player::pipeline::ProgressState::*;
+    let a = music(8.0, 101);
+    let rig = Rig::new(&[("a", &a)], prefs_off(), Settings::default());
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    *rig.server.progress.lock() = Some(saved.clone());
+    rig.engine.play_at(0, 0);
+    assert!(rig.wait_for(10, Rig::ended));
+    assert!(matches!(saved.lock().last(), Some((_, Ended))));
+    saved.lock().clear();
+
+    let before = rig.heard.lock().len();
+    rig.engine.play();
+    assert!(rig.wait_for(5, |r| r.heard.lock().len() >= before + RATE as usize * 2));
+    let heard_ms = ((rig.heard.lock().len() - before) / 2) as i64 * 1000 / RATE as i64;
+    rig.engine.stop();
+    let reports = saved.lock();
+    assert!(matches!(reports.first(), Some((_, Playing))), "{reports:?}");
+    assert!(matches!(reports.last(), Some((ms, Stopped)) if (ms - heard_ms).abs() <= 200), "{reports:?} vs {heard_ms} ms heard");
+}
