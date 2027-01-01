@@ -76,7 +76,7 @@ struct PluginItems: View {
     private func run(_ e: [String: Any], _ to: Int?) {
         let ask = Ask.pluginMenuRun(of, plugin: e["plugin"] as? String ?? "", action: e["action"] as? String ?? "", to: to)
         Task {
-            do {
+            do throws(BridgeFailure) {
                 let now = try await ask.answer()
                 if to != nil { steps[key(e)] = now as? Int ?? 0 }
             } catch {

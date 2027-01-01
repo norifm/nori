@@ -249,7 +249,7 @@ private struct JamDetails: View {
             JamPeople(invite: invite)
             JamChoices(start: nil)
 
-            Button(L("End the Jam")) { HostedJam.shared.does(.jamEnd); dismiss() }
+            Button(L("End the Jam")) { HostedJam.shared.does(Ask(name: .jamEnd)); dismiss() }
                 .type(16, .semibold).foregroundStyle(Color.wrong).buttonStyle(Pressed()).frame(maxWidth: .infinity, minHeight: 48).padding(.top, 8)
         }
         .listsJamCalls()
@@ -306,7 +306,7 @@ private struct JamStartPage: View {
                 Pill(title: busy ? Say.connecting : Say.startJam, glyph: Iconoir.community, wide: true) {
                     (busy, failure) = (true, "")
                     Task {
-                        do {
+                        do throws(BridgeFailure) {
                             _ = try await Ask.jamStart(choice).answer()
                             JamNotice.ask()
                             Haptics.done()

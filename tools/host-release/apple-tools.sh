@@ -82,6 +82,9 @@ case "$kind" in
     install_macos_sdk
     install_rcodesign
     ;;
+  iphone-sdk)
+    install_iphone_sdk
+    ;;
   iphone)
     install_iphone_sdk
     install_rcodesign
@@ -89,7 +92,7 @@ case "$kind" in
     chmod +x "$dir/bin/iphone-cc"
     ;;
   *)
-    echo "usage: $0 macos|macos-sdk|iphone" >&2
+    echo "usage: $0 macos|macos-sdk|iphone|iphone-sdk" >&2
     exit 2
     ;;
 esac

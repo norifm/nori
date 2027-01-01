@@ -7,12 +7,10 @@ import subprocess
 
 from affected import ALWAYS, CHECKS, READ_BY, affected, workspace
 
-CLIENT_JOBS = {"rust", "clippy", "desktop", "web", "android", "iphone", "windows"}
-ALL = CLIENT_JOBS | {"macos-widgets", "nix"}
+CARGO_JOBS = {"rust", "clippy", "desktop", "web", "android", "windows"}
 # The Apple apps build slowly: a job whose files all passed before is not run again.
 MAC_JOBS = ("iphone", "macos-widgets")
-# The iPhone app is built nightly and for a release. Pushes and PRs don't wait for it.
-BY_HAND = {"iphone"}
+ALL = CARGO_JOBS | set(MAC_JOBS) | {"nix"}
 
 # Only these inputs have a narrower scope than affected()'s workspace fallback.
 # Unknown actions still select every client.
@@ -89,10 +87,17 @@ def select(paths, dirs, users):
     if touches("macos/Widgets/", "macos/Assets.car", "docs/brand/nori-macos.png", "tools/host-release/app.py",
                "iphone/Shared/Iconoir.swift", fonts, *apple_image):
         jobs.add("macos-widgets")
+    # The automatic iPhone check compiles native sources without packaging Rust or resources.
+    # Select it here so a mixed PR keeps its Swift result across changes to Cargo inputs.
+    if touches("tools/host-release/iphone", "tools/host-release/apple.py", "tools/host-release/apple-swift.sh",
+               "tools/host-release/apple-tools.sh") or any(
+        p.startswith("iphone/") and p.endswith((".swift", ".m", ".h", ".actionsdata")) for p in paths
+    ):
+        jobs.add("iphone")
 
     tests = affected(paths, dirs, users)
     if tests is None:
-        return jobs | CLIENT_JOBS, None
+        return jobs | CARGO_JOBS, None
 
     # Mobile builds don't read the integration tests, examples or benchmarks.
     production = [p for p in paths if not re.match(r"crates/[^/]+/(tests|examples|benches)/", p)]
@@ -122,11 +127,6 @@ def select(paths, dirs, users):
         "tools/lying-proxy.py", "tools/UiDump.java", "tools/test-avd.sh", "tools/emulator.sh", *build_tools,
     ):
         jobs.add("android")
-    if "nori-ios" in builds or touches(
-        "iphone/", "tools/iphone.sh", "tools/altstore.py",
-        "tools/host-release/iphone", "android/app/src/main/assets/licences/", fonts, *apple_image, *build_tools,
-    ):
-        jobs.add("iphone")
     return jobs, None if full_rust else tests
 
 
@@ -194,7 +194,6 @@ def to_run(jobs, records):
     """The jobs worth a runner. Started by hand, everything runs."""
     if os.environ.get("GITHUB_EVENT_NAME") not in ("pull_request", "push"):
         return jobs
-    jobs = jobs - BY_HAND
     passed = repeated(jobs, records)
     if passed:
         print("Passed before with the same files:", ", ".join(sorted(passed)))

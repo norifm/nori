@@ -119,6 +119,10 @@ Changing the final `CI` job or shared workflow settings runs all jobs. Adding a 
 after job selection or editing a release workflow alone keeps the run to `changes` and `CI`.
 The reusable Android and Nix workflows each select their own job.
 
+For iPhone source changes, CI compiles the app and widgets with the release Swift compiler
+and checks the Objective-C audio bridge. The manual Checks run also builds Rust and packages
+the IPA. Rust-only edits skip the Swift build.
+
 For Rust, `tools/affected.py` selects changed crates and their dependents. Shared build inputs
 and edits to the selection scripts run all client checks. A rename counts at both paths.
 Editing a Rust integration test selects its crate and the repository checks. Fixtures and helpers

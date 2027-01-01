@@ -651,7 +651,7 @@ enum BackupWay: Equatable { case make, restore(URL) }
         let say = { (words: String) in if way == .make { self.made = words } else { self.restored = words }; heard(words) }
         if way == .make { made = L("Working…") } else { restored = L("Working…") }
         Task {
-            do {
+            do throws(BridgeFailure) {
                 switch way {
                 case .make:
                     let file = FileManager.default.temporaryDirectory.appendingPathComponent("nori-\(Date().formatted(.iso8601.year().month().day())).noribackup")
