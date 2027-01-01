@@ -1,6 +1,6 @@
 { lib, client }:
 let
-  cargoToml = builtins.fromTOML (builtins.readFile ../../Cargo.toml);
+  workspace = import ./workspace.nix { inherit lib; };
   sources = builtins.fromJSON (builtins.readFile ./sources.json);
 
   # Cargo.lock includes optional and platform-specific dependencies. Keep every local crate
@@ -29,7 +29,7 @@ let
     else lib.fileset.fileFilter (f: builtins.elem f.name [ "Cargo.toml" "lib.rs" "main.rs" ]) dir;
 in
 {
-  version = cargoToml.workspace.package.version;
+  version = workspace.package.version;
   inherit sources;
   inherit ((builtins.fromTOML (builtins.readFile ../../.cargo/config.toml)).env) LIBSQLITE3_FLAGS;
 
@@ -41,7 +41,7 @@ in
       ../../Cargo.toml
       ../../Cargo.lock
       ../../LICENSE
-      (lib.fileset.unions (map memberFiles cargoToml.workspace.members))
+      (lib.fileset.unions (map memberFiles workspace.members))
       ../../vendor
       ../../wit
       ../../docs/brand/nori-macos.png
