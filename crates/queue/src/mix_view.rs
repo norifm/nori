@@ -2,10 +2,10 @@
 //! using only the two measurements already in the profile.
 use crate::Session;
 use nori_model::{ItemKey, Song};
-use nori_player::automix::mixer::{crossover_ms, deck_gains, deck_source_ms};
-use nori_player::automix::plan::KEY_MIN_CONFIDENCE;
-use nori_player::automix::structure::{camelot_name, key_notation, transposed_key};
-use nori_player::types::{Edge, Sweep, TrackAnalysis, TransitionPlan};
+use nori_mix::automix::mixer::{crossover_ms, deck_gains, deck_source_ms};
+use nori_mix::automix::plan::KEY_MIN_CONFIDENCE;
+use nori_mix::automix::structure::{camelot_name, key_notation, transposed_key};
+use nori_audio::types::{Edge, Sweep, TrackAnalysis, TransitionPlan};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -330,7 +330,7 @@ fn lanes(p: &TransitionPlan, out: (Song, Option<&TrackAnalysis>), inc: (Song, Op
     let len = p.duration_ms as f64;
     let n = (p.duration_ms as usize / 10).clamp(256, 8192);
     let gains = deck_gains(p);
-    let shares = nori_player::automix::mixer::deck_bass(p);
+    let shares = nori_mix::automix::mixer::deck_bass(p);
     let shift = key_change(p, out.1, inc.1);
     let mut beats = Vec::new();
     let mut peak = 0.01f64;
@@ -411,8 +411,8 @@ fn lanes(p: &TransitionPlan, out: (Song, Option<&TrackAnalysis>), inc: (Song, Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nori_player::automix::plan::plan;
-    use nori_player::types::{BassSwap, KeyShift, Roll};
+    use nori_mix::automix::plan::plan;
+    use nori_audio::types::{BassSwap, KeyShift, Roll};
 
     #[test]
     fn tuning_between_recordings_does_not_change_the_key_name() {
@@ -487,7 +487,7 @@ mod tests {
     fn delayed_entries_and_brakes_use_the_audible_source_time() {
         let mut p = plan(None, None, 200_000, 200_000, &Default::default());
         p.in_delay_ms = 500;
-        p.brake = Some(nori_player::types::Brake { start_ms: 1000, len_ms: 2000 });
+        p.brake = Some(nori_audio::types::Brake { start_ms: 1000, len_ms: 2000 });
         assert_eq!(deck_source_ms(&p, true, 499.), None);
         assert_eq!(deck_source_ms(&p, true, 500.), Some(p.in_start_ms as f64));
         assert_eq!(cues(&p)[0].at_ms, 500);

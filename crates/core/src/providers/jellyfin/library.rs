@@ -15,6 +15,7 @@ use crate::providers::Answer;
 use crate::search::SearchKind;
 use crate::transport::NetError;
 use crate::{AlbumDetail, ArtistDetail, ArtistInfo, Directory, Genre, MusicFolder, Playlist, PlaylistDetail, SearchResult, Song, Starred};
+use crate::order::Arrange;
 use query::Query;
 use records::{album, artist, playlist, song};
 
@@ -34,7 +35,7 @@ fn unstored<T: serde::de::DeserializeOwned>(raw: &[u8]) -> NetResult<T> {
     if matches!(raw.first(), Some(b'[' | b'{')) {
         return serde_json::from_slice(raw).map_err(|e| invalid(&e.to_string()));
     }
-    rmp_serde::from_slice(raw).map_err(|e| invalid(&e.to_string()))
+    nori_pack::from_slice(raw).map_err(|e| invalid(&e.to_string()))
 }
 
 pub(super) fn parse(read: &Read, raw: &[u8]) -> NetResult<Page> {
@@ -81,7 +82,7 @@ fn genres(items: Vec<Item>) -> Vec<Genre> {
         n.song_count = n.song_count.saturating_add(i.song_count.unwrap_or_default());
     }
     let mut genres: Vec<_> = genres.into_values().collect();
-    genres.sort_by_key(|g| std::cmp::Reverse(g.song_count));
+    genres.arrange_by_key(|g| std::cmp::Reverse(g.song_count));
     genres
 }
 

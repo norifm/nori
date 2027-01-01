@@ -2,8 +2,8 @@
 //! AutoMix does, and a second of work that would hold up the sound in the player's worker (`web/src/rhythm.ts`).
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
-use nori_player::automix::beats::{self, MixEnd};
-use nori_player::automix::neural::RhythmModel;
+use nori_mix::automix::beats::{self, MixEnd};
+use nori_mix::automix::neural::RhythmModel;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -21,6 +21,6 @@ impl Rhythm {
     /// as MessagePack, for the player's `end_read`.
     pub fn read(&self, x: &[f32], rate: u32, intro: bool, from_ms: f64, coda: usize) -> Vec<u8> {
         let end = if intro { MixEnd::Intro } else { MixEnd::Outro };
-        rmp_serde::to_vec_named(&beats::read_with_coda(&self.0, x, rate, end, from_ms as i64, coda)).unwrap_or_default()
+        nori_pack::to_vec_named(&beats::read_with_coda(&self.0, x, rate, end, from_ms as i64, coda)).unwrap_or_default()
     }
 }

@@ -15,13 +15,10 @@ name = "nori_library"
 ffi = ["dep:uniffi", "nori-model/ffi", "nori-db/ffi", "nori-net/ffi", "nori-settings/ffi", "nori-look/ffi"]
 
 [dependencies]
-# Time, read the same way natively and in a browser.
-nori-time = { path = "../time" }
 uniffi = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 rusqlite = { workspace = true, features = ["bundled", "functions"] }
-parking_lot.workspace = true
 # The local day and year from the C library's time zone.
 libc.workspace = true
 nori-model = { path = "../model" }

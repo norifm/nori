@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use nori_remote::wire::packed::GroupMessage;
 use nori_remote::wire::{lenient, DeviceKind};
 use nori_settings::settings::SavedServer;
 use nori_settings::settings_store::Settings;
@@ -22,9 +23,11 @@ use crate::room::{Asked, Direct, Heard, Member, Refusal, Relay, Replaces, RoomKi
 
 /// The version of what devices say to each other. A change older devices cannot read raises
 /// [`READ_BY`] too.
-pub(crate) const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 /// The oldest version that reads what this one says.
-const READ_BY: u32 = 4;
+const READ_BY: u32 = 5;
+/// Changing the live remote protocol does not invalidate the encrypted copy on disk.
+pub(crate) const COPY_VERSION: u32 = 4;
 /// The largest kept copy the server takes by default.
 pub(crate) const COPY_BYTES: usize = 1 << 20;
 /// The most bytes of pictures in one direct exchange: a door reads requests of up to 1 MiB, in which their
@@ -75,6 +78,16 @@ struct Card {
     held: Option<String>,
 }
 
+/// Identity shown to other profiles. Never include a device's queue or state.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteCard {
+    pub id: String,
+    pub name: String,
+    #[serde(deserialize_with = "lenient")]
+    pub kind: DeviceKind,
+}
+
 /// The synced profile a device has open for remote control, and who its remote control says it is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Open {
@@ -83,7 +96,7 @@ pub(crate) struct Open {
     /// Its sync identity.
     pub profile: String,
     /// Remote control's own card, passed on unread.
-    pub remote: Value,
+    pub remote: RemoteCard,
 }
 
 /// A device of the group with another profile open for remote control than the one asked about.
@@ -93,7 +106,7 @@ pub struct Elsewhere {
     /// Its id in the group.
     pub device: String,
     /// Who its remote control says it is.
-    pub remote: Value,
+    pub remote: RemoteCard,
 }
 
 /// What a group's devices say to each other.
@@ -124,11 +137,13 @@ enum Said {
     /// The device leaves the group.
     Bye,
     /// Remote control's, for the devices with synced profile `profile` open; sync passes it on unread.
+    // Remote control only travels in live frames. Its compact header selects
+    // a tuple directly, bypassing the tagged envelope's intermediate buffer.
+    #[serde(skip)]
     Remote {
         profile: String,
-        message: Value,
+        message: GroupMessage,
         /// The one bit other profiles need. Never inferred from remote control's private payload.
-        #[serde(default, rename = "p", skip_serializing_if = "Option::is_none")]
         playing: Option<bool>,
     },
     /// The profile the device has open for remote control now, if any, and the invite of the jam it hosts.
@@ -239,7 +254,7 @@ pub(crate) fn stored<T: serde::de::DeserializeOwned>(plain: &[u8]) -> Option<T> 
 
 /// Reads `blob`, the kept copy of the group with `key`; an error when only a newer nori reads it.
 pub(crate) fn read_copy(key: &GroupKey, blob: &[u8], now_ms: i64) -> Result<Copied, ()> {
-    let copy: Copy = key.open(Sealed::Copy, blob).and_then(|p| stored(&p)).filter(|c: &Copy| c.read_by <= VERSION).ok_or(())?;
+    let copy: Copy = key.open(Sealed::Copy, blob).and_then(|p| stored(&p)).filter(|c: &Copy| c.read_by <= COPY_VERSION).ok_or(())?;
     let mut copied = Copied { profiles: copy.changes, keep: copy.keep, names: copy.names, ..Copied::default() };
     for (device, contact) in copy.contacts {
         let Some((name, public)) = contact else {
@@ -313,7 +328,7 @@ pub enum RemoteHeard {
     /// A peer can now receive the initial playback state.
     Ready { device: String },
     /// Device `device` (its group id) said `message` for synced profile `profile`.
-    Said { device: String, profile: String, message: Value },
+    Said { device: String, profile: String, message: GroupMessage },
     /// Device `device` left the room; `for_good` when it left the group itself, and is not only a
     /// connection that ended.
     Left { device: String, for_good: bool },
@@ -713,9 +728,12 @@ impl Session {
     /// Remote control's `message` for synced profile `profile`, to device `to` (its group id) or every
     /// other one; false when `to` is not in the room. Two clients over one app's data are one device of
     /// the group: each of its connections hears what is for it.
-    pub(crate) fn remote_say(&self, relay: &dyn Relay, to: Option<&str>, profile: &str, message: Value,
-        defer: impl Fn(usize, usize) -> Option<Value>,
+    pub(crate) fn remote_say(&self, relay: &dyn Relay, to: Option<&str>, profile: &str, message: GroupMessage,
+        defer: impl Fn(usize, usize) -> Option<GroupMessage>,
     ) -> bool {
+        if to.is_none() && message.is_reply() {
+            return false;
+        }
         // While every peer is still joining, none can read a broadcast. Each gets the
         // latest state from RemoteRoom::ready after its introduction finishes.
         if to.is_none() && self.members.is_empty() {
@@ -873,7 +891,7 @@ impl Session {
         let mut state = self.kept.book.snapshot();
         state.profiles.sort_by(|a, b| a.id.cmp(&b.id));
         state.removed.sort_by(|a, b| a.id.cmp(&b.id));
-        let held = rmp_serde::to_vec_named(&(state, &self.group().keep)).expect("what is held serializes");
+        let held = nori_pack::to_vec_named(&(state, &self.group().keep)).expect("what is held serializes");
         b64(&sha256(&held)[..12])
     }
 
@@ -1020,7 +1038,7 @@ impl Session {
     }
 
     fn plain(&self, said: &Said, live: Option<Live>) -> Vec<u8> {
-        rmp_serde::to_vec_named(&Envelope { v: VERSION, read_by: READ_BY, live, said }).expect("an envelope serializes")
+        nori_pack::to_vec_named(&Envelope { v: VERSION, read_by: READ_BY, live, said }).expect("an envelope serializes")
     }
 
     /// What this device says first to a device of the group it reaches directly, on one network: who
@@ -1103,8 +1121,8 @@ impl Session {
     fn sealed_copy(&self, changes: impl Serialize) -> Vec<u8> {
         let group = self.group();
         let kinds = group.seen.iter().map(|s| (s.device.clone(), s.kind)).collect();
-        let copy = Copy { contacts: self.contacts(), kinds, names: group.names.clone(), v: VERSION, read_by: READ_BY, changes, keep: group.keep.clone(), noted: !self.kept.note_due };
-        group.key.seal(Sealed::Copy, &rmp_serde::to_vec_named(&copy).expect("a copy serializes"))
+        let copy = Copy { contacts: self.contacts(), kinds, names: group.names.clone(), v: COPY_VERSION, read_by: COPY_VERSION, changes, keep: group.keep.clone(), noted: !self.kept.note_due };
+        group.key.seal(Sealed::Copy, &nori_pack::to_vec_named(&copy).expect("a copy serializes"))
     }
 
     fn save_copy(&mut self, relay: &dyn Relay, replaces: Replaces, blob: Vec<u8>) -> Option<SyncEvent> {
@@ -1372,26 +1390,27 @@ impl Session {
         let (live, said) = if plain.first() == Some(&compact::TAG) {
             let Some((live, said)) = self.unpack(from, &plain) else { return Outcome::default() };
             (Some(live), said)
-        } else if legacy(&plain) {
-            // Version 3 checks readBy before reading the message. Give it an update notice
-            // without accepting any old profile changes or starting a second protocol.
-            let mut out = Outcome::default();
-            if let Ok(Envelope { v: 1..=3, said, .. }) = serde_json::from_slice::<Envelope<Said>>(&plain) {
-                if said.introduces() {
-                    self.send_encoded(relay, To::Member(from), br#"{"v":4,"readBy":4,"said":null}"#);
-                }
-                if let Said::Hello { card, .. } | Said::Proof { card, .. } = said {
-                    out.events.push(SyncEvent::UpdateOther { name: card.name });
-                }
-            }
-            return out;
         } else {
-            let Envelope { live, said, .. } = match crate::packed::decode::<Envelope<Said>>(&plain) {
+            let Envelope { v, live, said, .. } = match crate::packed::decode::<Envelope<Said>>(&plain) {
                 Some(envelope) if envelope.read_by <= VERSION => envelope,
                 // A newer device may speak a message type we cannot decode yet.
                 None if !crate::packed::decode::<Envelope<serde::de::IgnoredAny>>(&plain).is_some_and(|e| e.read_by > VERSION) => return Outcome::default(),
                 _ => return Outcome { events: vec![SyncEvent::UpdateThis], ..Outcome::default() },
             };
+            if v < READ_BY {
+                // Version 4 can read a binary update notice before decoding the payload.
+                // Never process a profile or establish a session on the old protocol.
+                if said.introduces() {
+                    let notice = Envelope { v: VERSION, read_by: READ_BY, live: None, said: () };
+                    let bytes = nori_pack::to_vec_named(&notice).expect("an update notice serializes");
+                    self.send_encoded(relay, To::Member(from), &bytes);
+                }
+                let mut out = Outcome::default();
+                if let Said::Hello { card, .. } | Said::Proof { card, .. } = said {
+                    out.events.push(SyncEvent::UpdateOther { name: card.name });
+                }
+                return out;
+            }
             if from != DIRECT && !said.introduces() {
                 return Outcome::default();
             }
@@ -1416,6 +1435,14 @@ impl Session {
         }
         if matches!(said, Said::Hello { answer: false, .. }) {
             self.say(relay, To::Member(from), &Said::Hello { card: self.card(here), answer: true, new: self.new });
+        }
+        if let Said::Remote { profile, playing: Some(now), .. } = &said {
+            if let Some(open) = self.members.get_mut(&from).and_then(|c| c.open.as_mut()).filter(|o| o.profile == *profile) {
+                if open.playing != *now {
+                    open.playing = *now;
+                    out.remote.push(RemoteHeard::Opened);
+                }
+            }
         }
         match said {
             Said::Challenge { .. } => unreachable!("handled above"),
@@ -1512,14 +1539,8 @@ impl Session {
                     }
                 }
             }
-            Said::Remote { profile, message, playing } => {
-                if let Some(card) = self.members.get_mut(&from) {
-                    if let (Some(now), Some(open)) = (playing, card.open.as_mut().filter(|o| o.profile == profile)) {
-                        if open.playing != now {
-                            open.playing = now;
-                            out.remote.push(RemoteHeard::Opened);
-                        }
-                    }
+            Said::Remote { profile, message, .. } => {
+                if let Some(card) = self.members.get(&from) {
                     out.remote.push(RemoteHeard::Said { device: card.device.clone(), profile, message });
                 }
             }
@@ -1552,7 +1573,7 @@ impl Session {
         let Some((copy, plain)) = self.key().open(Sealed::Copy, &blob).and_then(|plain| Some((stored::<Copy>(&plain)?, plain))) else {
             return Outcome { events: vec![SyncEvent::Refused { reason: Refusal::Invalid }], ..Outcome::default() };
         };
-        if copy.read_by > VERSION {
+        if copy.read_by > COPY_VERSION {
             return Outcome { events: vec![SyncEvent::UpdateThis], ..Outcome::default() };
         }
         self.kept.observed_off = None;
@@ -1594,7 +1615,7 @@ impl Session {
         } else if legacy(&plain) && self.on_server == OnServer::Known(Replaces::Copy(hash)) {
             // Nothing changed in the merge. Transcode the original once so even fields this version
             // doesn't understand survive. A concurrent save still wins.
-            if let Some(plain) = stored::<Value>(&plain).and_then(|v| rmp_serde::to_vec_named(&v).ok()) {
+            if let Some(plain) = stored::<Value>(&plain).and_then(|v| nori_pack::to_vec_named(&v).ok()) {
                 let blob = self.key().seal(Sealed::Copy, &plain);
                 out.events.extend(self.save_copy(relay, Replaces::Copy(hash), blob));
             }

@@ -25,7 +25,7 @@ For a runtime failure, check the [worker's execution budget](#how-a-call-runs) a
 | The SDK | `crates/plugin-sdk` | The WIT as Rust, the manifest's encoding, `plugin!`, the signing example |
 | The index rules | `crates/plugin-index` | `index.json`, the manifest section, package checks, `web_blocks`, README blocks |
 | The host | `crates/plugins` | Installing, compiling, workers, host interfaces, safe mode, repos |
-| Sound stages in the chain | `crates/player/src/stage.rs` | The master and song slots, inputs, the tap for preparation |
+| Sound stages in the chain | `crates/audio/src/stage.rs` | The master and song slots, inputs, the tap for preparation |
 | Overrides | `crates/settings/src/overrides.rs` | Temporary overrides and tunable settings |
 | Providers | `crates/core/src/providers/plugin.rs` | A plugin's `provider` export as a `Provider`, through `Kinds` |
 | Desktop and terminal glue | `crates/host/src/plugged.rs` | The `Client` for the desktop and terminal apps, BlueZ and macOS Bluetooth, USB over hidapi |
@@ -560,18 +560,21 @@ requires a local file and Playlists hides Spotify import. The worker uses
 ## Where to change things
 
 - **A new host interface or call.** Add it to `wit/host.wit` or `wit/net.wit` and to the `plugin` and
-  `current` worlds. Link it in `runtime::linker` and `runtime::LINKED`, and implement it on `Host`. Add it to
+  `current` worlds. Add it to `imports!` in
+  [`crates/plugin-bindings`](../../crates/plugin-bindings/src/lib.rs) and to `runtime::LINKED`, and implement it on `Host`. Add it to
   `WEB_IMPORTS` in `crates/plugin-index` if the web host answers it. Update the fingerprint in
   `tests/api.rs`. The API version stays.
 - **A new extension point.** Add its interface to `wit/plugin.wit` and to the end of the `current`
   world's exports, not to `plugin`. Add it at the end of `POINTS`, whose order is the manifest's bits,
   and of `POINTS` in nori-plugins' `tools/pack.py`. Keep bit 13 reserved for the retired `onboard-eq`
-  export. The SDK skips it so later exports keep their bits. Look up the new point in `runtime::Exports`. The API and the
+  export. The SDK skips it so later exports keep their bits. Add it to `added` in
+  `crates/plugin-bindings` and look it up in `Exports` there. The API and the
   package version stay. The WASI stubs match imports by exact name, so a new package version would
   stop every plugin built before.
 - **A changed record, function or export.** This is a new API. Raise `API` in
   `crates/plugin-index/src/section.rs` and in the SDK's `manifest.rs`. Raise the package version in
-  `wit/` and in the export names in the SDK's `build.rs` and the host's `stage.rs` and `runtime.rs`.
+  `wit/` and in the export names in the SDK's `build.rs`, the host's `stage.rs` and
+  `crates/plugin-bindings`.
   Then release every plugin for the new API.
 - **A new row kind.** Add it at the end of `RowKind` in the SDK, in `crates/plugins/src/manifest.rs`
   and in `ROW_KINDS`, then draw it in every client that runs plugins.

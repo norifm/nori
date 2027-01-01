@@ -40,7 +40,7 @@ png = { version = "0.18", optional = true }
 nori-output-cpal = { path = "../output-cpal", optional = true }
 nori-http = { path = "../http", optional = true }
 # Nearby devices for remote control (nori-remote lan.rs); started only while it is on.
-mdns-sd = { version = "0.21", optional = true, default-features = false }
+mdns-sd = { version = "0.23", optional = true, default-features = false }
 nori-remote = { path = "../remote" }
 # Plugins' USB HID (usb.rs): pure Rust on Linux (hidraw, no libudev) and Windows, hidapi's C file over IOKit
 # on macOS, where an open device stays shared with the system and other apps.

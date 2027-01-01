@@ -220,10 +220,10 @@ impl Transport for Relay {
             }
             if let (true, Ok(answer)) = (polled, &mut answer) {
                 if let Some(op) = self.forged.lock().take() {
-                    let mut said: Answer = rmp_serde::from_slice(&answer.body).unwrap();
+                    let mut said: Answer = nori_pack::from_slice(&answer.body).unwrap();
                     let body = Body::Command { id: 900 + self.posts.lock().len() as u64, jam: None, op: Box::new(op) };
                     said.events = vec![Event { seq: 1, room: String::new(), from: String::new(), body }];
-                    answer.body = rmp_serde::to_vec_named(&said).unwrap();
+                    answer.body = nori_pack::to_vec_named(&said).unwrap();
                 }
             }
             return answer;
@@ -569,8 +569,8 @@ impl RemoteRoom for PuppetRoom {
     fn keyed(&self) {}
     fn clock_changed(&self) {}
     fn changed(&self, _: nori_sync::LanTargets) {}
-    fn heard(&self, _: String, message: serde_json::Value) {
-        self.0.lock().push(serde_json::from_value(message).unwrap());
+    fn heard(&self, _: String, message: nori_remote::wire::packed::GroupMessage) {
+        self.0.lock().push(message.read().unwrap());
     }
     fn left(&self, _: String) {}
     fn elsewhere(&self) {}
@@ -608,14 +608,14 @@ impl Puppet {
     /// who it is, asking the others. The group's first device is in no room yet.
     fn opened(&self, local: &str) {
         let me = Member { id: self.id.clone(), name: self.id.clone(), kind: DeviceKind::Phone, state: None };
-        self.syncing.remote_open(local.into(), self._room.clone(), serde_json::to_value(&me).unwrap());
+        self.syncing.remote_open(local.into(), self._room.clone(), nori_sync::RemoteCard { id: me.id.clone(), name: me.name.clone(), kind: me.kind });
         let hello = GroupSaid::Here { member: Box::new(me), ask: true, instance: None, catalogs: vec![] };
-        self.syncing.remote_say(local, None, serde_json::to_value(hello).unwrap());
+        self.syncing.remote_say(local, None, hello.message().unwrap());
     }
 
     /// Says `said` to `to`'s device, or every device of the group.
     fn say(&self, to: Option<&Device>, said: GroupSaid) {
-        assert!(self.syncing.remote_say(&self.profile, to.map(Device::group_id), serde_json::to_value(said).unwrap()), "said");
+        assert!(self.syncing.remote_say(&self.profile, to.map(Device::group_id), said.message().unwrap()), "said");
     }
 
     /// Says it serves, playing `state`.
@@ -878,6 +878,14 @@ impl Device {
     }
 }
 
+/// A square picture beside the music.
+fn save_png(path: &std::path::Path, side: u32, pixel: impl Fn(u32, u32) -> [u8; 3]) {
+    let pixels: Vec<u8> = (0..side * side).flat_map(|i| pixel(i % side, i / side)).collect();
+    let mut encoder = png::Encoder::new(std::fs::File::create(path).unwrap(), side, side);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
+}
+
 #[test]
 fn paired_files_browse_play_seek_and_stop_at_the_owning_device() {
     use nori_core::cache_policy::{Page, Read as PageRead};
@@ -889,7 +897,7 @@ fn paired_files_browse_play_seek_and_stop_at_the_owning_device() {
     // A seek into the next 256 KiB block must not return the same offset in the previous block.
     bytes.extend((bytes.len()..600_000).map(|i| (i % 251) as u8));
     std::fs::write(dir.join("music.flac"), &bytes).unwrap();
-    image::RgbImage::from_fn(700, 700, |x, y| image::Rgb([x as u8, y as u8, 150])).save(dir.join("cover.png")).unwrap();
+    save_png(&dir.join("cover.png"), 700, |x, y| [x as u8, y as u8, 150]);
     let mut desk = Device::account(&relay, DeviceKind::Desktop, "Desk");
     desk.core.session.settings.change(|p| {
         let local = SavedServer { id: "local".into(), name: "Desktop music".into(), kind: ServerKind::Local, folders: vec![dir.display().to_string()], ..Default::default() };
@@ -944,7 +952,9 @@ fn paired_files_browse_play_seek_and_stop_at_the_owning_device() {
     let thumbnail = phone.sim.run("paired cover", phone.client.jam_cover(&url)).unwrap();
     assert_eq!(thumbnail, away);
     assert!(thumbnail.len() <= 24 * 1024);
-    assert_eq!(image::load_from_memory(&thumbnail).unwrap().width(), 240);
+    let mut decoder = zune_jpeg::JpegDecoder::new(zune_core::bytestream::ZCursor::new(&thumbnail));
+    decoder.decode().unwrap();
+    assert_eq!(decoder.dimensions(), Some((240, 240)));
     phone.core.session.register(v.songs.clone());
     let file = phone.client.file_of(&ItemKey::own(&song.id)).unwrap();
     let mut source = file.open().unwrap();
@@ -1182,7 +1192,7 @@ fn paired_lists() -> (Arc<Relay>, Device, Device, nori_testdir::TempDir) {
     use nori_core::settings::ServerKind;
     let relay = Relay::new();
     let dir = nori_testdir::TempDir::new("remote-local-lists");
-    image::RgbImage::new(32, 32).save(dir.join("cover.png")).unwrap();
+    save_png(&dir.join("cover.png"), 32, |_, _| [0; 3]);
     for (n, title) in ["One", "Two", "Three"].into_iter().enumerate() {
         let bytes = nori_local::testing::flac(220. * (n + 1) as f64, &[&format!("TITLE={title}"), "ALBUM=Home", "ARTIST=Test"], None);
         std::fs::write(dir.join(format!("{n}.flac")), bytes).unwrap();
@@ -1643,7 +1653,7 @@ fn a_paired_library_resumes_at_the_next_page_after_a_busy_minute() {
         // Send 231 unrelated frames. The hub advertises 240, with eight left for controls.
         relay.sync.lose(|_| true);
         for _ in 0..231 {
-            assert!(group.remote_say(&local, None, serde_json::Value::Null));
+            assert!(group.remote_say(&local, None, GroupSaid::Gone { id: "unused".into(), instance: None }.message().unwrap()));
         }
         let frames = Arc::new(Mutex::new(Vec::new()));
         let seen = frames.clone();
@@ -4381,7 +4391,7 @@ fn a_device_made_again_at_once_stays_listed() {
     again.until("the new remote's state said", |_| listed(&desk.remote).filter(|s| s.instance > first.instance));
     // The remote before says it is gone only now, after the new one said it is here.
     let gone = GroupSaid::Gone { id: phone_id.clone(), instance: first.instance };
-    phone.group.as_ref().unwrap().0.remote_say(&phone.core.session.settings.with_prefs(|p| p.active_server_id.clone()).unwrap(), None, serde_json::to_value(gone).unwrap());
+    phone.group.as_ref().unwrap().0.remote_say(&phone.core.session.settings.with_prefs(|p| p.active_server_id.clone()).unwrap(), None, gone.message().unwrap());
     desk.sim.pass(Duration::from_secs(5));
     assert!(listed(&desk.remote).is_some(), "the desk lost the phone");
     relay.close();
@@ -6397,7 +6407,7 @@ fn a_recorded_handoff_brings_no_jam_back() {
     phone.remote.clone().pick(Some(desk.remote.id()));
     plays_on(&desk);
     phone.until("the jam gone", |r| r.jam_view().filter(|v| v.device.is_some()));
-    let hands_jam = |body: &Vec<u8>| matches!(rmp_serde::from_slice(body), Ok(Outgoing { body: Some(Body::Command { op, .. }), .. }) if matches!(*op, Op::Replace { jam: Some(_), .. }));
+    let hands_jam = |body: &Vec<u8>| matches!(nori_pack::from_slice(body), Ok(Outgoing { body: Some(Body::Command { op, .. }), .. }) if matches!(*op, Op::Replace { jam: Some(_), .. }));
     let mut recorded = relay.posts.lock().iter().find(|p| p.body.as_ref().is_some_and(hands_jam)).cloned().expect("handed over at the door");
     desk.remote.clone().jam_close();
     desk.died();
@@ -6459,18 +6469,18 @@ fn a_new_host_is_known_by_its_word_in_the_jams_room() {
     #[derive(serde::Deserialize)]
     struct Jam { seal: String, generation: u64 }
     let bytes = tab.syncing.handoff_key(&tab.profile).unwrap().open("tab", id, &sealed).unwrap();
-    let Offer { jam } = rmp_serde::from_slice(&bytes).unwrap();
+    let Offer { jam } = nori_pack::from_slice(&bytes).unwrap();
     let seal = nori_sync::JamSeal::resuming(&jam.seal, jam.generation << 48).unwrap();
     let ears = Arc::new(Ears::default());
     let Some(nori_core::remote::Invite::Sync { server, .. }) = nori_core::remote::parse_invite(&link) else { panic!("{link}") };
     tab.syncing.jam_open(server, seal.room(), true, ears.clone());
     let me = relay.sim.until("in the room", || ears.0.lock().iter().find_map(|h| match h { nori_sync::JamHeard::Entered { me, .. } => Some(*me), _ => None }));
-    let mut word = rmp_serde::to_vec_named(&JamSaid::Members { epoch: 1 }).unwrap();
+    let mut word = nori_pack::to_vec_named(&JamSaid::Members { epoch: 1 }).unwrap();
     // Sealed with a key the guest does not know, so it says who it is.
-    serde::Serializer::serialize_bytes(&mut rmp_serde::Serializer::new(&mut word), b"state").unwrap();
+    serde::Serializer::serialize_bytes(&mut nori_pack::Serializer::new(&mut word), b"state").unwrap();
     assert!(tab.syncing.jam_say(None, seal.seal(&word, me, None).unwrap()));
     relay.sim.until("the guest says who it is", || ears.0.lock().iter().find_map(|h| match h {
-        nori_sync::JamHeard::Said { payload, .. } => seal.open(payload).filter(|(said, by)| matches!(by, nori_sync::Signed::Guest { signed, .. } if signed.session == seal.session()) && matches!(rmp_serde::from_slice(said), Ok(JamSaid::Hello { .. }))),
+        nori_sync::JamHeard::Said { payload, .. } => seal.open(payload).filter(|(said, by)| matches!(by, nori_sync::Signed::Guest { signed, .. } if signed.session == seal.session()) && matches!(nori_pack::from_slice(said), Ok(JamSaid::Hello { .. }))),
         _ => None,
     }));
     eventually(&relay, "the phone lets go", || !phone.core.session.settings.has_app_value(HOSTED));
@@ -6487,7 +6497,7 @@ fn greetings(relay: &Relay, link: &str, lost: &'static [usize]) -> Arc<Mutex<Vec
     let heard = said.clone();
     relay.sync.lose(move |p| {
         let Some((plain, nori_sync::Signed::Host(by))) = seal.open(p) else { return false };
-        if !matches!(rmp_serde::from_slice(&plain), Ok(JamSaid::Here)) { return false }
+        if !matches!(nori_pack::from_slice(&plain), Ok(JamSaid::Here)) { return false }
         let mut heard = heard.lock();
         heard.push(by.seq >> 48);
         lost.contains(&(heard.len() - 1))
@@ -6556,7 +6566,7 @@ fn written(d: &Device) -> Option<u64> {
     }
     let db = d.core.session.settings.app_db().unwrap();
     let kept: Vec<u8> = db.lock().query_row("SELECT value FROM app_kv WHERE key='hostedJam'", [], |r| r.get(0)).ok()?;
-    rmp_serde::from_slice::<Saved>(&kept).ok().map(|s| s.kept.generation)
+    nori_pack::from_slice::<Saved>(&kept).ok().map(|s| s.kept.generation)
 }
 
 /// A device that takes a jam writes so before it enters the jam's room.
@@ -8218,7 +8228,7 @@ impl Intruder {
     /// that open with the keys it was told among it.
     fn read(&self) -> Vec<JamSaid> {
         let words: Vec<_> = self.heard().iter().filter_map(|(_, p)| self.seal.open(p)).map(|(plain, _)| {
-            let mut reader = rmp_serde::Deserializer::from_read_ref(&plain);
+            let mut reader = nori_pack::Deserializer::new(&plain);
             let said: JamSaid = serde::Deserialize::deserialize(&mut reader).unwrap();
             let tail: &[u8] = if matches!(said, JamSaid::Members { .. }) { serde::Deserialize::deserialize(&mut reader).unwrap() } else { &[] };
             (said, tail.to_vec())
@@ -8254,7 +8264,7 @@ impl Intruder {
 
     /// Says `said` signed with `guest`'s key, as member `me`, in the host's session now.
     fn tell_as(&self, guest: &nori_sync::JamGuest, me: u32, said: JamSaid) {
-        self.say(None, self.seal.seal_guest(&rmp_serde::to_vec_named(&said).unwrap(), me, guest, self.session()));
+        self.say(None, self.seal.seal_guest(&nori_pack::to_vec_named(&said).unwrap(), me, guest, self.session()));
     }
 
     /// The host's session, from the newest of its words heard.
@@ -8287,7 +8297,7 @@ fn tapped(relay: &Relay) -> Arc<Mutex<Vec<Vec<u8>>>> {
 fn hellos(link: &str, payloads: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let Some(nori_core::remote::Invite::Sync { key, host, .. }) = nori_core::remote::parse_invite(link) else { panic!("not a sync jam") };
     let seal = nori_sync::JamSeal::joining(&key, &host).unwrap();
-    payloads.iter().filter(|p| seal.open(p).is_some_and(|(plain, signed)| matches!(signed, nori_sync::Signed::Guest { .. }) && matches!(rmp_serde::from_slice(&plain), Ok(JamSaid::Hello { .. })))).cloned().collect()
+    payloads.iter().filter(|p| seal.open(p).is_some_and(|(plain, signed)| matches!(signed, nori_sync::Signed::Guest { .. }) && matches!(nori_pack::from_slice(&plain), Ok(JamSaid::Hello { .. })))).cloned().collect()
 }
 
 /// The songs the device's player was told to add, since last asked.
@@ -8370,7 +8380,7 @@ fn a_guest_whose_key_was_lost_asks_for_it_again() {
     let heard = asked.clone();
     relay.sync.lose(move |p| match seal.open(p) {
         Some((plain, _)) => {
-            if matches!(rmp_serde::from_slice(&plain), Ok(JamSaid::NoKey)) {
+            if matches!(nori_pack::from_slice(&plain), Ok(JamSaid::NoKey)) {
                 heard.store(true, Ordering::Relaxed);
             }
             false
@@ -8473,7 +8483,7 @@ fn a_hosts_word_said_again_by_another_is_dropped() {
     assert_eq!(gus.remote.jam_view().and_then(|v| v.queue?.index), Some(1), "not rolled back");
     gus.remote.clone().jam_act(Op::Request { song: Song { id: "s5".into(), ..Default::default() } });
     host.until("Gus's request reaches the host", |r| r.jam_view().filter(|v| v.pending.len() == 1));
-    let commands = mallory.heard().iter().filter(|(_, p)| mallory.seal.open(p).is_some_and(|(plain, _)| matches!(rmp_serde::from_slice(&plain), Ok(JamSaid::Command { .. })))).count();
+    let commands = mallory.heard().iter().filter(|(_, p)| mallory.seal.open(p).is_some_and(|(plain, _)| matches!(nori_pack::from_slice(&plain), Ok(JamSaid::Command { .. })))).count();
     assert_eq!(commands, 0, "Gus's way to the host stays the host's");
     relay.close();
 }

@@ -180,7 +180,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
         run: |
-          workspace=(--workspace --exclude nori-desktop --exclude nori-desktop-ui)
+          workspace=(--workspace --exclude nori-desktop --exclude nori-desktop-ui --exclude nori-glsl)
           if [[ $SHARDS -gt 1 ]]; then
             export NORI_TESTED="$HOME/tested.json" NORI_TEST_SHARD="$SHARD"
           fi
@@ -271,7 +271,7 @@ jobs:
           NORI_DESKTOP="$RUNNER_TEMP/nori-desktop" .github/actions/background.sh start sessions tools/desktop-window-check.sh
       - env:
           TMPDIR: /dev/shm
-        run: .github/actions/nextest.sh --config "$FONTCONFIG_LINKS" -p nori-desktop --no-tests=pass
+        run: .github/actions/nextest.sh --config "$FONTCONFIG_LINKS" -p nori-desktop -p nori-desktop-ui --no-tests=pass
       - name: Check window controls, background playback and touchpad scrolling
         if: ${{ !cancelled() && steps.sessions.outcome == 'success' }}
         run: .github/actions/background.sh wait sessions
@@ -342,7 +342,7 @@ jobs:
       # These tests cover Windows integration. The audio and image suites run optimized on Linux.
       - run: |
           flags=()
-          for crate in nori-player nori-engine nori-lyrics nori-covers nori-automix nori-look; do
+          for crate in nori-audio nori-decode nori-mix nori-player nori-engine nori-lyrics nori-covers nori-automix nori-look; do
             flags+=(--config "profile.test.package.$crate.opt-level=0")
           done
           # Keep one feature set for the windows crate.

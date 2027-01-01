@@ -70,8 +70,7 @@ impl Core {
     fn rows_waiting(&self, id: &str) -> rusqlite::Result<Vec<RowEdit>> {
         let c = self.db.lock();
         let mut st = c.prepare_cached("SELECT params FROM pending WHERE server=sid() AND playlist=?1 ORDER BY rowid")?;
-        let rows = st.query_map([id], |r| crate::db::unpack(r, 0))?;
-        crate::db::decoded(rows, "queued playlist edits")
+        crate::db::read_rows(&mut st, [id], "queued playlist edits", &mut |r| crate::db::unpack(r, 0))
     }
 
     /// A list of playlist `id`'s rows with the edits made here that its server has not taken yet; whether

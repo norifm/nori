@@ -47,10 +47,17 @@ Linked into the Rust core (crates/core and the crates under it; every client unl
     Source Project, Apache-2.0; ported to Rust
   zune-jpeg, jpeg-decoder, png, image-webp, gif (cover art, crates/covers) — MIT (dual-licensed MIT or
     Apache-2.0; zune-jpeg also Zlib)
+  jpeg-encoder (small copies of artwork, crates/core; not the web) — Volker Ströbel, MIT or Apache-2.0, and IJG:
+    this software is based in part on the work of the Independent JPEG Group
   yaml-rust2, roxmltree, miniz_oxide, futures-util (lyrics, crates/lyrics) — MIT (dual-licensed MIT or
     Apache-2.0; miniz_oxide also Zlib)
   rqrr (a pairing QR code read from the camera; not the web) — WanzenBug and the rqrr contributors, MIT or
     Apache-2.0; quirc, which it ports, Copyright (C) 2010-2012 Daniel Beer, ISC
+  Direct connections between Jam listeners (crates/peer, native clients)
+    str0m, str0m-proto, str0m-rust-crypto and dimpl — Copyright 2022 Martin Algesten, MIT or Apache-2.0
+    sctp-proto — Copyright (c) 2021-2026 WebRTC.rs, Copyright (c) 2026 Martin Algesten, MIT or Apache-2.0
+    stun-types — Copyright (C) 2020 Matthew Waters, MIT or Apache-2.0
+    if-addrs — Copyright 2018 MaidSafe.net limited, Copyright 2020 messense, MIT or BSD-3-Clause
   aes, cbc, des, rc2 (a profile's client certificate, crates/cert; not the web) — RustCrypto Developers,
     MIT or Apache-2.0
   rustls, ring, webpki-roots (TLS; not the web) — MIT or Apache-2.0; rustls also ISC; ring Apache-2.0 and
@@ -82,15 +89,13 @@ The desktop client (crates/desktop, crates/desktop-ui, nori-desktop; not part of
   winit, glutin — the winit contributors, Kirill Chibisov; Apache-2.0
   arboard — Copyright (c) 2022 The Arboard contributors, MIT or Apache-2.0
   smithay-clipboard — Copyright (c) 2018 Lucas Timmins & Victor Berger, MIT
-  OpenH264 (a plugin's moving cover, built from source) — Copyright (c) 2013, Cisco Systems, BSD-2-Clause
-    (full text: android/app/src/main/assets/licences/BSD-2-Clause.txt); the openh264 crate — Ralf Biedert,
-    BSD-2-Clause
+  rust_h264 (a plugin's moving cover) — Copyright (c) 2025 roticv, MIT or Apache-2.0
   x11rb, muda (macOS's menu bar) — MIT or Apache-2.0; objc2 — MIT
 
 The terminal client (crates/cli, nori-cli; not part of the Android app)
   ratatui, ratatui-image, crossterm — The Ratatui developers, Benjamin Große, Timon Post; MIT
-  image, icy_sixel, rand, unicode-width, base64-simd (covers drawn in the terminal) — MIT (dual-licensed
-    MIT or Apache-2.0 where the crate offers both)
+  icy_sixel, base64, png, unicode-width, and scaling code from image (covers drawn in the terminal,
+    vendor/ratatui-image) — MIT (dual-licensed MIT or Apache-2.0 where the crate offers both)
 
 The desktop and terminal clients' devices and sign-in (not part of the Android app)
   cpal, alsa (the sound card, crates/output-cpal) — Apache-2.0 (alsa also MIT)

@@ -514,7 +514,7 @@ impl Draw {
 
 impl Glass {
     fn new(d: &wgpu::Device, q: &wgpu::Queue) -> Glass {
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("glass"), source: wgpu::ShaderSource::Wgsl(include_str!("../glass.wgsl").into()) });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("glass"), source: wgpu::ShaderSource::Wgsl(include_str!("../../../glsl/glass.wgsl").into()) });
         let tex = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,

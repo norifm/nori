@@ -108,6 +108,7 @@ svg = [
     "i-slint-common/svg-text",
 ]
 system-tray = [
+    "dep:image",
     "dep:ksni",
     "dep:async-channel",
     "ksni/async-io",
@@ -440,15 +441,6 @@ optional = true
 version = "0.8.0"
 features = ["gettext-system"]
 optional = true
-
-[target.'cfg(target_os = "macos")'.dependencies.image]
-version = "0.25.10"
-features = [
-    "png",
-    "jpeg",
-    "png",
-]
-default-features = false
 
 [target.'cfg(target_os = "macos")'.dependencies.objc2]
 version = "0.6.3"

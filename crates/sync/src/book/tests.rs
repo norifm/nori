@@ -108,13 +108,14 @@ fn files_and_groups_without_sign_ins_match_on_the_phone_and_web() {
     assert_eq!(first.profiles.len(), 2);
     assert_eq!(first, web.book.state(), "matching profiles must not trigger another exchange on reconnect");
     for r in &mut native.book.records {
+        let mut old = serde_json::to_value(&r.shared).unwrap();
         for key in ["user", "password", "apiKey"] {
-            assert!(!r.shared.profile.contains_key(key));
+            assert!(old["profile"].get(key).is_none());
             // An earlier native client stored empty fields on its side.
-            r.shared.profile.insert(key.into(), "".into());
+            old["profile"][key] = "".into();
         }
-        // And sent whether the profile uses Wi-Fi only.
-        r.shared.profile.insert("wifiOnly".into(), false.into());
+        old["profile"]["wifiOnly"] = false.into();
+        r.shared = serde_json::from_value(old).unwrap();
     }
     assert!(native.say().is_empty(), "upgrading is not a profile edit");
     assert_eq!(native.book.state(), first);
@@ -565,13 +566,13 @@ fn a_newer_nori_s_parts_of_a_profile_travel_unchanged() {
     let (mut a, mut b) = (Device::new("a", vec![named("Home", "https://home.example")]), Device::new("b", vec![]));
     a.meet(&mut b);
     let mut newer = a.book.state();
-    newer.profiles[0].profile.insert("lyricsAccount".into(), "x".into());
+    newer.profiles[0].profile.newer.insert("lyricsAccount".into(), "x".into());
     newer.profiles[0].newer.insert("mood".into(), "calm".into());
     newer.profiles[0].stamp.n += 1;
     b.hear(newer);
     b.edit("Home", |s| s.name = "Renamed".into());
     let sent = b.say();
-    assert_eq!((sent.profiles[0].profile["lyricsAccount"].as_str(), sent.profiles[0].newer["mood"].as_str()), (Some("x"), Some("calm")));
+    assert_eq!((sent.profiles[0].profile.newer["lyricsAccount"].as_str(), sent.profiles[0].newer["mood"].as_str()), (Some("x"), Some("calm")));
 }
 
 #[test]
@@ -816,7 +817,7 @@ fn a_group_names_its_members_by_each_device_s_own_ids() {
     let (mut a, mut b) = (Device::new("a", vec![group, named("Home", "https://home.example")]), Device::new("b", vec![]));
     let first = a.say();
     let home = a.sync_id("Home");
-    assert!(first.profiles.iter().any(|p| p.profile.get("members") == Some(&serde_json::json!([home]))), "a names the member by its sync identity: {first:?}");
+    assert!(first.profiles.iter().any(|p| p.profile.members == [home.as_str()]), "a names the member by its sync identity: {first:?}");
     let (groups, rest): (Vec<Shared>, Vec<Shared>) = first.profiles.into_iter().partition(|p| p.kind() == ServerKind::Group);
     b.hear(Changes { profiles: groups, order: first.order, ..Default::default() });
     b.hear(Changes { profiles: rest, ..Default::default() });
@@ -1039,7 +1040,7 @@ fn an_older_identity_and_a_newer_login_stay_one_on_replay_and_upgrade() {
     // Simulate a book saved before the fix, where the winner's origin was overwritten
     // and the exact same edit was inserted again under the losing sync ID.
     a.book.records[0].shared.origin = Some("b".into());
-    a.book.add(newer.profiles[0].clone(), &mut a.servers, &a.here);
+    a.book.add(newer.profiles[0].clone(), newer.profiles[0].server(None, ""), &mut a.servers, &a.here);
     assert_eq!(a.servers.len(), 2);
     a.book.resume(&mut a.servers, &a.here, a.by, a.now_ms);
     assert_eq!(a.ids(), ["a"]);
@@ -1133,7 +1134,7 @@ fn a_browser_calls_a_plugin_profile_as_the_phone_does() {
     assert_eq!(nori_settings::settings::plugin_called(web.servers[0].clone()).as_deref(), Some("YouTube Music"));
     // Synced before names traveled, by both.
     for d in [&mut native, &mut web] {
-        d.book.records[0].shared.profile.remove("providerName");
+        d.book.records[0].shared.profile.provider_name = None;
         d.servers[0].provider_name = None;
     }
     web.meet(&mut native);
@@ -1185,7 +1186,7 @@ fn two_names_for_one_plugin_settle_on_one() {
     let mut b = Device::new("b", vec![]);
     a.meet(&mut b);
     for (d, name) in [(&mut a, "YouTube"), (&mut b, "YouTube Music")] {
-        d.book.records[0].shared.profile.insert("providerName".into(), name.into());
+        d.book.records[0].shared.profile.provider_name = Some(name.into());
     }
     a.meet(&mut b);
     assert_eq!(a.servers[0].provider_name.as_deref(), Some("YouTube Music"));

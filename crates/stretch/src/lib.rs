@@ -17,6 +17,8 @@
 mod fft;
 mod stft;
 
+pub use fft::FftPlanner;
+
 use rustfft::num_complex::Complex32;
 
 use stft::Stft;

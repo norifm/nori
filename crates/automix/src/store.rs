@@ -1,7 +1,7 @@
 //! The `track_analysis` and `vocal_curve` tables, and the streaming analyser that feeds them.
 
 use nori_model::{BarProfile, Beat, Edge, TrackAnalysis, VocalSpan};
-use nori_player::automix::vocal::VocalCurve;
+use nori_mix::automix::vocal::VocalCurve;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use std::sync::LazyLock;
 

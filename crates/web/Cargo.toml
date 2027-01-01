@@ -33,7 +33,7 @@ parking_lot = { workspace = true, optional = true }
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-rmp-serde.workspace = true
+nori-pack = { path = "../pack" }
 # The databases in the origin's private file system (rusqlite's SQLite is sqlite-wasm-rs's on wasm).
 sqlite-wasm-rs = "0.5"
 sqlite-wasm-vfs = "0.2"

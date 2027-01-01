@@ -15,8 +15,7 @@ impl Core {
         let listed: Vec<(String, String, i64)> = {
             let c = self.db.lock();
             let mut st = c.prepare_cached("SELECT id, name, changed_ms FROM mixed_playlists WHERE server=sid() ORDER BY changed_ms DESC, id")?;
-            let listed = crate::db::decoded(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?, "nori's playlists")?;
-            listed
+            crate::db::read_rows(&mut st, [], "nori's playlists", &mut |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         };
         let mut out = Vec::with_capacity(listed.len());
         for (id, name, changed_ms) in listed {
@@ -114,8 +113,7 @@ impl Core {
         let c = self.db.lock();
         let keys = || {
             let mut st = c.prepare_cached("SELECT source, song_id FROM mixed_playlist_songs WHERE server=sid() AND playlist=?1 AND song_id IS NOT NULL ORDER BY at")?;
-            let rows = st.query_map([id], |r| db::key_of(r, 0))?;
-            db::decoded(rows, "mixed playlist keys")
+            crate::db::read_rows(&mut st, [id], "mixed playlist keys", &mut |r| db::key_of(r, 0))
         };
         keys().unwrap_or_default()
     }

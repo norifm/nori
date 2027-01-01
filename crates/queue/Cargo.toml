@@ -29,7 +29,8 @@ nori-net = { path = "../net" }
 nori-library = { path = "../library" }
 nori-automix = { path = "../automix" }
 nori-settings = { path = "../settings" }
-nori-player = { path = "../player" }
+nori-audio = { path = "../audio" }
+nori-mix = { path = "../mix" }
 # A plugin's season is checked for contrast.
 nori-look = { path = "../look" }
 

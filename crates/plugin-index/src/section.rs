@@ -288,17 +288,8 @@ impl Section {
     }
 }
 
-/// The first custom section `name` in `wasm`, a component's nested modules included.
-pub fn custom_section(wasm: &[u8], name: &str) -> Option<Vec<u8>> {
-    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
-        if let Ok(wasmparser::Payload::CustomSection(c)) = payload {
-            if c.name() == name {
-                return Some(c.data().to_vec());
-            }
-        }
-    }
-    None
-}
+mod wasm;
+pub use wasm::{custom_section, custom_section_bytes};
 
 /// A strings file: one `key = "text"` per line (TOML's basic strings and comments); any other line is
 /// skipped.

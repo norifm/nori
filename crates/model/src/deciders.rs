@@ -6,8 +6,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
-pub use nori_player::focus::{Focus, FocusAct};
-use nori_player::outputs::OutputPort;
+pub use nori_audio::focus::{Focus, FocusAct};
+use nori_audio::outputs::OutputPort;
 
 use crate::Song;
 

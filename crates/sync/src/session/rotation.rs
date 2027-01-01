@@ -34,14 +34,14 @@ pub(super) struct Rotation {
     change: Transition,
     keys: BTreeMap<String, String>,
     names: BTreeMap<String, String>,
-    #[serde(deserialize_with = "read_boxes")]
+    #[serde(serialize_with = "nori_pack::binary::map", deserialize_with = "read_boxes")]
     boxes: BTreeMap<String, Vec<u8>>,
 }
 
 /// Retired rooms are immutable. Devices returning after an upgrade may still find a JSON handoff.
 fn read_boxes<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<BTreeMap<String, Vec<u8>>, D::Error> {
     if !reader.is_human_readable() {
-        return BTreeMap::deserialize(reader);
+        return nori_pack::binary::read_map(reader);
     }
     let old = BTreeMap::<String, String>::deserialize(reader)?;
     // A damaged box must still count in the roster, but can never open for its recipient.
@@ -86,7 +86,7 @@ impl Rotation {
             self.boxes.insert(device.clone(), sealed);
         }
         let mut plain = Vec::new();
-        self.serialize(&mut rmp_serde::Serializer::new(&mut plain).with_struct_map().with_bytes(rmp_serde::config::BytesMode::ForceIterables)).ok()?;
+        nori_pack::write_named(&mut plain, &self).ok()?;
         let blob = group.key.seal(Sealed::Rotation, &plain);
         (blob.len() <= PAYLOAD_MOST).then_some(blob)
     }

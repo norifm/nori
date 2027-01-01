@@ -7,17 +7,17 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
 
 use nori_model::{alog, ItemKey};
-use nori_player::automix::analysis::Analyzer;
-use nori_player::automix::beats::{needs_end, MixEnd};
-use nori_player::automix::flow;
-use nori_player::automix::plan::{matches_duration, sung_opening, tempo_limit};
+use nori_mix::automix::analysis::Analyzer;
+use nori_mix::automix::beats::{needs_end, MixEnd};
+use nori_mix::automix::flow;
+use nori_mix::automix::plan::{matches_duration, sung_opening, tempo_limit};
 #[cfg(test)]
-use nori_player::automix::ANALYSIS_VERSION;
-use nori_player::engine::{Plan, Planning};
-use nori_player::played::{differing, Answer, Change, Changed, Offers, Record, Step, Trace};
-use nori_player::transitions::{engine_plan, pick, plans, plans_telling, whole_song, Parting, Skip, TransitionPrefs, WindowSong};
-pub use nori_player::types::TransitionKind;
-use nori_player::types::{AutoMixSettings, MixStyle, TrackAnalysis, TransitionPlan};
+use nori_mix::automix::ANALYSIS_VERSION;
+use nori_mix::transitions::{Plan, Planning};
+use nori_mix::played::{differing, Answer, Change, Changed, Offers, Record, Step, Trace};
+use nori_mix::transitions::{engine_plan, pick, plans, plans_telling, whole_song, Parting, Skip, TransitionPrefs, WindowSong};
+pub use nori_audio::types::TransitionKind;
+use nori_audio::types::{AutoMixSettings, MixStyle, TrackAnalysis, TransitionPlan};
 use parking_lot::Mutex;
 
 use super::mixing::{adopt, refined, Mixing};
@@ -229,7 +229,7 @@ impl Planner {
     }
 
     pub fn with_durations(db: Arc<nori_db::Profile>, read_settings: ReadSettings, read_duration: ReadDuration) -> Arc<Planner> {
-        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, read_duration, worker: OnceLock::new(), planning: OnceLock::new(), planned: Mutex::new(None), measures: AtomicBool::new(true), beats_read: AtomicBool::new(nori_player::automix::beats::AVAILABLE), changed: Default::default(), tracing: AtomicBool::new(false), mixing: Mutex::new(None), worked: Mutex::new(Vec::new()) })
+        Arc::new(Planner { state: Mutex::new(State::new()), db, read_settings, read_duration, worker: OnceLock::new(), planning: OnceLock::new(), planned: Mutex::new(None), measures: AtomicBool::new(true), beats_read: AtomicBool::new(nori_mix::automix::beats::AVAILABLE), changed: Default::default(), tracing: AtomicBool::new(false), mixing: Mutex::new(None), worked: Mutex::new(Vec::new()) })
     }
 
     /// Where plugins answer for AutoMix from now on.
@@ -271,7 +271,7 @@ impl Planner {
 
     /// Song `song`'s `track` as plugins refine nori's analysis of it; as it is when none does, or what
     /// one gives doesn't hold.
-    pub fn refined(&self, song: &ItemKey, track: nori_player::types::TrackAnalysis) -> nori_player::types::TrackAnalysis {
+    pub fn refined(&self, song: &ItemKey, track: nori_audio::types::TrackAnalysis) -> nori_audio::types::TrackAnalysis {
         let Some(m) = self.mixing.lock().clone() else { return track };
         match m.refine(song, &track).and_then(|r| refined(&track, &r)) {
             Some(t) => {
@@ -612,7 +612,7 @@ impl Planner {
     }
 
     /// Song `id`'s analysis with its lyrics' timings, from its source's rows.
-    pub fn analysis(&self, id: &ItemKey) -> Option<nori_player::types::TrackAnalysis> {
+    pub fn analysis(&self, id: &ItemKey) -> Option<nori_audio::types::TrackAnalysis> {
         let expected_ms = self.state.lock().duration_of(id);
         let db = self.db.rows(&id.source)?;
         let c = db.lock();
@@ -641,15 +641,15 @@ impl Planner {
     /// Recheck the proposed texture match at the playback cue.
     pub fn clear_pickup(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard)) -> bool {
         let s = AutoMixSettings { out_tag_bpm: song.0.tag_bpm, in_tag_bpm: next.0.tag_bpm, ..s.clone() };
-        nori_player::automix::plan::clear_pickup(&song.1.track, &next.1.track, song.0.duration_ms, next.0.duration_ms, &s)
+        nori_mix::automix::plan::clear_pickup(&song.1.track, &next.1.track, song.0.duration_ms, next.0.duration_ms, &s)
     }
 
     /// Reuse the playback clocks, including any last correction that
     /// the cheaper shortlist did not attempt.
-    pub fn performance(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard)) -> Option<nori_player::automix::plan::Performance> {
+    pub fn performance(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard)) -> Option<nori_mix::automix::plan::Performance> {
         if song.0.radio || next.0.radio { return None; }
         let s = AutoMixSettings { out_tag_bpm: song.0.tag_bpm, in_tag_bpm: next.0.tag_bpm, ..s.clone() };
-        nori_player::automix::plan::Performance::of(&song.1.track, &next.1.track, song.0.duration_ms, next.0.duration_ms, &s)
+        nori_mix::automix::plan::Performance::of(&song.1.track, &next.1.track, song.0.duration_ms, next.0.duration_ms, &s)
     }
 
     /// What the mix of `next` in over the end of `song` is worth (`plan::worth`); None without a reliable score.
@@ -657,10 +657,10 @@ impl Planner {
         self.assess(s, song, next).score()
     }
 
-    pub fn assess(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard)) -> nori_player::automix::plan::Assessment {
+    pub fn assess(&self, s: &AutoMixSettings, song: (&WindowSong, &Heard), next: (&WindowSong, &Heard)) -> nori_mix::automix::plan::Assessment {
         if song.0.radio || next.0.radio { return Default::default(); }
         let s = AutoMixSettings { out_tag_bpm: song.0.tag_bpm, in_tag_bpm: next.0.tag_bpm, ..s.clone() };
-        nori_player::automix::plan::assess(&song.1.track, &next.1.track, song.0.duration_ms, next.0.duration_ms, &s)
+        nori_mix::automix::plan::assess(&song.1.track, &next.1.track, song.0.duration_ms, next.0.duration_ms, &s)
     }
 
     /// Window songs the queue knows no length of (a YouTube feed's) take the length their analysis
@@ -811,7 +811,7 @@ impl Planner {
             a.bpm,
             a.bpm_confidence,
             a.stability,
-            nori_player::automix::structure::camelot_name(a.key),
+            nori_mix::automix::structure::camelot_name(a.key),
             a.duration_ms,
             expected_ms,
             f.frames,
@@ -881,8 +881,8 @@ mod tests {
 
     #[test]
     fn heard_measure_keeps_model_grid() {
-        use nori_player::automix::beats::GRID_NEURAL;
-        use nori_player::automix::synth::Synth;
+        use nori_mix::automix::beats::GRID_NEURAL;
+        use nori_mix::automix::synth::Synth;
         let db = std::sync::Arc::new(Mutex::new(nori_db::open("", "t").unwrap()));
         let profile = Arc::new(nori_db::Profile::default());
         profile.set(&db);
@@ -901,7 +901,7 @@ mod tests {
 
     #[test]
     fn a_late_playback_measurement_cannot_replace_a_song_outside_the_window() {
-        use nori_player::automix::synth::Synth;
+        use nori_mix::automix::synth::Synth;
         let db = Arc::new(Mutex::new(nori_db::open("", "t").unwrap()));
         let profile = Arc::new(nori_db::Profile::default());
         profile.set(&db);
@@ -966,7 +966,7 @@ mod tests {
     /// One id in two sources is two songs: each is read and stored in its own source's rows.
     #[test]
     fn analyses_stay_in_their_sources_rows() {
-        use nori_player::automix::synth::Synth;
+        use nori_mix::automix::synth::Synth;
         let (own, other) = (Arc::new(Mutex::new(nori_db::open("", "home").unwrap())), Arc::new(Mutex::new(nori_db::open("", "nd2").unwrap())));
         let (profile, source) = (Arc::new(nori_db::Profile::default()), nori_db::Profile::default());
         profile.set(&own);
@@ -1022,7 +1022,7 @@ mod tests {
     #[test]
     fn a_trace_tells_what_a_plugin_made_of_each_plan() {
         use crate::mixing::{Proposal, Proposed, Refined};
-        use nori_player::engine::StreamId;
+        use nori_audio::heard::StreamId;
 
         struct Shorter(AtomicBool);
         impl Mixing for Shorter {
@@ -1143,7 +1143,7 @@ mod tests {
     #[test]
     fn a_handed_mix_only_applies_to_the_copy_that_was_playing() {
         let (planner, _, _db) = crossfading();
-        let mix = nori_player::automix::plan::plan(None, None, 200_000, 200_000, &Default::default());
+        let mix = nori_mix::automix::plan::plan(None, None, 200_000, 200_000, &Default::default());
         planner.handed(&k("a"), &k("a"), &mix);
         planner.transition_window(vec![song("a", 200_000), song("a", 200_000), song("b", 200_000)], vec![7, 8, 9], false);
         let first = planner.plan_for(&k("a"), 7).unwrap();
@@ -1159,7 +1159,7 @@ mod tests {
         let (planner, _, _db) = crossfading();
         // The sending device fades for three seconds. Here a new pair gets six.
         let remote = AutoMixSettings { max_transition_s: 3.0, ..Default::default() };
-        let mix = nori_player::automix::plan::plan(None, None, 200_000, 200_000, &remote);
+        let mix = nori_mix::automix::plan::plan(None, None, 200_000, 200_000, &remote);
         assert_eq!(mix.duration_ms, 3_000);
         planner.handed(&k("a"), &k("b"), &mix);
         planner.transition_window(vec![song("a", 200_000), song("b", 200_000)], vec![7, 8], false);
@@ -1215,7 +1215,7 @@ mod tests {
     /// Only a song heard whole, and at least 30 s of it, is stored.
     #[test]
     fn stores_only_whole_songs() {
-        use nori_player::automix::synth::Synth;
+        use nori_mix::automix::synth::Synth;
         for (secs, window_ms, stored) in [(60.0, 60_000, true), (60.0, 0, true), (60.0, 200_000, false), (20.0, 20_000, false)] {
             let (planner, _, db) = crossfading();
             planner.transition_window(vec![song("s", window_ms)], vec![1], false);
@@ -1231,7 +1231,7 @@ mod tests {
     /// Songs the queue knows no length of (a YouTube feed's) mix at the length their analysis measured.
     #[test]
     fn unknown_lengths_mix_at_the_measured_ones() {
-        use nori_player::automix::synth::Synth;
+        use nori_mix::automix::synth::Synth;
         let db = Arc::new(Mutex::new(nori_db::open("", "t").unwrap()));
         let profile = Arc::new(nori_db::Profile::default());
         profile.set(&db);
@@ -1255,8 +1255,8 @@ mod tests {
     /// model that can't be had.
     #[test]
     fn a_plan_awaits_what_is_still_to_be_read() {
-        use nori_player::automix::beats::GRID_CHECKED;
-        use nori_player::automix::synth::Synth;
+        use nori_mix::automix::beats::GRID_CHECKED;
+        use nori_mix::automix::synth::Synth;
         let db = Arc::new(Mutex::new(nori_db::open("", "t").unwrap()));
         let profile = Arc::new(nori_db::Profile::default());
         profile.set(&db);
@@ -1289,7 +1289,7 @@ mod tests {
     /// What the player says of an ending holds for its queue entry alone, until it says otherwise.
     #[test]
     fn an_ending_without_its_singer_is_planned_by_the_players_word() {
-        use nori_player::types::{Edge, MixStyle};
+        use nori_audio::types::{Edge, MixStyle};
         let db = Arc::new(Mutex::new(nori_db::open("", "t").unwrap()));
         let profile = Arc::new(nori_db::Profile::default());
         profile.set(&db);
@@ -1339,7 +1339,7 @@ mod tests {
 
     #[test]
     fn a_wash_keeps_the_fraction_missing_from_the_queue() {
-        use nori_player::types::{Edge, MixStyle};
+        use nori_audio::types::{Edge, MixStyle};
         let db = Arc::new(Mutex::new(nori_db::open("", "t").unwrap()));
         let profile = Arc::new(nori_db::Profile::default());
         profile.set(&db);

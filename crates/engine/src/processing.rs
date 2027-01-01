@@ -221,7 +221,7 @@ impl Analyses {
             let Some(id) = next else { break };
             let Some(client) = self.client() else { continue };
             if client.core().transfers().with(|t| t.waits(&id, Work::Lyrics)) {
-                nori_core::transport::block_on(client.lyrics_for_download(id));
+                client.blocking_lyrics_for_download(id);
             }
         }
         self.read_back.lyrics_ended.notify_all();

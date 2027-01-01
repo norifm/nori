@@ -21,7 +21,7 @@ impl Core {
             db::ItemKind::Album as i64,
             db::ItemKind::Song as i64
         ))?;
-        let keys = db::decoded(q.query_map([], |r| db::key_of(r, 0))?, "live albums' songs")?;
+        let keys = crate::db::read_rows(&mut q, [], "live albums' songs", &mut |r| db::key_of(r, 0))?;
         Ok(keys)
     }
 }
@@ -32,7 +32,7 @@ impl Core {
     pub fn mix_excluded_songs(&self) -> Result<Vec<ItemKey>> {
         let c = self.db.lock();
         let mut q = c.prepare_cached(&format!("SELECT nullif(server, sid()), song_id FROM mix_excluded WHERE server {}", db::IN_PROFILE))?;
-        let keys = db::decoded(q.query_map([], |r| db::key_of(r, 0))?, "mix exclusions")?;
+        let keys = crate::db::read_rows(&mut q, [], "mix exclusions", &mut |r| db::key_of(r, 0))?;
         Ok(keys)
     }
 

@@ -21,11 +21,11 @@ use std::sync::{Arc, Weak};
 
 use futures_util::future::select;
 use nori_remote::jam::GuestSource;
+use nori_remote::wire::packed::{jam_message, write_message};
 use nori_remote::wire::{self, DeviceState, HostPage, HostRead, HostSource, JamMusic, JamSaid, Member, Op, Refusal, Room, Shared, SharedSong};
 use nori_remote::Invite;
 use nori_sync::{GuestLock, JamEpoch, JamGuest, JamHeard, JamRoom, JamSeal, JamSession, Signed};
 use nori_time::Duration;
-use serde::Deserialize;
 
 use super::{kept_jam, note, songs_of_guest_state, GuestJam, Hosted, JamError, Remote, Via};
 use crate::client::NetResult;
@@ -99,50 +99,8 @@ const PAGE_PART: usize = nori_sync::JAM_MOST - 1024;
 const PAGE_LIMIT: usize = 2 * 1024 * 1024;
 const PENDING_LIMIT: usize = 8;
 
-/// A borrowing decoder doesn't expose its position. Only EOF before the next marker means
-/// the value consumed the whole input, even if a trailing value is itself malformed.
-fn at_end<'de>(reader: impl serde::Deserializer<'de, Error = rmp_serde::decode::Error>) -> bool {
-    u8::deserialize(reader).is_err_and(|e| ended(&e))
-}
-
-fn ended(e: &rmp_serde::decode::Error) -> bool {
-    matches!(e, rmp_serde::decode::Error::InvalidMarkerRead(e) if e.kind() == std::io::ErrorKind::UnexpectedEof)
-}
-
-/// Named fields let a message omit defaults. Only state, page fragments, peer offers and grants have a binary tail.
-fn write_message(said: &JamSaid, tail: &[u8]) -> Option<Vec<u8>> {
-    let mut plain = Vec::with_capacity(128 + tail.len());
-    rmp_serde::encode::write_named(&mut plain, said).ok()?;
-    if !tail.is_empty() {
-        serde::Serializer::serialize_bytes(&mut rmp_serde::Serializer::new(&mut plain), tail).ok()?;
-    }
-    Some(plain)
-}
-
-fn jam_message(plain: &[u8]) -> Option<(JamSaid, &[u8])> {
-    let mut reader = rmp_serde::Deserializer::from_read_ref(plain);
-    reader.set_max_depth(64);
-    let said = JamSaid::deserialize(&mut reader).ok()?;
-    let tail: &[u8] = match said {
-        JamSaid::Members { .. } | JamSaid::PagePart { .. } | JamSaid::PeerOffer { .. } => <&[u8]>::deserialize(&mut reader).ok().filter(|b| !b.is_empty())?,
-        // Without bytes, the host refused.
-        JamSaid::Audio { .. } | JamSaid::Account { .. } => match <&[u8]>::deserialize(&mut reader) {
-            Ok(tail) => tail,
-            Err(e) => return ended(&e).then_some((said, &[])),
-        },
-        _ => &[],
-    };
-    at_end(&mut reader).then_some((said, tail))
-}
-
 fn read_page(bytes: &[u8]) -> NetResult<HostPage> {
-    let mut reader = rmp_serde::Deserializer::from_read_ref(bytes);
-    reader.set_max_depth(64);
-    let page = HostPage::deserialize(&mut reader).map_err(|e| NetError::Parse { reason: e.to_string() })?;
-    if !at_end(&mut reader) {
-        return Err(NetError::Parse { reason: "trailing bytes in jam page".into() });
-    }
-    Ok(page)
+    wire::packed::read_page(bytes).map_err(|reason| NetError::Parse { reason })
 }
 
 struct PendingPage {
@@ -1752,13 +1710,10 @@ impl Remote {
     #[cfg(target_arch = "wasm32")]
     fn tell_door_key(&self, _: u32, _: String) {}
 
-    /// Small replies fit in one message. Large ones travel in individually sealed frames.
+    /// Serialize once before taking the room lock. A single fragment also goes through the
+    /// existing page reader, so the guest can decode it outside the lock.
     fn send_page(&self, room: &Arc<dyn JamRoom>, from: u32, to: String, id: u64, page: Option<HostPage>) {
-        let bytes = page.as_ref().and_then(|p| {
-            let mut bytes = Vec::with_capacity(128);
-            rmp_serde::encode::write_named(&mut bytes, p).ok()?;
-            Some(bytes)
-        });
+        let bytes = page.and_then(|p| wire::packed::write_page(&p).ok());
         let Some(bytes) = bytes.filter(|b| b.len() <= PAGE_LIMIT) else {
             self.jam_tell(Some(from), &JamSaid::Page { to, id, page: None });
             return;
@@ -1770,10 +1725,6 @@ impl Remote {
                 return;
             }
             let Some(r) = i.room_jam.as_ref().filter(|r| Arc::ptr_eq(&r.room, room)) else { return };
-            if bytes.len() <= PAGE_PART {
-                self.say_in(r, Some(from), &JamSaid::Page { to, id, page: page.map(Box::new) }, &[]);
-                return;
-            }
             let offset = index * PAGE_PART;
             let said = JamSaid::PagePart { to: to.clone(), id, offset: offset as u32, last: offset + part.len() == bytes.len() };
             self.say_in(r, Some(from), &said, part);
@@ -2486,9 +2437,27 @@ mod tests {
     }
 
     #[test]
+    fn one_page_fragment_and_an_inline_reply_read_the_same_song() {
+        let page = HostPage::Songs { songs: vec![Song::only_id("s1".into())] };
+        let inline = JamSaid::Page { to: "dee".into(), id: 3, page: Some(Box::new(page.clone())) };
+        let old = write_message(&inline, &[]).unwrap();
+        assert_eq!(jam_message(&old), Some((inline, &[][..])));
+
+        let part = JamSaid::PagePart { to: "dee".into(), id: 3, offset: 0, last: true };
+        let payload = wire::packed::write_page(&page).unwrap();
+        let new = write_message(&part, &payload).unwrap();
+        let (header, bytes) = jam_message(&new).unwrap();
+        assert_eq!(header, part);
+        let (reply, _wait) = futures_channel::oneshot::channel();
+        let mut pending = PendingPage { reply, bytes: Vec::new() };
+        assert!(pending.append(0, bytes));
+        assert_eq!(read_page(&pending.bytes).unwrap(), page);
+    }
+
+    #[test]
     fn a_reassembled_page_must_be_one_complete_message() {
         let page = HostPage::Songs { songs: vec![Song { id: "s1".into(), title: "音".repeat(PAGE_PART / 3), ..Default::default() }] };
-        let mut bytes = rmp_serde::to_vec_named(&page).unwrap();
+        let mut bytes = nori_pack::to_vec_named(&page).unwrap();
         assert!(bytes.len() > PAGE_PART);
         assert_eq!(read_page(&bytes).unwrap(), page);
         assert!(read_page(&bytes[..bytes.len() - 1]).is_err());

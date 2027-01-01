@@ -32,8 +32,7 @@ impl Core {
     pub fn search_history(&self) -> Result<Vec<String>> {
         let c = self.db.lock();
         let mut st = c.prepare_cached("SELECT query FROM searches WHERE server=sid() ORDER BY ts DESC LIMIT ?1")?;
-        let rows = st.query_map([SEARCHES_KEPT], |r| r.get(0))?;
-        Ok(db::decoded(rows, "searches")?)
+        Ok(crate::db::read_rows(&mut st, [SEARCHES_KEPT], "searches", &mut |r| r.get(0))?)
     }
 
     pub fn search_forget(&self) -> Result<()> {

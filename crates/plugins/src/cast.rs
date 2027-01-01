@@ -6,12 +6,12 @@ use std::sync::{Arc, Weak};
 use wasmtime::component::Resource;
 
 use crate::lan::{Cast, CastButton, CastKind, CastLook, CastTarget};
-use crate::runtime::nori::plugin::{audio_out, cast, discovery, lan_serve, media};
+use crate::runtime::nori::plugin::{audio_out, cast, discovery, lan_serve, media, sockets};
 use crate::runtime::points::hooks::Event;
 use crate::runtime::{types, Host};
 use crate::deep::Deep;
 use crate::sink::{Encoding, Sink};
-use crate::sockets::{error, Tcp};
+use crate::sockets::error;
 use crate::manifest::Hook;
 use crate::Plugins;
 
@@ -155,7 +155,7 @@ crate::convert::map_enum!(look_in: cast::Look => CastLook, [Speaker, Headphones,
 crate::convert::map_enum!(kind_in: cast::Kind => CastKind, [Sink, Target]);
 
 impl audio_out::Host for Host {
-    fn to_socket(&mut self, socket: Resource<Tcp>, e: audio_out::Encoding, rate: Option<u32>, channels: Option<u8>, pace: audio_out::Pace) -> Result<(), types::Error> {
+    fn to_socket(&mut self, socket: Resource<sockets::Tcp>, e: audio_out::Encoding, rate: Option<u32>, channels: Option<u8>, pace: audio_out::Pace) -> Result<(), types::Error> {
         if rate.is_some_and(|r| !(8_000..=192_000).contains(&r)) || channels.is_some_and(|c| !(1..=8).contains(&c)) {
             return Err(error(types::ErrorKind::Refused, format!("{rate:?} Hz, {channels:?} channels")));
         }

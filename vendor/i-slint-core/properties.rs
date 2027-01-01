@@ -571,7 +571,7 @@ fn alloc_binding_holder<T, B: BindingCallable<T> + 'static>(binding: B) -> *mut 
 
 #[repr(transparent)]
 #[derive(Default)]
-struct PropertyHandle {
+pub(crate) struct PropertyHandle {
     /// Either a pointer to a binding or the head of the dependent-properties list.
     /// The two least significant bits are flags (the pointer is always aligned).
     /// Bit 0 (`0b01`): the binding is borrowed.
@@ -827,7 +827,7 @@ impl PropertyHandle {
         };
     }
 
-    fn set_constant(&self) {
+    pub(crate) fn set_constant(&self) {
         unsafe {
             let dependencies = self.dependencies();
             let const_sentinel = const_sentinel();

@@ -249,9 +249,8 @@ impl LibraryArtists {
         let songs = super::songs(c)?;
         let sql = format!("SELECT DISTINCT i.artist, i.artist_id FROM items i WHERE {songs} AND i.artist_id IS NOT NULL");
         let mut st = c.prepare_cached(&sql)?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut by_name: HashMap<String, String> = HashMap::new();
-        for (name, id) in db::decoded(rows, "artists")? {
+        for (name, id) in db::read_rows(&mut st, [], "artists", &mut |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             by_name.entry(name_key(&name)).or_insert(id);
         }
         Ok(LibraryArtists(by_name))
@@ -283,8 +282,7 @@ pub fn songs_of(c: &Connection, lists: &[&[Recording]]) -> rusqlite::Result<Vec<
         let songs = super::songs(c)?;
         let sql = format!("SELECT {} FROM items i {index} WHERE {songs} AND {cond} IN ({marks}) {order}", db::items::SONG);
         let mut st = c.prepare_cached(&sql)?;
-        let rows = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?;
-        db::decoded(rows, "recordings")
+        db::read_rows(&mut st, rusqlite::params_from_iter(args), "recordings", &mut |r| db::items::song(r, 0))
     };
     let mbids = recordings().map(|r| Value::Text(r.music_brainz_id.clone())).collect();
     let found_by_id: HashMap<String, Song> = by_id("", "i.music_brainz_id", mbids, "")?.into_iter().filter_map(|s| Some((s.music_brainz_id.clone()?, s))).collect();
@@ -344,16 +342,14 @@ fn artists_heard_since(c: &Connection, since_ms: i64) -> rusqlite::Result<HashMa
         " AND p.started_ms>=?1 AND i.artist_id IS NOT NULL GROUP BY 1"
     );
     let mut st = c.prepare_cached(sql)?;
-    let rows = st.query_map([since_ms], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)))?;
-    db::decoded(rows, "artists heard").map(|v| v.into_iter().collect())
+    db::read_rows(&mut st, [since_ms], "artists heard", &mut |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))).map(|v| v.into_iter().collect())
 }
 
 /// Ids of the songs heard since `since_ms`.
 fn songs_heard_since(c: &Connection, since_ms: i64) -> rusqlite::Result<HashSet<String>> {
     let sql = concat!("SELECT DISTINCT song_id FROM plays WHERE server ", db::in_mixes!(), " AND started_ms>=?1");
     let mut st = c.prepare_cached(sql)?;
-    let rows = st.query_map([since_ms], |r| r.get::<_, String>(0))?;
-    db::decoded(rows, "songs heard").map(|v| v.into_iter().collect())
+    db::read_rows(&mut st, [since_ms], "songs heard", &mut |r| r.get::<_, String>(0)).map(|v| v.into_iter().collect())
 }
 
 #[cfg(test)]

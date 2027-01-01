@@ -25,7 +25,7 @@ pub enum CreditClient {
 use CreditClient::{Android as A, Desktop as D, Iphone as I, Terminal as T, Web as W};
 
 const EVERY: &[CreditClient] = &[A, W, D, T, I];
-/// The clients with a plugin host, backups and a camera's QR codes: all but the web.
+/// The clients with a plugin host, backups, a camera's QR codes and artwork made small: all but the web.
 const PLUGIN_HOSTS: &[CreditClient] = &[A, D, T, I];
 /// The clients with a window: all but the terminal, which draws in its own font.
 const WINDOWED: &[CreditClient] = &[A, W, D, I];
@@ -147,7 +147,34 @@ const CORE: &[Entry] = &[
         MIT,
     ),
     entry(EVERY, &["futures-util"], "futures-util", "Asking the lyrics services together", "Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors", "MIT or Apache-2.0", MIT),
+    entry(
+        PLUGIN_HOSTS,
+        &["jpeg-encoder"],
+        "jpeg-encoder",
+        "Small copies of artwork for other devices",
+        "Copyright (c) Volker Ströbel; based in part on the work of the Independent JPEG Group",
+        "MIT or Apache-2.0, and IJG",
+        MIT,
+    ),
     entry(EVERY, &["qrcode"], "qrcode", "The QR code of a jam's invite", "Copyright (c) 2016 kennytm", "MIT or Apache-2.0", MIT),
+    entry(
+        PLUGIN_HOSTS,
+        &["str0m", "str0m-proto", "str0m-rust-crypto", "dimpl", "sctp-proto", "stun-types"],
+        "str0m, dimpl, sctp-proto and stun-types",
+        "Direct connections between Jam listeners",
+        "Copyright 2022 and 2026 Martin Algesten, 2021-2026 WebRTC.rs, 2020 Matthew Waters",
+        "MIT or Apache-2.0",
+        MIT,
+    ),
+    entry(
+        PLUGIN_HOSTS,
+        &["if-addrs"],
+        "if-addrs",
+        "Finding network addresses for a Jam",
+        "Copyright 2018 MaidSafe.net limited, 2020 messense",
+        "MIT or BSD-3-Clause",
+        MIT,
+    ),
     entry(
         &[A, D, T, I],
         &["rqrr"],
@@ -252,12 +279,12 @@ const CLIENT: &[Entry] = &[
     entry(&[D], &["smithay-clipboard"], "smithay-clipboard", "Copying and pasting on Wayland", "Copyright (c) 2018 Lucas Timmins & Victor Berger", "MIT", MIT),
     entry(
         &[D],
-        &["openh264"],
-        "OpenH264",
+        &["rust_h264"],
+        "rust_h264",
         "A plugin's moving cover, decoded in software",
-        "Copyright (c) 2013, Cisco Systems; the Rust bindings by Ralf Biedert",
-        "BSD-2-Clause",
-        Some("BSD-2-Clause"),
+        "Copyright (c) 2025 roticv",
+        "MIT or Apache-2.0",
+        MIT,
     ),
     // The terminal client's own libraries.
     entry(
@@ -278,7 +305,7 @@ const CLIENT: &[Entry] = &[
         "MIT",
         MIT,
     ),
-    entry(&[T], &["image", "icy_sixel"], "image and icy_sixel", "Pictures handed to the terminal", "Copyright the image-rs developers and Mike Krüger", "MIT or Apache-2.0", MIT),
+    entry(&[T], &["icy_sixel"], "image and icy_sixel", "Pictures handed to the terminal", "Copyright the image-rs developers and Mike Krüger", "MIT or Apache-2.0", MIT),
     // The web client's libraries, Rust's and the page's.
     entry(&[W], &[], "Svelte", "The user interface", "Copyright (c) 2016-2025 Svelte Contributors", "MIT", MIT),
     entry(

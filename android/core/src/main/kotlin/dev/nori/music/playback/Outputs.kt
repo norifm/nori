@@ -36,7 +36,7 @@ import kotlinx.coroutines.launch
 /**
  * Which output the music is going to, as a stable key a sound profile can be bound to: the speaker,
  * wired headphones, each Bluetooth device by name, each USB DAC by name. The naming, the ranking and
- * the list are nori-player's (crates/player/src/outputs.rs), and the core keeps the list in the app's
+ * the list are nori-audio's (crates/audio/src/outputs.rs), and the core keeps the list in the app's
  * database with the settings; this lists what the audio system has. The callback only fires when something is plugged in or paired, so this costs
  * nothing while music plays.
  */

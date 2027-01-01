@@ -29,9 +29,9 @@ use nori_remote::jam::{By, Jam};
 use nori_remote::lan;
 #[cfg(not(target_arch = "wasm32"))]
 use nori_remote::lan::Door;
-use nori_player::engine::Plan;
-use nori_player::transitions::engine_plan;
-use nori_player::types::TransitionPlan;
+use nori_mix::transitions::Plan;
+use nori_mix::transitions::engine_plan;
+use nori_audio::types::TransitionPlan;
 use crate::library::MarkOrigin;
 use crate::race::LyricsPick;
 use nori_remote::wire::{Along, Answer, Apart, Body, CastOutput, DeviceKind, DeviceState, Edited, Entry, GroupSaid, JamChange, JamLyrics, JamMember, JamState, Member, Mix, Obeyed, Op, Outgoing, Pending, Refusal, Role, Room, SongLyrics, HOLD_MS};
@@ -242,7 +242,7 @@ impl Default for Playing {
 
 impl Playing {
     /// Where the entry heard is in `p` now.
-    pub(crate) fn heard_in(&self, p: &nori_player::playlist::Playlist) -> Option<usize> {
+    pub(crate) fn heard_in(&self, p: &nori_audio::playlist::Playlist) -> Option<usize> {
         let index = self.index.map(|i| i as usize);
         self.seq.and_then(|seq| index.filter(|&i| p.seqs().get(i) == Some(&seq)).or_else(|| p.index_of(seq))).or(index).filter(|&i| i < p.len())
     }
@@ -419,7 +419,7 @@ const VOLUME_STEPS: u8 = 100 / VOLUME_KEY_STEP;
 /// skips like repeat-all (`Playlist::next`), and they wrap only once every row is known.
 fn skips(at: Option<u32>, rows: u32, len: u32, repeat: u8) -> (Option<u32>, Option<u32>) {
     let Some(at) = at else { return (None, None) };
-    let wraps = repeat != nori_player::playlist::REPEAT_OFF && rows == len;
+    let wraps = repeat != nori_audio::playlist::REPEAT_OFF && rows == len;
     let next = (at + 1 < rows).then_some(at + 1).or(wraps.then_some(0));
     let previous = at.checked_sub(1).or(wraps.then(|| rows - 1));
     (next, previous)
@@ -603,7 +603,7 @@ pub enum Press {
     /// The song at this list index (a queue row's).
     Jump { index: u32 },
     Shuffle { on: bool },
-    /// Off 0, one 1, all 2 (`nori_player::playlist`).
+    /// Off 0, one 1, all 2 (`nori_audio::playlist`).
     Repeat { mode: u8 },
     /// 0 to 1.
     Volume { level: f32 },
@@ -931,9 +931,9 @@ enum Out {
     /// Who this device is, to one device in the group's room (its group id), or every one with this
     /// profile open.
     Group { to: Option<String>, said: Box<GroupSaid> },
-    /// A selected read may span several of the relay's one-minute windows.
+    /// Only a selected read may span several of the relay's one-minute windows.
     #[cfg(not(target_arch = "wasm32"))]
-    Catalog { profile: Option<String>, to: String, id: u64, page: Box<wire::HostPage> },
+    Catalog { profile: Option<String>, to: String, id: u64, page: wire::packed::GroupMessage, selected: bool },
     /// Said to device `to` as one of profile `profile`, which is not the one open here: of its library.
     Beside { profile: String, to: String, said: Box<GroupSaid> },
     /// A GET to a LAN jam's host (leaving it).
@@ -1078,7 +1078,7 @@ impl Hosted {
         }
     }
 
-    fn place_requests(&mut self, p: &nori_player::playlist::Playlist) {
+    fn place_requests(&mut self, p: &nori_audio::playlist::Playlist) {
         let c = &mut self.credits;
         if c.revision == Some(p.list_rev()) || self.jam.added().is_empty() {
             return;
@@ -2134,7 +2134,7 @@ impl Mirrored {
             Op::Next | Op::Previous if self.edited_skip_at.is_some() || self.skip_uncertain() => place(None),
             Op::Previous if now > PREVIOUS_RESTARTS_MS => place(st.index),
             // On repeat-one the engine can resume the same song when skipping from pause.
-            Op::Next | Op::Previous if !st.playing && st.repeat == nori_player::playlist::REPEAT_ONE => place(None),
+            Op::Next | Op::Previous if !st.playing && st.repeat == nori_audio::playlist::REPEAT_ONE => place(None),
             Op::Next | Op::Previous => {
                 // An accepted skip waits for this index. Never wrap within a partial window.
                 let whole = self.whole();
@@ -2154,7 +2154,7 @@ impl Mirrored {
                 let (next, previous) = skips(at, len as u32, self.len_shown(st), st.repeat);
                 let current = at.map(|k| if whole { k } else { st.entries[k as usize].turn });
                 // A no-op at either end must not cancel an earlier move still in flight.
-                if st.repeat == nori_player::playlist::REPEAT_OFF {
+                if st.repeat == nori_audio::playlist::REPEAT_OFF {
                     let boundary = if matches!(op, Op::Next) { self.len_shown(st).checked_sub(1) } else { Some(0) };
                     if current.is_some() && current == boundary {
                         return;
@@ -3330,20 +3330,15 @@ impl RemoteRoom for GroupRoom {
         }
     }
 
-    fn heard(&self, device: String, message: serde_json::Value) {
-        // What a newer nori says that this one cannot read is passed over.
-        if let (Some(r), Ok(said)) = (self.0.upgrade(), serde_json::from_value(message)) {
+    fn heard(&self, device: String, message: wire::packed::GroupMessage) {
+        if let (Some(r), Some(said)) = (self.0.upgrade(), message.read()) {
             r.group_heard(device, said);
         }
     }
 
-    fn asked(&self, profile: String, device: String, message: serde_json::Value) {
-        // Playback of other profiles passes here too: only what is asked of a library is read.
-        let asks = message.get("t").and_then(|t| t.as_str()).is_some_and(|t| matches!(t, "catalogRead" | "catalogWrite"));
-        if let (true, Some(r)) = (asks, self.0.upgrade()) {
-            if let Ok(said) = serde_json::from_value(message) {
-                r.asked(profile, device, said);
-            }
+    fn asked(&self, profile: String, device: String, message: wire::packed::GroupMessage) {
+        if let (Some(r), Some(said)) = (self.0.upgrade(), message.read()) {
+            r.asked(profile, device, said);
         }
     }
 
@@ -4918,7 +4913,7 @@ impl Outward {
     /// false when it cannot go.
     fn say(&self, to: Option<String>, said: &GroupSaid) -> bool {
         let Some(group) = &self.group else { return false };
-        group.remote_say(&self.profile, to, said.message().expect("what is said serializes"))
+        said.message().is_ok_and(|message| group.remote_say(&self.profile, to, message))
     }
 
     /// `outgoing`'s event, said in the group's room to device `device`.
@@ -4937,17 +4932,24 @@ impl Outward {
                 return;
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Out::Catalog { profile, to, id, page } => {
+            Out::Catalog { profile, to, id, page, selected } => {
                 if let Some(group) = &self.group {
                     let profile = profile.as_ref().unwrap_or(&self.profile);
-                    let answer = |page| GroupSaid::CatalogPage { id, page: Some(page) }.message().expect("a catalog page serializes");
-                    group.remote_page(profile, to, answer(page), |ms| answer(Box::new(wire::HostPage::Wait { ms })));
+                    if selected {
+                        group.remote_page(profile, to, page, |ms| {
+                            GroupSaid::CatalogPage { id, page: Some(Box::new(wire::HostPage::Wait { ms })) }.message().expect("a wait serializes")
+                        });
+                    } else {
+                        group.remote_say(profile, Some(to), page);
+                    }
                 }
                 return;
             }
             Out::Beside { profile, to, said } => {
                 if let Some(group) = &self.group {
-                    group.remote_say(&profile, Some(to), said.message().expect("what is said serializes"));
+                    if let Ok(message) = said.message() {
+                        group.remote_say(&profile, Some(to), message);
+                    }
                 }
                 return;
             }
@@ -4979,13 +4981,13 @@ impl Outward {
                 return;
             }
             Out::Send(Link::Host, outgoing) => {
-                let Ok(body) = rmp_serde::to_vec_named(&outgoing) else { return crate::alog::info("remote: cannot encode command") };
+                let Ok(body) = nori_pack::to_vec_named(&outgoing) else { return crate::alog::info("remote: cannot encode command") };
                 let url = remote_url(client, "noriRemote.send", &who("dev", &self.me.id, &self.me.name, self.me.kind), "POST", &body);
                 (door_post(url, body, SEND_TIMEOUT_MS), None)
             }
             Out::Send(Link::Lan { base, then }, outgoing) => {
                 let Some(secret) = shared_key(client, self.group.as_ref().and_then(|g| g.lan_secret(&self.profile))) else { return };
-                let Ok(body) = rmp_serde::to_vec_named(&outgoing) else { return crate::alog::info("remote: cannot encode command") };
+                let Ok(body) = nori_pack::to_vec_named(&outgoing) else { return crate::alog::info("remote: cannot encode command") };
                 let url = format!("{base}{}", lan::signed(&secret, "POST", &format!("/rest/noriRemote.send?dev={}", self.me.id), &body, client.core.lan_wall_ms()));
                 let timeout = if then.is_some() { PAIRED_DOOR_TIMEOUT_MS } else { DOOR_TIMEOUT_MS };
                 (door_post(url, body, timeout), then.map(|device| (device, outgoing)))
@@ -5239,7 +5241,10 @@ impl Remote {
     /// are.
     fn elsewhere(&self) -> Vec<(String, Member, bool)> {
         let Some(group) = &self.group else { return Vec::new() };
-        group.remote_elsewhere(&self.profile).into_iter().filter_map(|e| Some((e.device, serde_json::from_value::<Member>(e.remote).ok()?, e.playing))).filter(|(_, m, _)| m.id != self.id).collect()
+        group.remote_elsewhere(&self.profile).into_iter().filter(|e| e.remote.id != self.id).map(|e| {
+            let member = Member { id: e.remote.id, name: e.remote.name, kind: e.remote.kind, state: None };
+            (e.device, member, e.playing)
+        }).collect()
     }
 
     /// Device `id`, if it has another profile open, is asked to open this one: `then` waits for it to
@@ -5293,7 +5298,7 @@ impl Remote {
         let apart = apart::Aparts::load(settings);
         let remote = Arc::new(Remote { client, id, guest, id_lock: Mutex::new(id_lock), instance, me, player, shown, discovery, group, profile, room: Mutex::default(), inner: Mutex::new(Inner { apart, next_id: instance.map_or(0, |n| n << 32), ..Inner::default() }), shelves: Mutex::default(), telling: Mutex::default(), announcing: Mutex::default(), browses: Mutex::default(), tasks, retry: Notify::default(), library_ready: Notify::default(), timing: Notify::default(), cancel: Notify::default(), out: Mutex::new(Some(Outbox(sends.clone()))), #[cfg(not(target_arch = "wasm32"))] sends: sends.clone(), running: Arc::default(), follower: Mutex::default() });
         let me = Member { id: remote.id.clone(), name: remote.me.name.clone(), kind: remote.me.kind, state: None };
-        let card = serde_json::to_value(&me).expect("a member serializes");
+        let card = nori_sync::RemoteCard { id: me.id.clone(), name: me.name.clone(), kind: me.kind };
         let to = Outward { client: remote.client.clone(), group: remote.group.clone(), me, profile: remote.profile.clone(), tasks: remote.tasks.clone() };
         remote.tasks.spawn(Box::pin(send_all(sends, to)));
         *remote.client.core.remote.lock() = Arc::downgrade(&remote);
@@ -5615,20 +5620,22 @@ impl Remote {
 
     /// Starts a task [`Remote::stop`] waits for; none once stopped.
     fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
-        {
-            // Counted under the lock stop reads the count with: a task starts before stop counts, or not at all.
-            let mut count = self.running.count.lock();
-            if self.inner.lock().stopped {
-                return;
-            }
-            *count += 1;
-        }
-        let running = self.running.clone();
+        let Some(running) = self.start_task() else { return };
         self.tasks.spawn(Box::pin(async move {
             task.await;
             *running.count.lock() -= 1;
             running.ended.notify();
         }));
+    }
+
+    /// Register under the same lock as stop, so a task starts before stop counts or never starts.
+    fn start_task(&self) -> Option<Arc<Running>> {
+        let mut count = self.running.count.lock();
+        if self.inner.lock().stopped {
+            return None;
+        }
+        *count += 1;
+        Some(self.running.clone())
     }
 
     /// Until `gap` passed, or sooner once `done` holds, rechecked at each [`Remote::timing`] notice.
@@ -6934,7 +6941,7 @@ impl Remote {
                     crate::alog::info(&format!("remote: {} songs to play here from {from}", songs.len()));
                     // Before the song starts: its ending mixes by the plan it came with.
                     if let Some(m) = mix {
-                        if let (Some(from), Ok(plan)) = (songs.get(m.from as usize), rmp_serde::from_slice::<TransitionPlan>(&m.plan)) {
+                        if let (Some(from), Ok(plan)) = (songs.get(m.from as usize), nori_pack::from_slice::<TransitionPlan>(&m.plan)) {
                             self.client.core.session.planner.handed(&crate::Keyed::key(from), &crate::ItemKey::own(&m.into), &plan);
                         }
                     }
@@ -7929,7 +7936,7 @@ fn shared_key(client: &Client, group: Option<String>) -> Option<String> {
     client.core.lan_jam.read().as_ref().map(|(_, secret)| secret.clone()).or(group)
 }
 
-fn turn_of(queue: &nori_player::playlist::Playlist, index: Option<usize>) -> Option<usize> {
+fn turn_of(queue: &nori_audio::playlist::Playlist, index: Option<usize>) -> Option<usize> {
     let index = index?;
     match queue.shuffle_order() {
         Some(order) => order.iter().position(|&i| i == index),
@@ -7968,13 +7975,13 @@ fn mix_of(from: u32, plan: &Plan) -> Option<Mix> {
     if plan.parted.is_some() {
         return None;
     }
-    Some(Mix { from, into: plan.incoming_id.id.clone(), plan: rmp_serde::to_vec_named(&plan.mixer).ok()?, position_ms: None, rate: None })
+    Some(Mix { from, into: plan.incoming_id.id.clone(), plan: nori_pack::to_vec_named(&plan.mixer).ok()?, position_ms: None, rate: None })
 }
 
 /// A guest's transition out of the song `mix` names in the host's `entries`: (its id, the plan).
 fn plan_of(mix: &Mix, entries: &[Entry]) -> Option<(crate::ItemKey, Plan)> {
     let from = entries.iter().find(|e| e.index == mix.from)?;
-    let plan: TransitionPlan = rmp_serde::from_slice(&mix.plan).ok()?;
+    let plan: TransitionPlan = nori_pack::from_slice(&mix.plan).ok()?;
     Some((crate::ItemKey::own(&from.id), engine_plan(&plan, &crate::ItemKey::own(&mix.into))?))
 }
 
@@ -8219,25 +8226,6 @@ const SONGS_MOST_AT_DOOR: usize = 900 << 10;
 /// A queue this long fits whatever its songs say.
 const SONGS_FIT: usize = 200;
 
-/// Measure the exact named MessagePack representation without allocating a throwaway frame.
-/// An oversized value stops the encoder at the first write past the allowance.
-struct Budget(usize);
-
-impl std::io::Write for Budget {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self.0.checked_sub(bytes.len()).ok_or(std::io::ErrorKind::WriteZero)?;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-}
-
-impl Budget {
-    fn fits(&mut self, value: &impl serde::Serialize) -> bool {
-        rmp_serde::encode::write_named(self, value).is_ok()
-    }
-}
-
 /// Only measure the part we can send. On a large shuffled library, serializing
 /// every song here can consume the jam's transfer window before it leaves.
 fn songs_that_fit(songs: &[Song], index: u32, order: Option<&[u32]>, wraps: bool, mut fits: impl FnMut(&Song) -> bool) -> Vec<bool> {
@@ -8266,11 +8254,11 @@ fn fitted(op: Op, most: usize) -> Op {
 }
 
 fn fitted_with(op: Op, most: usize, own_handoff: bool, on_queue: impl FnOnce(&[bool])) -> Op {
-    let mut budget = Budget(most);
+    let mut budget = most;
     match op {
         Op::Replace { songs, index, position_ms, play, order, shuffle, repeat, transfer, listen, mix, marks, jam } if songs.len() > SONGS_FIT => {
-            let wraps = own_handoff && repeat != nori_player::playlist::REPEAT_OFF;
-            let kept = songs_that_fit(&songs, index, order.as_deref(), wraps, |s| budget.fits(s));
+            let wraps = own_handoff && repeat != nori_audio::playlist::REPEAT_OFF;
+            let kept = songs_that_fit(&songs, index, order.as_deref(), wraps, |s| nori_pack::fits_named(&mut budget, s));
             on_queue(&kept);
             let marked = marks.as_ref().map(|m| m.started);
             let marks = marks.unwrap_or_default();
@@ -8281,7 +8269,7 @@ fn fitted_with(op: Op, most: usize, own_handoff: bool, on_queue: impl FnOnce(&[b
             Op::Replace { songs: q.songs, index: q.index, position_ms, play, order: q.order, shuffle, repeat, transfer, listen, mix, marks, jam }
         }
         Op::Add { mut songs, next } if songs.len() > SONGS_FIT => {
-            let fit = songs.iter().take_while(|s| budget.fits(s)).count();
+            let fit = songs.iter().take_while(|s| nori_pack::fits_named(&mut budget, s)).count();
             songs.truncate(fit);
             Op::Add { songs, next }
         }
@@ -9745,7 +9733,7 @@ mod tests {
     #[test]
     fn a_queue_too_long_to_send_goes_as_the_part_around_its_song() {
         let songs: Vec<Song> = (0..1_000).map(|n| Song { id: format!("s{n}"), title: "t".repeat(100), ..Default::default() }).collect();
-        let one = rmp_serde::to_vec_named(&songs[999]).unwrap().len();
+        let one = nori_pack::to_vec_named(&songs[999]).unwrap().len();
         let replace = |order: Option<Vec<u32>>, index: u32| Op::Replace {
             shuffle: order.is_some(), songs: songs.clone(), index, position_ms: 7, play: true, order, repeat: 0, transfer: None, listen: None, mix: None,
             marks: Some(nori_model::QueueMarks { queued: vec![300, 951], auto: vec![999], ..Default::default() }), jam: None,
@@ -9774,10 +9762,10 @@ mod tests {
 
     #[test]
     fn a_partial_handoff_keeps_the_next_song_across_the_repeat_boundary() {
-        use nori_player::playlist::{REPEAT_ALL, REPEAT_ONE};
+        use nori_audio::playlist::{REPEAT_ALL, REPEAT_ONE};
 
         let songs: Vec<Song> = (0..300).map(|n| Song { id: format!("s{n:03}"), ..Default::default() }).collect();
-        let most = 3 * rmp_serde::to_vec_named(&songs[0]).unwrap().len();
+        let most = 3 * nori_pack::to_vec_named(&songs[0]).unwrap().len();
         for repeat in [REPEAT_ALL, REPEAT_ONE] {
             let op = Op::Replace {
                 songs: songs.clone(), index: 0, position_ms: 7_000, play: true, order: Some((0..300).rev().collect()),
@@ -9820,8 +9808,8 @@ mod tests {
                 _ => None,
             }).expect("the queue went");
             let arrives = |op: Op| {
-                let body = rmp_serde::to_vec_named(&op).unwrap();
-                let Op::Replace { songs, index, order, shuffle, repeat, marks, .. } = rmp_serde::from_slice(&body).unwrap() else { panic!() };
+                let body = nori_pack::to_vec_named(&op).unwrap();
+                let Op::Replace { songs, index, order, shuffle, repeat, marks, .. } = nori_pack::from_slice(&body).unwrap() else { panic!() };
                 let there = nori_queue::Session::new(crate::settings_store::Settings::new());
                 there.handed(songs.iter().map(crate::Keyed::key).collect(), index, order, shuffle, repeat, marks);
                 let last = there.marks().arranged.expect("settled") as usize;
@@ -9830,7 +9818,7 @@ mod tests {
             assert_eq!(arrives(sent.clone()), (count as usize, to, ids[moved as usize].clone()));
             // A hundred songs fit: settled up to the one moved, or all of them.
             let Op::Replace { songs, .. } = &sent else { panic!() };
-            let one = rmp_serde::to_vec_named(&songs[299]).unwrap().len();
+            let one = nori_pack::to_vec_named(&songs[299]).unwrap().len();
             let (len, last, id) = arrives(fitted(sent, one * 100));
             assert!((100..=102).contains(&len), "{len}");
             if to < 100 {
@@ -10465,7 +10453,7 @@ mod tests {
         // The shuffled queue starts at list index 1 and ends at index 0.
         let entries = |turns: Range<u32>| turns.map(|turn| Entry { turn, index: (turn + 1) % 100, ..Default::default() }).collect();
         for (op, from, to, window, after) in [(Op::Next, 0, 1, 89..100, 0..41), (Op::Previous, 1, 0, 0..41, 89..100)] {
-            let old = DeviceState { seq: 1, playing: true, shuffle: true, repeat: nori_player::playlist::REPEAT_ALL, index: Some(from), len: 100, entries: entries(window), ..Default::default() };
+            let old = DeviceState { seq: 1, playing: true, shuffle: true, repeat: nori_audio::playlist::REPEAT_ALL, index: Some(from), len: 100, entries: entries(window), ..Default::default() };
             let wrapped = DeviceState { seq: 2, index: Some(to), entries: entries(after), obeyed: vec![Obeyed { from: "me".into(), id: 1 }], ..old.clone() };
             for whole in [false, true] {
                 let mut m = Mirrored::new("desk".into(), 0);
@@ -10484,7 +10472,7 @@ mod tests {
     #[test]
     fn a_deferred_skip_supersedes_an_unheard_skip() {
         let entries = |turns: Range<u32>| turns.map(|index| Entry { index, turn: index, ..Default::default() }).collect();
-        let old = DeviceState { seq: 1, index: Some(98), len: 100, entries: entries(88..100), playing: true, repeat: nori_player::playlist::REPEAT_ALL, ..Default::default() };
+        let old = DeviceState { seq: 1, index: Some(98), len: 100, entries: entries(88..100), playing: true, repeat: nori_audio::playlist::REPEAT_ALL, ..Default::default() };
         let mut m = Mirrored::new("desk".into(), 0);
         m.heard(&old, 0, "me", None);
         m.foresee(1, &Op::Next, 0);
@@ -10500,7 +10488,7 @@ mod tests {
     #[test]
     fn reversing_a_deferred_skip_uses_the_players_position() {
         let entries = (89..100).map(|index| Entry { index, turn: index, ..Default::default() }).collect();
-        let old = DeviceState { seq: 1, index: Some(99), len: 100, entries, playing: true, repeat: nori_player::playlist::REPEAT_ALL, ..Default::default() };
+        let old = DeviceState { seq: 1, index: Some(99), len: 100, entries, playing: true, repeat: nori_audio::playlist::REPEAT_ALL, ..Default::default() };
         let mut m = Mirrored::new("desk".into(), 0);
         m.heard(&old, 0, "me", None);
         m.foresee(1, &Op::Next, 0);
@@ -10566,7 +10554,7 @@ mod tests {
     #[test]
     fn a_second_previous_can_follow_a_restart_in_transit() {
         let entries = (0..3).map(|index| Entry { index, turn: index, ..Default::default() }).collect();
-        let old = DeviceState { seq: 1, index: Some(0), len: 3, entries, playing: true, repeat: nori_player::playlist::REPEAT_ALL, ..Default::default() };
+        let old = DeviceState { seq: 1, index: Some(0), len: 3, entries, playing: true, repeat: nori_audio::playlist::REPEAT_ALL, ..Default::default() };
         let mut m = Mirrored::new("desk".into(), 0);
         m.heard(&old, 0, "me", None);
         m.foresee(1, &Op::Previous, 2_950_000);
@@ -10584,7 +10572,7 @@ mod tests {
     #[test]
     fn previous_can_cross_the_restart_threshold_in_transit() {
         let entries = (0..2).map(|index| Entry { index, turn: index, ..Default::default() }).collect();
-        let old = DeviceState { seq: 1, index: Some(0), len: 2, entries, playing: true, repeat: nori_player::playlist::REPEAT_ALL, ..Default::default() };
+        let old = DeviceState { seq: 1, index: Some(0), len: 2, entries, playing: true, repeat: nori_audio::playlist::REPEAT_ALL, ..Default::default() };
         let mut m = Mirrored::new("desk".into(), 0);
         m.heard(&old, 0, "me", None);
         m.foresee(1, &Op::Previous, 2_950_000);
@@ -10600,7 +10588,7 @@ mod tests {
     #[test]
     fn a_paused_mirror_waits_for_the_player_to_skip_on_repeat_one() {
         let entries = (0..2).map(|index| Entry { index, turn: index, ..Default::default() }).collect();
-        let paused = DeviceState { seq: 1, index: Some(0), len: 2, entries, repeat: nori_player::playlist::REPEAT_ONE, ..Default::default() };
+        let paused = DeviceState { seq: 1, index: Some(0), len: 2, entries, repeat: nori_audio::playlist::REPEAT_ONE, ..Default::default() };
         let resumed = DeviceState { seq: 2, playing: true, obeyed: vec![Obeyed { from: "me".into(), id: 1 }], ..paused.clone() };
         for op in [Op::Next, Op::Previous] {
             let mut m = Mirrored::new("desk".into(), 0);
@@ -10618,7 +10606,7 @@ mod tests {
         }).collect();
         rows[80].id = "s60".into();
         let old = DeviceState {
-            instance: Some(1), seq: 1, rev: 1, index: Some(0), playing: true, repeat: nori_player::playlist::REPEAT_ALL,
+            instance: Some(1), seq: 1, rev: 1, index: Some(0), playing: true, repeat: nori_audio::playlist::REPEAT_ALL,
             len: 100, entries: rows[..41].to_vec(), ..Default::default()
         };
         let mut m = Mirrored::new("desk".into(), 0);
@@ -10722,7 +10710,7 @@ mod tests {
     #[test]
     fn two_skips_can_wrap_to_the_same_entry_across_an_edit() {
         let entries = (0..3).map(|index| Entry { index, turn: index, ..Default::default() }).collect();
-        let mut st = DeviceState { seq: 1, rev: 1, index: Some(0), len: 3, entries, playing: true, repeat: nori_player::playlist::REPEAT_ALL, ..Default::default() };
+        let mut st = DeviceState { seq: 1, rev: 1, index: Some(0), len: 3, entries, playing: true, repeat: nori_audio::playlist::REPEAT_ALL, ..Default::default() };
         let mut m = Mirrored::new("desk".into(), 0);
         m.heard(&st, 0, "me", None);
         m.foresee(1, &Op::Next, 1);
@@ -11088,7 +11076,7 @@ mod tests {
     #[test]
     fn a_mirrored_mix_runs_on_without_extra_publications() {
         let plan = engine_plan(
-            &nori_player::automix::plan::plan(None, None, 30_000, 30_000, &Default::default()),
+            &nori_mix::automix::plan::plan(None, None, 30_000, 30_000, &Default::default()),
             &ItemKey::own("b"),
         )
         .unwrap();
@@ -11175,17 +11163,17 @@ mod tests {
 
     #[test]
     fn a_planned_mix_reaches_guests_whole() {
-        use nori_player::types::{AutoMixSettings, InLoop, LoopPickup, TransitionKind};
+        use nori_audio::types::{AutoMixSettings, InLoop, LoopPickup, TransitionKind};
 
         let settings = AutoMixSettings { max_transition_s: 8.0, ..Default::default() };
-        let mut t = nori_player::automix::plan::plan(None, None, 200_000, 180_000, &settings);
+        let mut t = nori_mix::automix::plan::plan(None, None, 200_000, 180_000, &settings);
         t.tempo_ratio = 1.03;
         t.tempo_ramp_ms = 2_500;
         let plan = engine_plan(&t, &ItemKey::own("s2")).expect("a mix");
         let entries = [Entry { index: 4, id: "s1".into(), ..Default::default() }, Entry { index: 5, id: "s2".into(), ..Default::default() }];
         let sent = |plan: &Plan| -> Mix {
             let mix = mix_of(4, plan).unwrap();
-            rmp_serde::from_slice(&rmp_serde::to_vec_named(&mix).unwrap()).unwrap()
+            nori_pack::from_slice(&nori_pack::to_vec_named(&mix).unwrap()).unwrap()
         };
         let names = |mix: &Mix, field: &str| mix.plan.windows(field.len()).any(|w| w == field.as_bytes());
         let wire = sent(&plan);
@@ -11213,7 +11201,7 @@ mod tests {
         assert_eq!(plan_of(&protected, &entries).unwrap().1.mixer, t);
 
         t.in_start_ms += 1;
-        protected.plan = rmp_serde::to_vec_named(&t).unwrap();
+        protected.plan = nori_pack::to_vec_named(&t).unwrap();
         assert_eq!(plan_of(&protected, &entries), None, "pickup checked for a different cue");
     }
 }

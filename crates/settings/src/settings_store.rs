@@ -293,7 +293,7 @@ fn write_changes(c: &mut Connection, before: &StoredPrefs, after: &StoredPrefs) 
 }
 
 fn unpacked<T: DeserializeOwned>(bytes: &[u8]) -> rusqlite::Result<T> {
-    rmp_serde::from_slice(bytes).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, Type::Blob, Box::new(e)))
+    nori_pack::from_slice(bytes).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, Type::Blob, Box::new(e)))
 }
 
 /// What a change from `a` to `b` asks the player to apply again: each changed setting's effect bits, plus
@@ -785,7 +785,7 @@ impl Settings {
             if let Err(e) = db.lock().execute_batch("PRAGMA shrink_memory") {
                 alog::info(&format!("db: the page cache stays: {e}"));
             }
-            nori_player::heap::give_memory_back();
+            nori_audio::heap::give_memory_back();
             match moved {
                 Ok((logged, moved)) if moved < logged => alog::info(&format!("db: a reader held {} of {logged} pages in the log", logged - moved)),
                 Ok(_) => {}
@@ -2596,8 +2596,8 @@ mod tests {
         let p = open_old("old-bass-graphic", &old(&[("bassBoostDb", decimal(6.0))])).0;
         assert!(p.eq_enabled && p.eq_mode == EqMode::Graphic && p.eq_preamp_db.is_none());
         assert!(p.eq_graphic[0] > 4.0 && p.eq_graphic[9].abs() < 0.1, "{:?}", p.eq_graphic);
-        let shelf = nori_player::dsp::bass_shelf(6.0);
-        let want = nori_player::graphic::sliders_for(&[nori_player::dsp::Band::from(&shelf)], 10, EQ_RANGES.gain.max as f64);
+        let shelf = nori_audio::dsp::bass_shelf(6.0);
+        let want = nori_audio::graphic::sliders_for(&[nori_audio::dsp::Band::from(&shelf)], 10, EQ_RANGES.gain.max as f64);
         assert_eq!(p.eq_graphic, want.iter().map(|v| EQ_RANGES.gain.hold(*v as f32)).collect::<Vec<_>>(), "the same curve as the bass boost");
         // A parametric equalizer in use keeps its bands and gains the shelf, its own pre-amp making room.
         let raw = old(&[("bassBoostDb", decimal(4.0)), ("eqMode", number(0)), ("eqEnabled", flag(true)), ("eqBands", PrefValue::Text { v: "0:1000.0:-2.0:1.0:0".into() }), ("eqPreampDb", decimal(-1.0))]);

@@ -5,8 +5,11 @@ for how the crates work together and [where to change things](../docs/developers
 
 | crate | Responsibility |
 |---|---|
-| player | Decoding, effects, transitions, AutoMix including the optional beat model, queue order and audio policy without I/O |
-| beat-model | The weights of Nori's networks, apart from the player so its edits don't copy them |
+| audio | Playback records, vocal measurements, sound processing, queue order, playhead and output policy |
+| decode | Packet decoders and the interface to a platform AAC decoder |
+| mix | AutoMix measurements, model runners, transition planning and rendering |
+| player | Playback pipeline, playback speed, effects chain and transition engine. Re-exports the audio, decode and mix APIs |
+| beat-model | Bundled network weights, linked only by clients that use them |
 | engine | Playback thread, sources, demux, timed receiver audio, output ring, offload and stream cache |
 | core | Per-profile Core, providers, cached pages, search and queue persistence |
 | jellyfin | Jellyfin device sessions and API responses for sign-in, library reads and playlist edits |
@@ -15,9 +18,10 @@ for how the crates work together and [where to change things](../docs/developers
 | db | SQLite schema, migrations, record codecs, FTS5 and background writes |
 | net | Request signing, transport and stream cache keys |
 | library | Browsing, ranking, filters, mixes, playlist choices, menus and car tree |
-| automix | Analysis store and transition planner |
+| automix | Analysis store, background planning and plugin refinements |
 | local | File discovery, tags, fingerprints and identity across moves |
-| stretch | Signalsmith time stretch and pitch shift |
+| stretch | Signalsmith time stretch, pitch shift and shared FFT planning |
+| pack | MessagePack reader and writer for saved records, network messages and the web bridge |
 | cert, backup | Client certificates and encrypted backups |
 | settings, settings-derive | StoredPrefs, sound profiles, storage and settings pages |
 | lyrics | Services, formats, scoring, sync and lyrics clock |
@@ -27,9 +31,11 @@ for how the crates work together and [where to change things](../docs/developers
 | covers, look | Artwork cache and decoding, colors, themes and lyric pacing |
 | perf | Performance recorder and reports |
 | plugins | Wasmtime host, isolated receiver workers, stores, settings overrides, sound stages and plugin pages; the LAN cast host and nori's own DLNA and Chromecast casters |
+| plugin-bindings | Generates the host side of `wit/` and links WASI. A single store type lets Wasmtime compile the bindings once across plugin host builds. |
 | plugin-index, plugin-sdk | Repository metadata, package checks and Rust bindings for plugin authors |
 | sink-protocol | Frames exchanged with deep cast speakers |
 | remote | LAN protocol, device rules and jam membership |
+| peer | Ordered WebRTC data channels for Jam listeners on native clients and the web |
 | sync | Encrypted pairing, profile sync, remote control and jam rooms |
 | tasks, time | Executors and the shared clock |
 | android | UniFFI, JNI and AudioTrack for the Kotlin client in `android/` |
@@ -38,6 +44,7 @@ for how the crates work together and [where to change things](../docs/developers
 | words | Desktop and terminal translations, labels and formatting |
 | cli | Terminal app and ratatui screens |
 | desktop, desktop-ui | Desktop app, [local API](../docs/developers/local-api.md) and Slint interface |
+| glsl | Desktop glass shaders and OpenGL translation for Linux and Windows |
 | sign-in-window, sign-in-page | Provider sign-in in a separate desktop web view: the client's side, and the page |
 | gtk | `nori-gtk`, the Linux program with the sign-in page and the file pickers |
 | web | MessagePack page bridge, worker and AudioWorklet for the Svelte client in `web/src/` |

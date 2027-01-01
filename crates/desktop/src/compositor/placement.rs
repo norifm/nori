@@ -57,7 +57,7 @@ pub(super) struct Placement {
 impl Placement {
     pub fn load(path: &Path) -> Self {
         match std::fs::read(path) {
-            Ok(bytes) => rmp_serde::from_slice(&bytes).unwrap_or_default(),
+            Ok(bytes) => nori_pack::from_slice(&bytes).unwrap_or_default(),
             // The first normal exit writes the new file. Leave the old one recoverable.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 std::fs::read(path.with_extension("json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
@@ -67,7 +67,7 @@ impl Placement {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let bytes = rmp_serde::to_vec(self).map_err(std::io::Error::other)?;
+        let bytes = nori_pack::to_vec(self).map_err(std::io::Error::other)?;
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, bytes)?;
         std::fs::rename(tmp, path)

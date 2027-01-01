@@ -227,8 +227,7 @@ fn words(text: &str) -> Option<String> {
 fn candidates(c: &Connection, query: Option<String>) -> rusqlite::Result<Vec<Song>> {
     let Some(q) = query else { return Ok(Vec::new()) };
     let mut st = c.prepare_cached(&format!("SELECT {} FROM fts JOIN items i ON i.rowid = fts.rowid WHERE fts MATCH ?1 AND i.server = sid() AND i.kind = ?2 ORDER BY rank LIMIT 25", db::items::SONG))?;
-    let rows = st.query_map(params![q, db::ItemKind::Song], |r| db::items::song(r, 0))?;
-    db::decoded(rows, "playlist matches")
+    db::read_rows(&mut st, params![q, db::ItemKind::Song], "playlist matches", &mut |r| db::items::song(r, 0))
 }
 
 /// The indexed song an M3U entry names, if the index has one ([`pick`]): among the songs holding every

@@ -162,6 +162,20 @@ pub fn decoded<T>(rows: impl IntoIterator<Item = rusqlite::Result<T>>, what: &'s
     rows.into_iter().filter_map(|r| left.kept(r).transpose()).collect()
 }
 
+/// Run a query and keep the rows that decode, with the same error handling as [`decoded`].
+/// Share the iteration and recovery code across closures that return the same kind of record.
+pub fn read_rows<T>(
+    st: &mut rusqlite::Statement,
+    params: impl rusqlite::Params,
+    what: &'static str,
+    read: &mut dyn FnMut(&rusqlite::Row) -> rusqlite::Result<T>,
+) -> rusqlite::Result<Vec<T>> {
+    fn collect<T>(rows: rusqlite::Rows, what: &'static str, read: &mut dyn FnMut(&rusqlite::Row) -> rusqlite::Result<T>) -> rusqlite::Result<Vec<T>> {
+        decoded(rows.mapped(read), what)
+    }
+    collect(st.query(params)?, what, read)
+}
+
 /// Where a `server` column is one of the profile's whose songs its mixes draw from: its own, and the
 /// sources whose rules have mixes.
 pub const IN_MIXES: &str = in_mixes!();
@@ -203,46 +217,13 @@ const SERVER_TABLES: [&str; 31] = [
     "stream_cached", "song_loudness",
 ];
 
-/// With STAT4 samples SQLite can call `sid()` while planning, with a null argument array.
-/// rusqlite 0.40.2 makes a slice from it even for zero arguments. Ignore the array here
-/// and keep `sid()` deterministic so scans can read the id once for all rows.
-fn register_sid(c: &Connection, server: &str) -> rusqlite::Result<()> {
-    use rusqlite::ffi;
-    use std::ffi::{c_int, c_void};
-
-    unsafe extern "C" fn sid(ctx: *mut ffi::sqlite3_context, _: c_int, _: *mut *mut ffi::sqlite3_value) {
-        // SAFETY: SQLite keeps the boxed String alive through this call. TRANSIENT copies its bytes before returning.
-        unsafe {
-            let server = &*ffi::sqlite3_user_data(ctx).cast::<String>();
-            let text = if server.is_empty() { c"".as_ptr() } else { server.as_ptr().cast() };
-            ffi::sqlite3_result_text64(ctx, text, server.len() as u64, ffi::SQLITE_TRANSIENT(), ffi::SQLITE_UTF8 as u8);
-        }
-    }
-
-    unsafe extern "C" fn free_server(data: *mut c_void) {
-        // SAFETY: create_function_v2 calls this once with the original pointer, even if registration fails.
-        unsafe { drop(Box::from_raw(data.cast::<String>())) }
-    }
-
-    let data = Box::into_raw(Box::new(server.to_owned()));
-    // SAFETY: the connection is open and SQLite takes ownership of data with its matching destructor.
-    let rc = unsafe {
-        ffi::sqlite3_create_function_v2(
-            c.handle(), c"sid".as_ptr(), 0, ffi::SQLITE_UTF8 | ffi::SQLITE_DETERMINISTIC,
-            data.cast(), Some(sid), None, None, Some(free_server),
-        )
-    };
-    if rc != ffi::SQLITE_OK {
-        return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(rc), Some("registering sid()".into())));
-    }
-    Ok(())
-}
-
 /// Opens the database for `server`'s rows (in memory for an empty `path`).
 pub fn open(path: &str, server: &str) -> rusqlite::Result<Connection> {
     let mut c = connect(path)?;
-    register_sid(&c, server)?;
     let flags = rusqlite::functions::FunctionFlags::SQLITE_UTF8 | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC;
+    // Deterministic, so a scan reads the id once for all rows.
+    let id = server.to_owned();
+    c.create_scalar_function("sid", 0, flags, move |_| Ok(id.clone()))?;
     // SQLite's own lower and LIKE fold ASCII only.
     c.create_scalar_function("lower_text", 1, flags, |ctx| Ok(ctx.get::<String>(0)?.to_lowercase()))?;
     c.create_scalar_function("iso_ms", 1, flags, |ctx| Ok(ctx.get::<Option<String>>(0)?.as_deref().map_or(0, iso_ms)))?;
@@ -727,7 +708,7 @@ pub const SONG_REVISION: &str = "index.song_revision";
 // Copy views and their song revisions are read together on every lookup. Keep
 // their field order stable and write every field, including absent totals.
 fn pack_index(record: &impl serde::Serialize) -> rusqlite::Result<Vec<u8>> {
-    rmp_serde::to_vec(record).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+    nori_pack::to_vec(record).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
 fn songs_changed(c: &Connection, bounds: Option<(u32, i64, i64)>) -> rusqlite::Result<()> {
@@ -1272,7 +1253,7 @@ pub fn kv_read<T: serde::de::DeserializeOwned>(c: &Connection, key: &str) -> rus
 /// Read a record while SQLite still owns the bytes.
 pub fn unpack<T: serde::de::DeserializeOwned>(row: &rusqlite::Row, column: usize) -> rusqlite::Result<T> {
     let bytes = row.get_ref(column)?.as_blob()?;
-    rmp_serde::from_slice(bytes).map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Blob, Box::new(e)))
+    nori_pack::from_slice(bytes).map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Blob, Box::new(e)))
 }
 
 /// A damaged cache entry can be rebuilt. A failed database read still reaches the caller.
@@ -1282,7 +1263,7 @@ pub fn kv_cached<T: serde::de::DeserializeOwned>(c: &Connection, key: &'static s
 
 /// Store field names because optional fields can be omitted from these records.
 pub fn pack(value: &(impl serde::Serialize + ?Sized)) -> rusqlite::Result<Vec<u8>> {
-    rmp_serde::to_vec_named(value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+    nori_pack::to_vec_named(value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
 pub fn kv_store(c: &Connection, key: &str, value: &(impl serde::Serialize + ?Sized)) -> rusqlite::Result<()> {
@@ -1407,7 +1388,7 @@ mod tests {
         let dir = nori_testdir::TempDir::new("db-busy");
         let path = dir.join("busy.db").to_string_lossy().into_owned();
         let mut a = open(&path, "s").unwrap();
-        let b = open(&path, "s").unwrap();
+        let mut b = open(&path, "s").unwrap();
         // The app's own wait, replaced below by one the test steers.
         assert_eq!(b.query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0)).unwrap(), 5000);
         b.busy_handler(Some(after_the_transaction)).unwrap();
@@ -2250,6 +2231,11 @@ mod tests {
         let mut found: Vec<String> = search(&c, "love", 10).unwrap().songs.into_iter().map(|s| s.id).collect();
         found.sort();
         assert_eq!(found, ["s1", "s3"]);
+        let mut query = c.prepare("SELECT 1 UNION ALL SELECT 'bad' UNION ALL SELECT 3").unwrap();
+        let numbers = read_rows(&mut query, [], "numbers", &mut |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(numbers, [1, 3]);
+        let error = read_rows::<i64>(&mut query, [], "numbers", &mut |_| Err(rusqlite::Error::QueryReturnedNoRows));
+        assert!(matches!(error, Err(rusqlite::Error::QueryReturnedNoRows)));
         assert!(decoded([Ok(1), Err(rusqlite::Error::QueryReturnedNoRows)], "numbers").is_err());
     }
 

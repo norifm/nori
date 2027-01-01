@@ -1257,7 +1257,7 @@ fn licence_text(file: &str) -> Option<&'static str> {
             }
         };
     }
-    texts!("Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "GPL-3.0", "MIT", "MPL-2.0", "OFL-1.1")
+    texts!("Apache-2.0", "BSD-3-Clause", "GPL-3.0", "MIT", "MPL-2.0", "OFL-1.1")
 }
 
 /// Rows of settings tab `tab`: each group's heading, then its rows with first and last marked.

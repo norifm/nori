@@ -1258,9 +1258,9 @@ fn a_restore_gives_an_unrelated_unsigned_plugin_nothing() {
 /// Turns plugin `id` on in `dir`'s index without starting it, as a run before left it.
 fn left_on(dir: &std::path::Path, id: &str) {
     let path = dir.join("index.msgpack");
-    let mut index: serde_json::Value = rmp_serde::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut index: serde_json::Value = nori_pack::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     index["plugin"].as_array_mut().unwrap().iter_mut().filter(|p| p["id"] == id).for_each(|p| p["enabled"] = true.into());
-    std::fs::write(path, rmp_serde::to_vec_named(&index).unwrap()).unwrap();
+    std::fs::write(path, nori_pack::to_vec_named(&index).unwrap()).unwrap();
 }
 
 #[test]

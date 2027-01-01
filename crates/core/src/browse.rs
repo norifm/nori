@@ -3,6 +3,7 @@
 use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult};
 use crate::{db, history, Core, Keyed, Result};
+use crate::order::Arrange;
 use nori_library::merged::{merged, Sourced};
 use rusqlite::{params, types::Value};
 use std::sync::Arc;
@@ -101,7 +102,7 @@ impl Core {
         );
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
-        let songs = db::decoded(st.query_map([genre], |r| db::items::song(r, 0))?, "genre songs")?;
+        let songs = crate::db::read_rows(&mut st, [genre], "genre songs", &mut |r| db::items::song(r, 0))?;
         Ok(songs)
     }
 
@@ -115,7 +116,7 @@ impl Core {
             .filter(|g| g.song_count > 0)
             .map(|g| GenreTile { cover_art: covers.get(&g.name.to_ascii_lowercase()).cloned(), name: g.name, song_count: g.song_count })
             .collect();
-        out.sort_by(|a, b| db::natural_cmp(&a.name, &b.name));
+        out.arrange_by(|a, b| db::natural_cmp(&a.name, &b.name));
         out
     }
 
@@ -148,7 +149,7 @@ impl Core {
             let (as_read, mut seen) = (without_copies(&rows), 0);
             let from = if as_read { "items i" } else { db::items::read_through(&c, &rows)? };
             let mut st = c.prepare_cached(&format!("SELECT server, kind, id, cover_art, genre, genres FROM {from} WHERE {rows}"))?;
-            let read = st.query_map([], |r| {
+            crate::db::read_rows(&mut st, [], "genres", &mut |r| {
                 let text = |at: usize| Ok::<_, rusqlite::Error>(r.get_ref(at)?.as_str_or_null()?);
                 let (cover, genre, genres) = (text(3)?, text(4)?, r.get_ref(5)?.as_blob().ok());
                 seen += 1;
@@ -161,10 +162,9 @@ impl Core {
                 }
                 Ok(())
             })?;
-            db::decoded(read, "genres")?;
         }
         let mut alike = alike.into_values();
-        alike.sort_by(|a, b| shown_first((&a.cover, &a.place), (&b.cover, &b.place)));
+        alike.arrange_by(|a, b| shown_first((&a.cover, &a.place), (&b.cover, &b.place)));
         alike.iter_mut().filter(|a| a.cover.is_none()).for_each(|a| a.genres.reverse());
         let mut found = Tally::<GenreTile>::default();
         for a in &alike {
@@ -269,8 +269,7 @@ impl Core {
         );
         let c = self.db.lock();
         let mut st = c.prepare(&sql)?;
-        let rows = st.query_map(rusqlite::params_from_iter(args), |r| db::items::song(r, 0))?;
-        let mut songs = db::decoded(rows, "songs drawn")?;
+        let mut songs = crate::db::read_rows(&mut st, rusqlite::params_from_iter(args), "songs drawn", &mut |r| db::items::song(r, 0))?;
         songs.retain(|s| !s.is_provider() && !left_out.contains(&s.key()));
         // In the list's order: what is over goes from all along it, not from its end.
         let over = songs.len().saturating_sub(count);
@@ -319,7 +318,7 @@ impl Core {
         let sql = albums_sql(&self.indexed_album_rows(), sort, reversed);
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
-        let albums = db::decoded(st.query_map(params![offset, limit], |r| db::items::album(r, 0))?, "albums")?;
+        let albums = crate::db::read_rows(&mut st, params![offset, limit], "albums", &mut |r| db::items::album(r, 0))?;
         Ok(albums)
     }
 
@@ -329,7 +328,7 @@ impl Core {
         let (sql, args) = Listing::Albums.page(&self.indexed_album_rows(), starred_only, &filter, &order, offset, limit);
         let c = self.db.lock();
         let mut st = c.prepare(&sql)?;
-        let albums = db::decoded(st.query_map(rusqlite::params_from_iter(args), |r| db::items::album(r, 0))?, "albums")?;
+        let albums = crate::db::read_rows(&mut st, rusqlite::params_from_iter(args), "albums", &mut |r| db::items::album(r, 0))?;
         Ok(albums)
     }
 
@@ -386,7 +385,7 @@ impl Core {
             String::new()
         };
         let mut st = c.prepare(&format!("SELECT server, kind, id, year, genre, genres, grouping, moods, release_types, is_compilation{on_album} FROM {from} WHERE {rows}"))?;
-        let read = st.query_map([], |r| {
+        crate::db::read_rows(&mut st, [], "facets", &mut |r| {
             // A value that doesn't read is left out alone.
             let text = |at: usize| r.get_ref(at).ok()?.as_str().ok().filter(|t| !t.is_empty());
             let place = Place::read(r)?;
@@ -414,13 +413,12 @@ impl Core {
             }
             Ok(())
         })?;
-        db::decoded(read, "facets")?;
 
         let genres = unique_names(genres.texts());
         let years = years.into_iter().rev().collect();
         let groupings = unique_names(groupings.texts());
         let mut moods = split_unique_tokens(&moods.texts());
-        moods.sort_by(|a, b| db::natural_cmp(a, b));
+        moods.arrange_by(|a, b| db::natural_cmp(a, b));
         let mut release_types = canonical_release_types(&release_types.texts());
         if has_compilations && !release_types.iter().any(|t| t.eq_ignore_ascii_case("Compilation")) {
             release_types.push("Compilation".into());
@@ -460,7 +458,7 @@ impl Core {
         }
         let mut genres = self.genres_indexed()?;
         genres.retain(|g| !g.name.is_empty());
-        genres.sort_by(|a, b| b.song_count.cmp(&a.song_count).then_with(|| a.name.cmp(&b.name)));
+        genres.arrange_by(|a, b| b.song_count.cmp(&a.song_count).then_with(|| a.name.cmp(&b.name)));
         genres.truncate(limit as usize);
         Ok(genres)
     }
@@ -484,7 +482,7 @@ impl Core {
         );
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
-        let songs = db::decoded(st.query_map([years.from, years.to], |r| db::items::song(r, 0))?, "decade songs")?;
+        let songs = crate::db::read_rows(&mut st, [years.from, years.to], "decade songs", &mut |r| db::items::song(r, 0))?;
         Ok(songs)
     }
 
@@ -525,8 +523,7 @@ impl Core {
             crate::overview::SONG_PLAYS
         );
         let mut st = c.prepare(&per_album)?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, u32>(1)?, r.get::<_, Option<String>>(2)?)))?;
-        let albums_of = db::decoded(rows, "scope covers")?.into_iter().filter_map(|(plays, n, cover)| Some((plays, n, cover?))).collect();
+        let albums_of = crate::db::read_rows(&mut st, [], "scope covers", &mut |r| Ok((r.get::<_, i64>(0)?.max(0) as u64, r.get::<_, u32>(1)?, r.get::<_, Option<String>>(2)?)))?.into_iter().filter_map(|(plays, n, cover)| Some((plays, n, cover?))).collect();
         let covers = crate::overview::mosaic(albums_of);
         Ok(Some(ScopeSummary { albums, artists, songs, seconds, covers }))
     }
@@ -589,15 +586,14 @@ impl Drop for ScopeItems<'_> {
 fn artists_in_scope(c: &rusqlite::Connection, album_rows: &str) -> Result<Vec<crate::Artist>> {
     let mut credited: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
     let mut st = c.prepare(&format!("SELECT i.server, i.artist_id, i.artists FROM items i WHERE {IN_SCOPE} AND kind={}", db::ItemKind::Song as i64))?;
-    let songs = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)))?;
-    for (server, lead, packed) in db::decoded(songs, "credits in scope")? {
+    for (server, lead, packed) in crate::db::read_rows(&mut st, [], "credits in scope", &mut |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)))? {
         credited.extend(packed.as_deref().into_iter().flat_map(db::items::credited_ids).map(|id| (server.clone(), id.to_owned())));
         credited.extend(lead.map(|id| (server, id)));
     }
     let mut st = c.prepare(&format!("SELECT i.server, i.artist_id FROM items i WHERE {IN_SCOPE} AND kind={} AND i.artist_id IS NOT NULL", db::ItemKind::Album as i64))?;
-    credited.extend(db::decoded(st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?, "album artists in scope")?);
+    credited.extend(crate::db::read_rows(&mut st, [], "album artists in scope", &mut |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?);
     let mut st = c.prepare(&format!("SELECT i.server, {} FROM items i WHERE {album_rows} AND kind={}", db::items::ARTIST, db::ItemKind::Artist as i64))?;
-    let artists = db::decoded(st.query_map([], |r| Ok((r.get::<_, String>(0)?, db::items::artist(r, 1)?)))?, "artists in scope")?;
+    let artists = crate::db::read_rows(&mut st, [], "artists in scope", &mut |r| Ok((r.get::<_, String>(0)?, db::items::artist(r, 1)?)))?;
     Ok(artists.into_iter().filter(|(server, a)| credited.contains(&(server.clone(), a.id.clone()))).map(|(_, a)| a).collect())
 }
 
@@ -762,14 +758,14 @@ pub fn favorites_in_order(albums: Vec<crate::Album>, sort: AlbumSort, reversed: 
 fn in_order(mut albums: Vec<crate::Album>, sort: AlbumSort) -> Vec<crate::Album> {
     let name = |a: &crate::Album, b: &crate::Album| db::natural_cmp(&a.name, &b.name);
     match sort {
-        AlbumSort::ByName => albums.sort_by(|a, b| name(a, b).then_with(|| db::natural_cmp(&a.artist, &b.artist))),
+        AlbumSort::ByName => albums.arrange_by(|a, b| name(a, b).then_with(|| db::natural_cmp(&a.artist, &b.artist))),
         AlbumSort::ByArtist | AlbumSort::ArtistRows => {
-            albums.sort_by(|a, b| db::natural_cmp(&a.artist, &b.artist).then_with(|| a.artist_id.cmp(&b.artist_id)).then(a.year.cmp(&b.year)).then_with(|| name(a, b)))
+            albums.arrange_by(|a, b| db::natural_cmp(&a.artist, &b.artist).then_with(|| a.artist_id.cmp(&b.artist_id)).then(a.year.cmp(&b.year)).then_with(|| name(a, b)))
         }
-        AlbumSort::ByYear => albums.sort_by(|a, b| b.year_day().cmp(&a.year_day()).then_with(|| name(a, b))),
-        AlbumSort::NewReleases => albums.sort_by(|a, b| b.released_day().cmp(&a.released_day()).then_with(|| b.created.cmp(&a.created)).then_with(|| name(a, b))),
-        AlbumSort::Newest => albums.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| name(a, b))),
-        AlbumSort::Frequent => albums.sort_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| name(a, b))),
+        AlbumSort::ByYear => albums.arrange_by(|a, b| b.year_day().cmp(&a.year_day()).then_with(|| name(a, b))),
+        AlbumSort::NewReleases => albums.arrange_by(|a, b| b.released_day().cmp(&a.released_day()).then_with(|| b.created.cmp(&a.created)).then_with(|| name(a, b))),
+        AlbumSort::Newest => albums.arrange_by(|a, b| b.created.cmp(&a.created).then_with(|| name(a, b))),
+        AlbumSort::Frequent => albums.arrange_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| name(a, b))),
         AlbumSort::Random => return crate::autofill::shuffled(albums),
         // Not offered on the grid (`album_sorts`): as read.
         AlbumSort::Recent | AlbumSort::ByGenre | AlbumSort::Starred => {}
@@ -1059,7 +1055,7 @@ fn canonical_release_types(rows: &[String]) -> Vec<String> {
 }
 
 fn sort_release_types(types: &mut [String]) {
-    types.sort_by(|a, b| {
+    types.arrange_by(|a, b| {
         let rank = |s: &str| KNOWN_RELEASE_TYPES.iter().position(|k| k.eq_ignore_ascii_case(s)).unwrap_or(usize::MAX);
         rank(a).cmp(&rank(b)).then_with(|| db::natural_cmp(a, b))
     });
@@ -1112,7 +1108,7 @@ impl Values {
 
     fn texts(self) -> Vec<String> {
         let mut values = self.0.into_values();
-        values.sort_by(|a, b| a.0.cmp(&b.0));
+        values.arrange_by(|a, b| a.0.cmp(&b.0));
         values.into_iter().flat_map(|(_, tags)| tags).collect()
     }
 }
@@ -1138,7 +1134,7 @@ fn unique_names(names: impl IntoIterator<Item = String>) -> Vec<String> {
         by_name.entry(name.to_ascii_lowercase()).or_insert(name);
     }
     let mut names: Vec<String> = by_name.into_values().collect();
-    names.sort_by(|a, b| db::natural_cmp(a, b));
+    names.arrange_by(|a, b| db::natural_cmp(a, b));
     names
 }
 
@@ -1171,7 +1167,7 @@ impl Core {
         }
         let history = self.recent(false)?;
         let played = &history.albums;
-        albums.sort_by(|a, b| {
+        albums.arrange_by(|a, b| {
             let ta = played.get(&(a.source.clone(), a.id.clone())).copied().unwrap_or(0);
             let tb = played.get(&(b.source.clone(), b.id.clone())).copied().unwrap_or(0);
             by_last_listen((ta, &a.name), (tb, &b.name), reversed)
@@ -1183,7 +1179,7 @@ impl Core {
     /// [`ArtistSort::Recent`] and [`ArtistSort::Frequent`].
     pub fn artists_in_order(&self, mut artists: Vec<crate::Artist>, sort: ArtistSort, reversed: bool) -> Result<Vec<crate::Artist>> {
         if sort == ArtistSort::ByName {
-            artists.sort_by(|a, b| {
+            artists.arrange_by(|a, b| {
                 let ord = db::natural_cmp(&a.name, &b.name);
                 if reversed { ord.reverse() } else { ord }
             });
@@ -1235,7 +1231,7 @@ impl Core {
     /// [`PlaylistSort::Recent`].
     pub fn playlists_in_order(&self, mut playlists: Vec<crate::Playlist>, sort: PlaylistSort, reversed: bool) -> Result<Vec<crate::Playlist>> {
         if sort == PlaylistSort::ByName {
-            playlists.sort_by(|a, b| {
+            playlists.arrange_by(|a, b| {
                 let ord = db::natural_cmp(&a.name, &b.name);
                 if reversed { ord.reverse() } else { ord }
             });
@@ -1246,7 +1242,7 @@ impl Core {
             let at = |p: &crate::Playlist| played.get(&(p.source.clone(), p.id.clone())).copied().unwrap_or(0);
             return Ok(crate::overview::playlists_favorite_first(playlists, reversed, at));
         }
-        playlists.sort_by(|a, b| {
+        playlists.arrange_by(|a, b| {
             let ta = played.get(&(a.source.clone(), a.id.clone())).copied().unwrap_or(0);
             let tb = played.get(&(b.source.clone(), b.id.clone())).copied().unwrap_or(0);
             by_last_listen((ta, &a.name), (tb, &b.name), reversed)
@@ -1386,8 +1382,7 @@ impl Core {
                  GROUP BY i.server, i.album_id"
             );
             let mut st = c.prepare_cached(&sql)?;
-            let rows = st.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
-            for (source, id, ts) in db::decoded(rows, "album plays")? {
+            for (source, id, ts) in crate::db::read_rows(&mut st, [], "album plays", &mut |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))? {
                 if ts > 0 {
                     albums.insert((source, id), ts);
                 }
@@ -1415,7 +1410,7 @@ impl Core {
             }
             let (mut credits, mut played) = (Tally::<Credits>::default(), Tally::<AlbumLast>::default());
             let mut st = c.prepare_cached(&sql)?;
-            let rows = st.query_map([], |r| {
+            crate::db::read_rows(&mut st, [], "artist plays", &mut |r| {
                 let text = |at: usize| Ok::<_, rusqlite::Error>(r.get_ref(at)?.as_str_or_null()?);
                 let (source, artist_id, artist, packed) = (text(0)?, text(1)?, text(2)?, text(3)?);
                 let (last, plays) = (r.get::<_, i64>(4)?, r.get::<_, i64>(5)?.max(0) as u64);
@@ -1446,7 +1441,6 @@ impl Core {
                 }
                 Ok(())
             })?;
-            db::decoded(rows, "artist plays")?;
             keep_latest(&mut latest);
             albums = played.into_values().into_iter().map(|a| ((a.source, a.id), a.last)).collect();
             let add = |map: &mut std::collections::HashMap<(Option<String>, String), (i64, u64)>, source: &Option<String>, key: String, ts: i64, plays: u64| {
@@ -1496,8 +1490,7 @@ impl Core {
         {
             let c = self.db.lock();
             let mut st = c.prepare_cached(&format!("SELECT nullif(server, sid()), id, last_played_ms FROM playlist_played WHERE server {}", db::IN_PROFILE))?;
-            let rows = st.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?;
-            for (source, id, ts) in db::decoded(rows, "playlist plays")? {
+            for (source, id, ts) in crate::db::read_rows(&mut st, [], "playlist plays", &mut |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))? {
                 let e = played.entry((source, id)).or_default();
                 *e = (*e).max(ts);
             }
@@ -1809,9 +1802,9 @@ pub(crate) mod tests {
         let genres: Vec<crate::Genre> = (0..200).map(|k| crate::Genre { name: format!("g{k}"), song_count: 1, album_count: 1 }).collect();
         static STATEMENTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         // nori-db builds rusqlite with its `trace` feature.
-        core.db.lock().trace_v2(rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT, Some(|_| _ = STATEMENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        core.db.lock().trace_v2(rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT, Some(|_: rusqlite::trace::TraceEvent| _ = STATEMENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed))).unwrap();
         let listed = core.genres_listed(genres);
-        core.db.lock().trace_v2(rusqlite::trace::TraceEventCodes::empty(), None);
+        core.db.lock().trace_v2(rusqlite::trace::TraceEventCodes::empty(), None::<fn(rusqlite::trace::TraceEvent)>).unwrap();
         assert_eq!(listed.len(), 200);
         for (k, tile) in listed.iter().enumerate() {
             assert_eq!(tile.name, format!("g{k}"));

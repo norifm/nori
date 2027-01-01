@@ -18,7 +18,7 @@ ffi = ["dep:uniffi", "nori-model/ffi", "nori-settings/ffi", "nori-net/ffi"]
 nori-time = { path = "../time" }
 uniffi = { workspace = true, optional = true }
 serde.workspace = true
-rmp-serde.workspace = true
+nori-pack = { path = "../pack" }
 serde_json.workspace = true
 parking_lot.workspace = true
 # LRCLIB's word-timed lyrics come as a lyricsfile, which is YAML. Pure Rust; without its default feature
@@ -36,11 +36,11 @@ nori-settings = { path = "../settings" }
 nori-look = { path = "../look" }
 # The services are asked through the core's Transport.
 nori-net = { path = "../net" }
-# The vocal activity curve timed lyrics are checked against (sync.rs), from the AutoMix analysis.
-nori-player = { path = "../player" }
+# Lyrics timing reads the measurements without running the AutoMix planner.
+nori-audio = { path = "../audio" }
 
 [dev-dependencies]
 # The tests' fake transport implements the async Transport trait.
 async-trait.workspace = true
 # Synthetic songs with a sung line at known times, for the sync check.
-nori-player = { path = "../player", features = ["synth"] }
+nori-mix = { path = "../mix", features = ["synth"] }

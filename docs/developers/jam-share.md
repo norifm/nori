@@ -34,6 +34,10 @@ WebRTC uses STUN for address discovery. Set `NORI_JAM_STUN` at build time to a s
 an empty string for host candidates only. The default is `stun:stun.cloudflare.com:3478`. There is no TURN
 relay. Some networks will allow requests only. Plugin playback still follows the plugin’s declared policy.
 
+On native clients, [nori-peer](../../crates/peer/src/native.rs) supplies UDP sockets, STUN
+discovery and timers to str0m. A blocked STUN server leaves local addresses usable. The web
+client uses the browser's data channel. Both send ordered 16 KiB frames on negotiated channel 0.
+
 The resolver and its connection lifetime live in `crates/core/src/remote/room.rs` and its submodules.
 Range requests use queue sequences. All routes feed the same playback clock, including after a seek.
 

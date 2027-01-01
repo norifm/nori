@@ -1,12 +1,21 @@
-//! The weights of the AutoMix models, in a crate of their own: rustc copies them into the library and the metadata of the
-//! crate that includes them, so in nori-player every edit of the player stored them again in the compiler
-//! cache and in each `target/`. Statics, since a const is also copied into each crate that names it, and one that is
-//! not read is left out of the program.
+//! The weights of Nori's AutoMix models. Keep each file behind a function so rustc can leave the bytes
+//! out of the crate metadata and the linker can drop models the client never reads.
 #![no_std]
 
 /// The beats, bars, parts and singing at a song's ends.
-pub static ENDS: [u8; 7_596_618] = *include_bytes!("../tracker.weights");
+#[inline(never)]
+pub fn ends() -> &'static [u8; 7_596_618] {
+    include_bytes!("../tracker.weights")
+}
+
 /// The singer told from the band.
-pub static SOLO: &[u8] = include_bytes!("../solo.weights");
+#[inline(never)]
+pub fn solo() -> &'static [u8] {
+    include_bytes!("../solo.weights")
+}
+
 /// The letters sung in a song, for its lyrics.
-pub static LETTERS: [u8; 2_468_071] = *include_bytes!("../letters.weights");
+#[inline(never)]
+pub fn letters() -> &'static [u8; 2_468_071] {
+    include_bytes!("../letters.weights")
+}

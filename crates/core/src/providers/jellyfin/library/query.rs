@@ -179,7 +179,7 @@ impl Jellyfin {
             if q.order == "Random" {
                 // A draw large enough to fill the page from the first library
                 // still has to give the other libraries a chance.
-                nori_player::queue::shuffle(&mut items, crate::autofill::seed_now());
+                nori_audio::queue::shuffle(&mut items, crate::autofill::seed_now());
                 items.drain(..(offset as usize).min(items.len()));
                 items.truncate(count as usize);
             } else {

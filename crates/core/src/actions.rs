@@ -8,6 +8,7 @@ use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult};
 use crate::similar::Seed;
 use crate::{Album, Core, ItemKey, Keyed, Song};
+use crate::order::Arrange;
 
 pub use nori_queue::actions::*;
 
@@ -102,7 +103,7 @@ impl Client {
         let lately = |s: &Song| heard.contains(&s.key()) || s.played.as_deref().is_some_and(|p| crate::db::iso_ms(p) >= since);
         let mut songs = nori_library::mixes::weighted_shuffle(songs, crate::autofill::seed_now());
         if songs.len() > count {
-            songs.sort_by_key(lately);
+            songs.arrange_by_key(lately);
             songs.truncate(count);
             songs = nori_library::mixes::weighted_shuffle(songs, crate::autofill::seed_now());
         }

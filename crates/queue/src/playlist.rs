@@ -1,15 +1,15 @@
-//! The app's queue (`nori_player::playlist::Playlist`). Every change is made here first; the platform's
+//! The app's queue (`nori_audio::playlist::Playlist`). Every change is made here first; the platform's
 //! player mirrors it from the returned [`QueueChange`] / [`QueueEdit`].
 
 use nori_automix::planner::TransitionNote;
 use std::sync::Arc;
 
 use nori_model::{ItemKey, PageOrigin, Song};
-use nori_player::playlist::{Playlist, Splice, REPEAT_ALL, REPEAT_ONE};
+use nori_audio::playlist::{Playlist, Splice, REPEAT_ALL, REPEAT_ONE};
 
 // Public so the uniffi scaffolding can name them.
-pub use nori_player::playlist::Hand;
-pub use nori_player::queue::Onto;
+pub use nori_audio::playlist::Hand;
+pub use nori_audio::queue::Onto;
 
 use crate::{queue, Session};
 
@@ -25,7 +25,7 @@ pub(crate) struct Queue {
     /// Bumped by each new queue, so pages re-check [`playlist_from`] only then.
     pub(crate) origin_gen: u32,
     /// Pending autoplay and Next belong to this queue, even when a new one keeps its current entry.
-    pub(crate) refill: nori_player::queue::Refill,
+    pub(crate) refill: nori_audio::queue::Refill,
     /// When the song an undo would put back was taken out, ms (`undo.rs`).
     pub(crate) taken_at: Option<i64>,
     /// The page the queue waits on for the rest of its songs (`follow.rs`).
@@ -486,7 +486,7 @@ impl Session {
     /// [`Session::gain`] for index `index` of `list`, the queue as a player last took it (its indexes name
     /// that list's songs while the live one is edited), so it can set the next song's volume ahead of time.
     pub fn gain_of(&self, list: &Playlist, index: usize, bit_perfect: bool) -> f32 {
-        use nori_player::gain::GainMode;
+        use nori_audio::gain::GainMode;
         if bit_perfect || index >= list.len() {
             return 1.0;
         }
@@ -944,9 +944,9 @@ pub(crate) mod tests {
         let (_dir, s) = opened(|p| p.skip_explicit = true);
         s.register(vec![explicit("e1"), Song::only_id("c".into()), explicit("e2")]);
         s.set(ids(&["e1", "c", "e2"]), Some(1), false, None);
-        let skips = |s: &Session, i: usize| s.skips(&s.playlist(nori_player::playlist::Playlist::clone), i);
+        let skips = |s: &Session, i: usize| s.skips(&s.playlist(nori_audio::playlist::Playlist::clone), i);
         assert_eq!((skips(&s, 0), skips(&s, 1), skips(&s, 2)), (true, false, false), "the last explicit song plays: nothing comes after it");
-        s.repeat(nori_player::playlist::REPEAT_ONE);
+        s.repeat(nori_audio::playlist::REPEAT_ONE);
         assert!(skips(&s, 2), "repeating, the queue goes on past its end");
         let (_dir, s) = opened(|_| {});
         s.register(vec![explicit("e1"), Song::only_id("c".into())]);
@@ -956,19 +956,19 @@ pub(crate) mod tests {
 
     #[test]
     fn replay_gain_by_album_order() {
-        use nori_player::policy::GainMode;
+        use nori_audio::policy::GainMode;
         let rg = nori_model::ReplayGain { track_gain: Some(-6.0), album_gain: Some(-2.0), track_peak: Some(0.5), album_peak: Some(0.5), ..Default::default() };
         let song = |id: &str, track: u32| Song { duration: 200, album_id: Some("GA".into()), track, disc_number: 1, replay_gain: Some(rg.clone()), ..Song::only_id(id.to_string()) };
         let db = |g: f32| (20.0 * g.log10() * 10.0).round() / 10.0;
         let (_dir, s) = opened(|p| p.replay_gain = GainMode::Auto);
         s.register(vec![song("ga1", 1), song("ga2", 2), song("ga3", 3)]);
         s.set(ids(&["ga1", "ga2", "ga3"]), Some(0), false, None);
-        let list = s.playlist(nori_player::playlist::Playlist::clone);
+        let list = s.playlist(nori_audio::playlist::Playlist::clone);
         assert_eq!([0, 1, 2].map(|i| db(s.gain_of(&list, i, false))), [-2.0; 3], "the album played in order");
         assert_eq!(db(s.gain(false)), -2.0, "the current song's");
         assert_eq!(s.gain(true), 1.0, "bit-perfect: untouched");
         s.set(ids(&["ga3", "ga1"]), Some(0), false, None);
-        let list = s.playlist(nori_player::playlist::Playlist::clone);
+        let list = s.playlist(nori_audio::playlist::Playlist::clone);
         assert_eq!([0, 1].map(|i| db(s.gain_of(&list, i, false))), [-6.0; 2], "out of order: each song's own");
         s.set(ids(&["radio:1"]), Some(0), false, None);
         assert_eq!(s.gain(false), 1.0, "a station");
@@ -980,13 +980,13 @@ pub(crate) mod tests {
 
     #[test]
     fn replay_gain_of_the_list_the_player_holds() {
-        use nori_player::policy::GainMode;
+        use nori_audio::policy::GainMode;
         let song = |id: &str, track_gain: f32| Song { duration: 200, replay_gain: Some(nori_model::ReplayGain { track_gain: Some(track_gain), ..Default::default() }), ..Song::only_id(id.to_string()) };
         let db = |g: f32| (20.0 * g.log10() * 10.0).round() / 10.0;
         let (_dir, s) = opened(|p| p.replay_gain = GainMode::Track);
         s.register(vec![song("a", -2.0), song("b", -6.0), song("c", -4.0)]);
         s.set(ids(&["a", "b", "c"]), Some(0), false, None);
-        let held = s.playlist(nori_player::playlist::Playlist::clone);
+        let held = s.playlist(nori_audio::playlist::Playlist::clone);
         // Edited before the player takes it: index 1 of the live queue is "c" now.
         s.remove(0, 1);
         assert_eq!(db(s.gain_of(&held, 1, false)), -6.0, "index 1 of the list the player holds is still \"b\"");
@@ -1109,7 +1109,7 @@ pub(crate) mod tests {
         let rev = s.playlist(|p| p.list_rev());
         s.moved_to(0);
         assert_eq!(s.next_after(Some(2), rev), Some(0), "the two copies of a are distinct");
-        s.repeat(nori_player::playlist::REPEAT_ONE);
+        s.repeat(nori_audio::playlist::REPEAT_ONE);
         assert_eq!(s.next_after(Some(1), rev), Some(2), "Next still skips on repeat one");
         s.set(ids(&["a", "b"]), Some(0), false, None);
         assert_eq!(s.next_after(Some(0), rev), None, "the old index belongs to a different list");

@@ -3,6 +3,7 @@
 use nori_jellyfin::Item;
 
 use crate::{Album, Artist, ArtistRef, LyricWord, Lyrics, Playlist, ReleaseDate, ReplayGain, Song};
+use crate::order::Arrange;
 
 fn cover(item: &Item) -> Option<String> {
     // Keep the image tag in the cache key so replacing a cover at the same
@@ -114,7 +115,7 @@ pub(super) fn lyrics(dto: nori_jellyfin::Lyrics) -> Lyrics {
         // Match from_lines' order even when only one of two simultaneous
         // lines has cues. It omits blank lines from timed lyrics.
         lines.retain(|line| !line.text.trim().is_empty());
-        lines.sort_by_key(|line| ms(line.start.unwrap_or_default()));
+        lines.arrange_by_key(|line| ms(line.start.unwrap_or_default()));
     }
     let (lines, cues): (Vec<_>, Vec<_>) = lines.into_iter().map(|line| ((ms(line.start.unwrap_or_default()), line.text), line.cues)).unzip();
     let mut lyrics = nori_lyrics::formats::from_lines(synced, lines);

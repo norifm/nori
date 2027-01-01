@@ -2,8 +2,8 @@
 //! can never wait on anything. Each block gets a fuel budget; a trap or a block over it bypasses the
 //! stage until the next reset (a seek or another song), when a fresh instance is made.
 
-use nori_player::outputs::OutputKind;
-use nori_player::stage::{Inputs, SoundStage, StageMaker};
+use nori_audio::outputs::OutputKind;
+use nori_audio::stage::{Inputs, SoundStage, StageMaker};
 use wasmtime::component::{Component, Func, Instance, Linker, TypedFunc, WasmList};
 use wasmtime::Store;
 

@@ -3,7 +3,7 @@ use std::{env, error::Error, fs, path::Path};
 
 use nori_lyrics::sync::{check, SyncCheck, SyncKind};
 use nori_model::{LyricLine, LyricWord, Lyrics};
-use nori_player::automix::{analysis::Analyzer, vocal::VocalCurve};
+use nori_mix::automix::{analysis::Analyzer, vocal::VocalCurve};
 
 fn read(path: &Path) -> Result<Vec<LyricLine>, Box<dyn Error>> {
     let mut lines = Vec::new();

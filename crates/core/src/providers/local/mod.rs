@@ -933,14 +933,14 @@ mod tests {
         }
         // Build the index from saved tags, then trace only the unchanged rescan.
         assert_eq!(block(scan::scan(&c.core, &Device, &[], |_| {})).unwrap().songs as usize, files.len());
-        c.core.db.lock().trace_v2(TraceEventCodes::SQLITE_TRACE_ROW, Some(|event| {
+        c.core.db.lock().trace_v2(TraceEventCodes::SQLITE_TRACE_ROW, Some(|event: TraceEvent| {
             let TraceEvent::Row(stmt) = event else { return };
             if stmt.sql().contains("FROM local_files") {
                 ROWS.fetch_add(1, Ordering::Relaxed);
             }
-        }));
+        })).unwrap();
         let size = block(scan::scan(&c.core, &Device, &[], |_| panic!("nothing changed"))).unwrap();
-        c.core.db.lock().trace_v2(TraceEventCodes::empty(), None);
+        c.core.db.lock().trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent)>).unwrap();
         assert_eq!(size.songs as usize, files.len());
         assert_eq!(ROWS.load(Ordering::Relaxed), files.len());
     }

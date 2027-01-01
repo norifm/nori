@@ -303,8 +303,8 @@ pub(crate) fn stream_of(id: &str, path: Option<String>) -> Option<String> {
 fn shared_list(link: &str, base: &str, html: &str) -> Option<PlaylistDetail> {
     let info = html.split_once("__SHARE_INFO__")?.1.trim_start().strip_prefix('=')?;
     // The page writes the player's JSON as a string.
-    let info: String = serde_json::Deserializer::from_str(info).into_iter().next()?.ok()?;
-    let player: SharePlayer = serde_json::from_str(&info).ok()?;
+    let info: String = serde_json::Deserializer::from_slice(info.as_bytes()).into_iter().next()?.ok()?;
+    let player: SharePlayer = serde_json::from_slice(info.as_bytes()).ok()?;
     let songs: Vec<Song> = player
         .tracks
         .into_iter()

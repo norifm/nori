@@ -1,22 +1,22 @@
-//! Android's device types and PCM encodings mapped onto `nori_player::outputs` and `nori_player::dac`,
+//! Android's device types and PCM encodings mapped onto `nori_audio::outputs` and `nori_audio::dac`,
 //! and the calls Kotlin makes on device and format changes.
 
 use nori_model::DacMode;
 #[cfg(feature = "ffi")]
 #[allow(unused_imports)]
 use nori_model::DacBlock;
-use nori_player::dac;
+use nori_audio::dac;
 use crate::profiles::OutputPort;
-use nori_player::outputs::{self, OutputKind};
+use nori_audio::outputs::{self, OutputKind};
 use nori_settings::settings_store::Settings;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 // Public: the uniffi scaffolding in crates/android names them by path.
-pub use nori_player::dac::DacDecision;
+pub use nori_audio::dac::DacDecision;
 #[cfg(any(feature = "ffi", test))]
-pub use nori_player::dac::DacStep;
-pub use nori_player::outputs::Seen;
+pub use nori_audio::dac::DacStep;
+pub use nori_audio::outputs::Seen;
 
 #[cfg(feature = "ffi")]
 #[uniffi::remote(Record)]
@@ -140,12 +140,12 @@ pub fn outputs_refresh(
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn outputs_speaker() -> String {
-    nori_player::outputs::SPEAKER.into()
+    nori_audio::outputs::SPEAKER.into()
 }
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn device_flat() -> String {
-    nori_player::device::FLAT.into()
+    nori_audio::device::FLAT.into()
 }
 
 /// Every output seen, as stored in the app's `settings`.

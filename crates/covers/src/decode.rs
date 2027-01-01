@@ -280,6 +280,31 @@ fn check(width: usize, height: usize) -> Result<(), Error> {
     }
 }
 
+/// Converts a tightly packed 8-bit 4:2:0 moving cover into opaque RGBA.
+/// Limited-range BT.601. The coefficients have 16 fractional bits.
+pub fn write_yuv420(width: usize, [luma, u, v]: [&[u8]; 3], dest: &mut [u8]) -> Result<(), Error> {
+    let n = luma.len();
+    if width == 0 || !width.is_multiple_of(2) || width > n || n > MAX_PIXELS || !n.is_multiple_of(width * 2)
+        || u.len() != n / 4 || v.len() != n / 4 || dest.len() != n * 4
+    {
+        return Err(Error::Target);
+    }
+    for (row, (luma, rgb)) in luma.chunks_exact(width).zip(dest.chunks_exact_mut(width * 4)).enumerate() {
+        let start = row / 2 * (width / 2);
+        let pairs = luma.as_chunks::<2>().0;
+        for (i, (pair, pixels)) in pairs.iter().zip(rgb.as_chunks_mut::<8>().0).enumerate() {
+            let cb = i32::from(u[start + i]) - 128;
+            let cr = i32::from(v[start + i]) - 128;
+            for (&l, pixel) in pair.iter().zip(pixels.as_chunks_mut::<4>().0) {
+                let y = 76309 * (i32::from(l) - 16);
+                let channel = |val: i32| (val >> 16).clamp(0, 255) as u8;
+                *pixel = [channel(y + 104597 * cr), channel(y - 25675 * cb - 53279 * cr), channel(y + 132201 * cb), 255];
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Largest IDCT reduction (8, 4, 2 or 1) that still leaves at least `tw` x `th` pixels to fill.
 fn reduction(width: usize, height: usize, tw: usize, th: usize) -> usize {
     let s = (width as f64 / tw as f64).min(height as f64 / th as f64);
@@ -524,6 +549,25 @@ fn orient(src: &[u8], w: usize, h: usize, turn: u8, t: &mut Target) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_cover_uses_each_chroma_pair_for_a_two_by_two_block() {
+        let gray = [128, 128];
+        let luma = [16, 236, 16, 236, 236, 16, 236, 16];
+        let mut pixels = [0; 32];
+        write_yuv420(4, [&luma, &gray, &[128, 255]], &mut pixels).unwrap();
+        let black = [0, 0, 0, 255];
+        let white = [255; 4];
+        let red = [202, 0, 0, 255];
+        let pink = [255, 152, 255, 255];
+        assert_eq!(pixels.as_chunks::<4>().0, [black, white, red, pink, white, black, pink, red]);
+
+        for width in [0, 1, 3, 6, 8, usize::MAX - 1] {
+            assert_eq!(write_yuv420(width, [&luma, &gray, &gray], &mut pixels), Err(Error::Target));
+        }
+        assert_eq!(write_yuv420(4, [&luma, &gray[..1], &gray], &mut pixels), Err(Error::Target));
+        assert_eq!(write_yuv420(4, [&luma, &gray, &gray], &mut pixels[..31]), Err(Error::Target));
+    }
 
     #[test]
     fn headers() {

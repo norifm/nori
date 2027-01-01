@@ -13,6 +13,6 @@ test = false
 doctest = false
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-nori-player = { path = "../player", default-features = false, features = ["neural-beats", "serde"] }
-rmp-serde.workspace = true
+nori-mix = { path = "../mix", features = ["neural-beats", "serde"] }
+nori-pack = { path = "../pack" }
 wasm-bindgen.workspace = true

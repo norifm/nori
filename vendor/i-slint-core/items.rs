@@ -30,6 +30,8 @@ use crate::input::{
 };
 use crate::item_rendering::{CachedRenderingData, RenderBorderRectangle, RenderRectangle};
 use crate::item_tree::ItemTreeRc;
+#[doc(hidden)]
+pub use crate::generated_code::*;
 pub use crate::item_tree::{ItemRc, ItemTreeVTable};
 use crate::layout::LayoutInfo;
 use crate::lengths::{

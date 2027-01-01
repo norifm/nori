@@ -95,13 +95,13 @@ fn pack_list<'a, T: serde::Serialize>(list: &[T], buf: &'a mut Vec<u8>) -> rusql
         return Ok(RefVal::Null);
     }
     buf.clear();
-    rmp_serde::encode::write_named(&mut *buf, list).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    nori_pack::write_named(buf, list).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     Ok(RefVal::Blob(buf))
 }
 
 fn read_list<T: serde::de::DeserializeOwned>(r: &Row, at: usize) -> rusqlite::Result<Vec<T>> {
     let Some(bytes) = r.get_ref(at)?.as_blob_or_null()? else { return Ok(Vec::new()) };
-    rmp_serde::from_slice(bytes).map_err(|e| rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Blob, Box::new(e)))
+    nori_pack::from_slice(bytes).map_err(|e| rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Blob, Box::new(e)))
 }
 
 #[derive(Default)]
@@ -628,10 +628,10 @@ pub fn genres<'a>(genre: Option<&'a str>, packed: Option<&'a [u8]>) -> impl Iter
 // A source may send a list even for a single genre. Borrow it without allocating a vector.
 fn genre_list<'a>(genre: Option<&'a str>, packed: Option<&'a [u8]>) -> (Option<&'a str>, Vec<&'a str>) {
     let Some(bytes) = packed else { return (genre, Vec::new()) };
-    if let Ok([one]) = rmp_serde::from_slice::<[&str; 1]>(bytes) {
+    if let Ok([one]) = nori_pack::from_slice::<[&str; 1]>(bytes) {
         return (Some(one), Vec::new());
     }
-    let many = rmp_serde::from_slice::<Vec<&str>>(bytes).unwrap_or_default();
+    let many = nori_pack::from_slice::<Vec<&str>>(bytes).unwrap_or_default();
     (genre.filter(|_| many.is_empty()), many)
 }
 

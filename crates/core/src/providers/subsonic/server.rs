@@ -612,7 +612,7 @@ impl Core {
             "SELECT rowid, endpoint, params, playlist, queued_ms FROM pending WHERE server=sid() AND typeof(params)='blob'
              AND (SELECT value FROM kv WHERE server=sid() AND key='server') IS ?1 ORDER BY rowid LIMIT 200",
         )?;
-        let rows = st.query_map([account], |r| {
+        Ok(crate::db::read_rows(&mut st, [account], "queued writes", &mut |r| {
             let endpoint: String = r.get(1)?;
             let params = match endpoint.as_str() {
                 rows::ROW => PendingParams::Row { playlist: r.get(3)?, edit: crate::db::unpack(r, 2)? },
@@ -620,8 +620,7 @@ impl Core {
                 _ => PendingParams::Form(crate::db::unpack(r, 2)?),
             };
             Ok(PendingCall { row_id: r.get(0)?, endpoint, params, packed: r.get(2)?, queued_ms: r.get(4)? })
-        })?;
-        Ok(crate::db::decoded(rows, "queued writes")?)
+        })?)
     }
 
     fn pending_done(c: &rusqlite::Connection, p: &PendingCall, deleted: Option<&PlaylistDelete<'_>>) -> Result<bool> {
@@ -1007,16 +1006,19 @@ impl Client {
 
     /// What the server that serves `url` makes of the login of its profile (this one, or a group's member): why
     /// it would not serve a song. Asked of it now, unless it was lately ([`LOGIN_REST`]). Doesn't wait for a
-    /// lock to end; one that just has still explains the refusal.
-    pub async fn login_at(&self, url: &str) -> Login {
-        let Some(c) = self.serving(url).filter(|c| c.has_login()) else { return Login::Taken };
-        let said = if c.login_rests() { Login::Refused } else { c.login_since(Instant::now()).await };
-        match said {
-            Login::Refused => lockout::refused(&c.core.server.read()),
-            Login::Taken if c.unlocked_within(JUST_UNLOCKED) => return Login::Locked,
-            _ => {}
-        }
-        said
+    /// lock to end; one that just has still explains the refusal. Boxed so the engine, which awaits it, doesn't
+    /// compile the check again.
+    pub fn login_at<'a>(&'a self, url: &'a str) -> futures_util::future::BoxFuture<'a, Login> {
+        Box::pin(async move {
+            let Some(c) = self.serving(url).filter(|c| c.has_login()) else { return Login::Taken };
+            let said = if c.login_rests() { Login::Refused } else { c.login_since(Instant::now()).await };
+            match said {
+                Login::Refused => lockout::refused(&c.core.server.read()),
+                Login::Taken if c.unlocked_within(JUST_UNLOCKED) => return Login::Locked,
+                _ => {}
+            }
+            said
+        })
     }
 
     /// The server that serves `url` would not serve a cover, for a client whose covers don't come through
@@ -3046,13 +3048,13 @@ mod tests {
                 let (c, server) = synced(&[], had);
                 changes(&server, |l| l.albums.push(album("next", 6, "ann", 4)));
                 STATEMENTS.store(0, Ordering::Relaxed);
-                c.core.db.lock().trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(|event| {
+                c.core.db.lock().trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(|event: TraceEvent| {
                     if matches!(event, TraceEvent::Stmt(_, sql) if sql.starts_with("SELECT") && sql.contains("FROM items")) {
                         STATEMENTS.fetch_add(1, Ordering::Relaxed);
                     }
-                }));
+                })).unwrap();
                 assert_eq!(look(&c, &server, false), Some(false));
-                c.core.db.lock().trace_v2(TraceEventCodes::empty(), None);
+                c.core.db.lock().trace_v2(TraceEventCodes::empty(), None::<fn(TraceEvent)>).unwrap();
                 let count = STATEMENTS.load(Ordering::Relaxed);
                 let refreshed = rows(&c);
                 block(c.sync_library()).unwrap();

@@ -22,7 +22,7 @@ rust-codecs = ["nori-player/rust-codecs", "symphonia/vorbis", "symphonia/alac"]
 # The core's queue, transition planner, settings and stream addresses, for a client that links the core.
 core = ["dep:nori-core", "dep:sha2"]
 # AutoMix reads the ends of upcoming songs with Nori's rhythm model on its analysis thread. The web hands them to a worker (`Analyses::read_ends_by`).
-neural-beats = ["core", "nori-core/neural-beats", "dep:tempfile"]
+neural-beats = ["core", "nori-core/neural-beats", "nori-player/neural-beats", "dep:tempfile"]
 # The virtual clock tests run the engine on (`testing`), for this crate's tests and its clients'.
 testing = ["nori-player/synth"]
 # Plugin cast outputs and timestamped PCM inputs.

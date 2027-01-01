@@ -5,160 +5,15 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use sha2::{Digest, Sha256};
-use wasmtime::component::{Component, ComponentType, HasSelf, Lift, Linker, Lower, TypedFunc};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::component::{Component, Linker, Resource, ResourceTable, ResourceTableError};
+use wasmtime::{AsContext, AsContextMut, Config, Engine, StoreContext, StoreContextMut, StoreLimits, StoreLimitsBuilder};
 
 use crate::host::Side;
 use crate::manifest::{Manifest, Refusal};
 use crate::store;
 
-wasmtime::component::bindgen!({
-    world: "nori:plugin/plugin",
-    path: "../../wit",
-    with: {
-        "nori:plugin/sockets.tcp": crate::sockets::Tcp,
-        "nori:plugin/sockets.udp": crate::sockets::Udp,
-        "nori:plugin/pipes.pipe": crate::pipes::Pipe,
-        "nori:plugin/bluetooth.rfcomm": crate::bluetooth::Rfcomm,
-        "nori:plugin/bluetooth.gatt": crate::bluetooth::Gatt,
-        "nori:plugin/usb-hid.connection": crate::usb::Connection,
-    },
-});
-
-pub use exports::nori::plugin as points;
-pub use nori::plugin::types;
-
-mod indexing {
-    wasmtime::component::bindgen!({
-        world: "nori:plugin/indexed-library",
-        path: "../../wit",
-        with: { "nori:plugin/types": super::types },
-    });
-}
-pub use indexing::exports::nori::plugin::library_index;
-
-mod playlists {
-    wasmtime::component::bindgen!({
-        world: "nori:plugin/playlist-edits",
-        path: "../../wit",
-        with: { "nori:plugin/types": super::types },
-    });
-}
-
-mod receiving {
-    wasmtime::component::bindgen!({
-        world: "nori:plugin/received-audio",
-        path: "../../wit",
-        with: { "nori:plugin/types": super::types },
-    });
-}
-pub use receiving::exports::nori::plugin::receiver;
-pub(crate) use receiving::ReceivedAudio;
-
-mod history {
-    wasmtime::component::bindgen!({
-        world: "nori:plugin/account-reads",
-        path: "../../wit",
-        with: { "nori:plugin/types": super::types },
-    });
-}
-
-mod ranges {
-    wasmtime::component::bindgen!({
-        world: "nori:plugin/ranged-playback",
-        path: "../../wit",
-        with: { "nori:plugin/types": super::types, "nori:plugin/provider": super::points::provider },
-    });
-}
-
-mod progress {
-    wasmtime::component::bindgen!({
-        world: "nori:plugin/playback-progress",
-        path: "../../wit",
-        with: { "nori:plugin/types": super::types },
-    });
-}
-pub use progress::exports::nori::plugin::provider_progress;
-
-/// The `account` export, which a plugin built before it lacks.
-const ACCOUNT: &str = "nori:plugin/account@10.0.0";
-
-/// A plugin's exports: the `plugin` world's, which every plugin of this API has, and those added since,
-/// which a plugin built before lacks.
-pub struct Exports {
-    plugin: Plugin,
-    listening: Option<history::AccountReads>,
-    library: Option<indexing::IndexedLibrary>,
-    playlists: Option<playlists::PlaylistEdits>,
-    progress: Option<progress::PlaybackProgress>,
-    ranges: Option<ranges::RangedPlayback>,
-    account_id: Option<TypedFunc<(), (Option<String>,)>>,
-}
-
-impl Exports {
-    pub(crate) fn instantiate(store: &mut Store<Host>, component: &Component, linker: &Linker<Host>) -> wasmtime::Result<Exports> {
-        let instance = linker.instantiate(&mut *store, component)?;
-        let plugin = Plugin::new(&mut *store, &instance)?;
-        let extends = store.data().manifest.extends("account");
-        let id = extends.then(|| instance.get_export_index(&mut *store, None, ACCOUNT)).flatten().and_then(|account| instance.get_export_index(&mut *store, Some(&account), "id"));
-        let account_id = id.map(|f| instance.get_typed_func(&mut *store, f)).transpose()?;
-        let listening = store.data().manifest.extends("listening").then(|| history::AccountReads::new(&mut *store, &instance)).transpose()?;
-        let playlists = store.data().manifest.extends("playlist-rows").then(|| playlists::PlaylistEdits::new(&mut *store, &instance)).transpose()?;
-        let library = store.data().manifest.extends("library-index").then(|| indexing::IndexedLibrary::new(&mut *store, &instance)).transpose()?;
-        let ranges = store.data().manifest.extends("playback-range").then(|| ranges::RangedPlayback::new(&mut *store, &instance)).transpose()?;
-        let progress = store.data().manifest.extends("provider-progress").then(|| progress::PlaybackProgress::new(store, &instance)).transpose()?;
-        Ok(Exports { plugin, account_id, listening, library, playlists, progress, ranges })
-    }
-
-    pub fn playlist_rows(&self) -> Option<&playlists::exports::nori::plugin::playlist_rows::Guest> {
-        self.playlists.as_ref().map(|x| x.nori_plugin_playlist_rows())
-    }
-
-    pub fn library_index(&self) -> Option<&library_index::Guest> {
-        self.library.as_ref().map(|x| x.nori_plugin_library_index())
-    }
-
-    pub fn playback_range(&self) -> Option<&ranges::exports::nori::plugin::playback_range::Guest> {
-        self.ranges.as_ref().map(|x| x.nori_plugin_playback_range())
-    }
-
-    pub fn provider_progress(&self) -> Option<&provider_progress::Guest> {
-        self.progress.as_ref().map(|x| x.nori_plugin_provider_progress())
-    }
-
-    /// Saves playback progress on the provider's signed-in instance; None without entering
-    /// WebAssembly when the plugin does not extend `provider-progress`.
-    pub fn save_progress(&self, store: &mut Store<Host>, progress: &provider_progress::Progress) -> wasmtime::Result<Option<Result<(), types::Error>>> {
-        self.progress.as_ref().map(|x| x.nori_plugin_provider_progress().call_save_progress(store, progress)).transpose()
-    }
-
-    /// Asks the provider's signed-in instance for a saved resume position in milliseconds; None
-    /// without entering WebAssembly when the plugin does not extend `provider-progress`.
-    pub fn resume_position(&self, store: &mut Store<Host>, id: &str) -> wasmtime::Result<Option<u64>> {
-        let Some(x) = &self.progress else { return Ok(None) };
-        x.nori_plugin_provider_progress().call_resume(store, id)
-    }
-
-    /// The optional history export shares the provider's signed-in instance.
-    pub fn recent_plays(&self, store: &mut Store<Host>) -> wasmtime::Result<Option<Result<Vec<types::Song>, types::Error>>> {
-        self.listening.as_ref().map(|x| x.nori_plugin_listening().call_recent_plays(store)).transpose()
-    }
-
-    /// The signed-in account's stable identifier (`account.id`); None from a plugin that doesn't extend
-    /// `account`, or was built before it.
-    pub fn call_account_id(&self, store: &mut Store<Host>) -> wasmtime::Result<Option<String>> {
-        let Some(f) = &self.account_id else { return Ok(None) };
-        Ok(f.call(store, ())?.0)
-    }
-}
-
-impl std::ops::Deref for Exports {
-    type Target = Plugin;
-
-    fn deref(&self) -> &Plugin {
-        &self.plugin
-    }
-}
+pub use nori_plugin_bindings::{library_index, points, provider_progress, receiver, types, Exports};
+pub(crate) use nori_plugin_bindings::{nori, State};
 
 /// The host interfaces linked for a plugin; a plugin importing another can't be installed here.
 pub const LINKED: [&str; 25] = ["log", "store", "http", "settings", "rows", "notices", "sockets", "pipes", "bluetooth", "usb-hid", "usb-reports", "discovery", "lan-serve", "audio-out", "media", "cast", "session", "subsonic", "timers", "sign-in", "wake", "cache", "assets", "parts", "home-filters"];
@@ -360,7 +215,7 @@ pub struct Host {
     /// library is given up as its requests are.
     pub(crate) only_reads: bool,
     /// Its sockets and pipes.
-    pub(crate) table: wasmtime::component::ResourceTable,
+    pub(crate) table: Resources,
     /// The platform's Bluetooth, shared with the plugin host.
     pub(crate) radio: Arc<crate::bluetooth::Radio>,
     pub(crate) usb: Arc<crate::usb::Bus>,
@@ -419,7 +274,7 @@ pub(crate) struct Shared {
 /// A store for an instance of install `code` whose imports reach the host, with its memory capped, its calls
 /// marked by `mark`. Its store, cache and pipes reach only what that install may: none once another
 /// install is in its folder.
-pub(crate) fn store(manifest: Arc<Manifest>, dir: &Path, shared: Shared, mark: crate::safe::Mark, code: crate::package::Code) -> Store<Host> {
+pub(crate) fn store(manifest: Arc<Manifest>, dir: &Path, shared: Shared, mark: crate::safe::Mark, code: crate::package::Code) -> Store {
     let Shared { side, transport, radio, usb, lan, mut pipes, plugins } = shared;
     let kept = store::Store::of_install(dir, code.installed.clone());
     pipes.code = Some(code);
@@ -449,106 +304,95 @@ pub(crate) fn store(manifest: Arc<Manifest>, dir: &Path, shared: Shared, mark: c
         dir: dir.to_path_buf(),
         plugins,
     };
-    let mut s = Store::new(engine(), host);
-    s.limiter(|h| &mut h.limits);
+    let mut s = Store(wasmtime::Store::new(engine(), State::new(host)));
+    s.limiter(|state| &mut behind_mut(state).limits);
     s
 }
 
-/// A wall clock's time, as WASI says it.
-#[derive(ComponentType, Lift, Lower, Clone, Copy)]
-#[component(record)]
-struct Datetime {
-    seconds: u64,
-    nanoseconds: u32,
+/// An instance's store, over its [`Host`]. Made only by [`store`].
+pub struct Store(wasmtime::Store<State>);
+
+/// The host `state` was made of by [`store`].
+fn behind(state: &State) -> &Host {
+    state.host().expect("a plugin's store is made over a Host")
 }
 
-/// The system's randomness: a plugin's sign-in and ids are made of it. Without it, or asked for more than a
-/// plugin can hold, the call fails rather than give what is not random.
-fn random(n: u64) -> wasmtime::Result<Vec<u8>> {
-    wasmtime::ensure!(n <= 1 << 20, "{n} random bytes at once");
-    let mut b = vec![0; n as usize];
-    getrandom::fill(&mut b).map_err(|e| wasmtime::Error::msg(e.to_string()))?;
-    Ok(b)
+fn behind_mut(state: &mut State) -> &mut Host {
+    state.host_mut().expect("a plugin's store is made over a Host")
 }
 
-fn u64_random() -> wasmtime::Result<u64> {
-    Ok(u64::from_le_bytes(random(8)?.try_into().expect("8 bytes")))
-}
-
-/// What a Rust plugin's std takes of WASI, at the versions `component` imports: randomness, the
-/// clocks, an empty environment. Its other WASI imports (files, sockets, stdio) trap: a plugin speaks
-/// through nori's `log` and its other imports.
-pub(crate) fn wasi<T: 'static>(l: &mut Linker<T>, component: &Component) -> wasmtime::Result<()> {
-    let names: Vec<String> = component.component_type().imports(engine()).map(|(n, _)| n.to_string()).filter(|n| n.starts_with("wasi:")).collect();
-    for name in names {
-        let iface = name.split('@').next().unwrap_or_default();
-        let mut i = l.instance(&name)?;
-        match iface {
-            "wasi:random/random" => {
-                i.func_wrap("get-random-bytes", |_, (n,): (u64,)| Ok((random(n)?,)))?;
-                i.func_wrap("get-random-u64", |_, ()| Ok((u64_random()?,)))?;
-            }
-            "wasi:random/insecure" => {
-                i.func_wrap("get-insecure-random-bytes", |_, (n,): (u64,)| Ok((random(n)?,)))?;
-                i.func_wrap("get-insecure-random-u64", |_, ()| Ok((u64_random()?,)))?;
-            }
-            "wasi:random/insecure-seed" => {
-                i.func_wrap("insecure-seed", |_, ()| Ok(((u64_random()?, u64_random()?),)))?;
-            }
-            "wasi:clocks/monotonic-clock" => {
-                i.func_wrap("now", |_, ()| Ok((nori_time::device_us().max(0) as u64 * 1000,)))?;
-                i.func_wrap("resolution", |_, ()| Ok((1_000u64,)))?;
-            }
-            "wasi:clocks/wall-clock" => {
-                i.func_wrap("now", |_, ()| {
-                    let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-                    Ok((Datetime { seconds: d.as_secs(), nanoseconds: d.subsec_nanos() },))
-                })?;
-                i.func_wrap("resolution", |_, ()| Ok((Datetime { seconds: 0, nanoseconds: 1_000 },)))?;
-            }
-            "wasi:cli/environment" => {
-                i.func_wrap("get-environment", |_, ()| Ok((Vec::<(String, String)>::new(),)))?;
-                i.func_wrap("get-arguments", |_, ()| Ok((Vec::<String>::new(),)))?;
-                i.func_wrap("initial-cwd", |_, ()| Ok((None::<String>,)))?;
-            }
-            _ => {}
-        }
+impl Store {
+    pub fn data(&self) -> &Host {
+        behind(self.0.data())
     }
-    l.define_unknown_imports_as_traps(component)
+
+    pub fn data_mut(&mut self) -> &mut Host {
+        behind_mut(self.0.data_mut())
+    }
+}
+
+impl std::ops::Deref for Store {
+    type Target = wasmtime::Store<State>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Store {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl AsContext for Store {
+    type Data = State;
+
+    fn as_context(&self) -> StoreContext<'_, State> {
+        self.0.as_context()
+    }
+}
+
+impl AsContextMut for Store {
+    fn as_context_mut(&mut self) -> StoreContextMut<'_, State> {
+        self.0.as_context_mut()
+    }
+}
+
+/// A resource of `wit/` and what the host keeps for it.
+pub(crate) trait Kept: 'static {
+    type Entry: Send + 'static;
+}
+
+/// An instance's resources: a plugin's handle names its entry, whose type is checked at every look.
+#[derive(Default)]
+pub(crate) struct Resources(ResourceTable);
+
+impl Resources {
+    pub(crate) fn push<R: Kept>(&mut self, entry: R::Entry) -> Result<Resource<R>, ResourceTableError> {
+        self.0.push(entry).map(|r| Resource::new_own(r.rep()))
+    }
+
+    pub(crate) fn get<R: Kept>(&self, r: &Resource<R>) -> Result<&R::Entry, ResourceTableError> {
+        self.0.get(&Resource::new_borrow(r.rep()))
+    }
+
+    pub(crate) fn get_mut<R: Kept>(&mut self, r: &Resource<R>) -> Result<&mut R::Entry, ResourceTableError> {
+        self.0.get_mut(&Resource::new_borrow(r.rep()))
+    }
+
+    pub(crate) fn delete<R: Kept>(&mut self, r: Resource<R>) -> Result<R::Entry, ResourceTableError> {
+        debug_assert!(r.owned());
+        self.0.delete(Resource::new_own(r.rep()))
+    }
 }
 
 /// The linker for `component`'s own instance: the WASI its std needs, and the host interfaces in
 /// [`LINKED`].
-pub(crate) fn linker(component: &Component) -> Result<Linker<Host>, Refusal> {
+pub(crate) fn linker(component: &Component) -> Result<Linker<State>, Refusal> {
     let mut l = Linker::new(engine());
     let err = |e: wasmtime::Error| Refusal::Unreadable(format!("Could not link the plugin to its host interfaces: {e}"));
-    nori::plugin::types::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::log::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::store::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::http::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::settings::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::rows::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::notices::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::sockets::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::pipes::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::bluetooth::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::usb_hid::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::usb_reports::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::discovery::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::lan_serve::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::audio_out::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::media::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::cast::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::session::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::subsonic::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::timers::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::sign_in::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::wake::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::cache::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::assets::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::home_filters::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    nori::plugin::parts::add_to_linker::<Host, HasSelf<Host>>(&mut l, |h| h).map_err(err)?;
-    wasi(&mut l, component).map_err(err)?;
+    nori_plugin_bindings::link(&mut l, component).map_err(err)?;
     Ok(l)
 }
 

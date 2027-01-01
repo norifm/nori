@@ -1,6 +1,6 @@
 //! Controls for the settings screens. The clients supply the words.
 
-use nori_player::automix::beats;
+use nori_audio::NEURAL_BEATS;
 
 use crate::lyrics_sources;
 use crate::codec::K;
@@ -212,7 +212,7 @@ pub fn state(p: &StoredPrefs, out: Output) -> SettingsState {
     };
     // A refused offload is only known to the playback service.
     let output = nori_model::OutputState { hi_res: p.hi_res, bit_perfect: out.dac_bit_perfect, usb: out.usb, offload_refused: false };
-    let policy = nori_player::policy::audio_policy(&prefs, &output);
+    let policy = nori_audio::policy::audio_policy(&prefs, &output);
     let on = lyrics_sources::switched_on(p);
     let lyrics_sources = lyrics_sources::complete_order(&p.lyrics_order)
         .into_iter()
@@ -223,7 +223,7 @@ pub fn state(p: &StoredPrefs, out: Output) -> SettingsState {
         eq_status: eq_status(p, out.dac_bit_perfect),
         offload_paused: !out.usb && p.offload && !policy.offload,
         lyrics_sources,
-        uses_beat_model: beats::AVAILABLE && p.auto_mix.on(),
+        uses_beat_model: NEURAL_BEATS && p.auto_mix.on(),
     }
 }
 
@@ -386,7 +386,7 @@ mod tests {
             let from_old = set_by_name(&off, "autoMix", input).unwrap().prefs;
             assert_eq!(shown(&from_old), shown(&dj), "{input}");
             let plan = from_old.transition_prefs().mix();
-            assert_eq!(plan.style, nori_player::types::MixStyle::Dj);
+            assert_eq!(plan.style, nori_audio::types::MixStyle::Dj);
             assert_eq!((plan.max_transition_s, plan.max_tempo_change_pct), (40., 10.));
         }
         assert!(queue_settings(None).is_empty(), "a jam's guest changes nothing of its host's");
@@ -417,7 +417,7 @@ mod tests {
     #[test]
     fn automix_runs_the_beat_model() {
         use crate::settings::AutoMixMode::*;
-        for (auto_mix, want) in [(Off, false), (Dj, beats::AVAILABLE)] {
+        for (auto_mix, want) in [(Off, false), (Dj, NEURAL_BEATS)] {
             let p = StoredPrefs { auto_mix, ..StoredPrefs::default() };
             assert_eq!(state(&p, Output::default()).uses_beat_model, want, "{auto_mix:?}");
         }

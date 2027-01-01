@@ -23,6 +23,7 @@ mod adapters;
 mod model_peer;
 mod repeater;
 
+pub(crate) use repeater::ConditionalInner;
 pub use repeater::{Conditional, ListViewProperties, RepeatedItemTree, Repeater, RepeaterTracker};
 
 /// Error returned by the row mutation functions of [`Model`] when the modification

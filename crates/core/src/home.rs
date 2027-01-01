@@ -9,6 +9,7 @@ use crate::mixes::board::MixTile;
 use crate::settings::HomeRow;
 use crate::transport::NetError;
 use crate::{Album, FeedShelf, Playlist, Song};
+use crate::order::Arrange;
 use std::sync::Arc;
 use std::collections::HashSet;
 use nori_library::merged::plain;
@@ -185,7 +186,7 @@ impl crate::Core {
             crate::db::items::SONG, table, kept
         );
         let mut st = c.prepare_cached(&sql)?;
-        let rows = st.query_map([crate::db::ItemKind::Song], |r| {
+        Ok(crate::db::read_rows(&mut st, [crate::db::ItemKind::Song], "songs on this device", &mut |r| {
             let song = crate::db::items::song(r, 4)?;
             let played = |at: Option<&str>| at.map_or(0, crate::db::iso_ms);
             let indexed: Option<String> = r.get(3)?;
@@ -196,8 +197,7 @@ impl crate::Core {
                 song,
                 downloaded,
             })
-        })?;
-        Ok(crate::db::decoded(rows, "songs on this device")?)
+        })?)
     }
 
     /// What `shelf` holds in offline mode, `offset` entries in: the same kinds and lengths as the server's
@@ -224,7 +224,7 @@ impl crate::Core {
                 // Only Top songs reads songs on Home; any other order stays the newest download first.
                 if sort == "playCount" {
                     songs.retain(|h| h.plays > 0 || !h.downloaded);
-                    songs.sort_by_key(|h| std::cmp::Reverse(h.plays));
+                    songs.arrange_by_key(|h| std::cmp::Reverse(h.plays));
                     if !descending {
                         songs.reverse();
                     }
@@ -308,13 +308,13 @@ fn downloaded_albums(heard: &[&Heard], sort: crate::browse::AlbumSort, starred: 
     match sort {
         AlbumSort::Recent => {
             albums.retain(|a| stats(a).0 > 0);
-            albums.sort_by_key(|a| Reverse(stats(a).0));
+            albums.arrange_by_key(|a| Reverse(stats(a).0));
         }
         AlbumSort::Frequent => {
             albums.retain(|a| stats(a).1 > 0);
-            albums.sort_by_key(|a| Reverse(stats(a).1));
+            albums.arrange_by_key(|a| Reverse(stats(a).1));
         }
-        AlbumSort::Newest => albums.sort_by_key(|a| Reverse(stats(a).2)),
+        AlbumSort::Newest => albums.arrange_by_key(|a| Reverse(stats(a).2)),
         AlbumSort::Starred => albums.retain(|a| starred(a)),
         AlbumSort::Random => {
             let mut rng = crate::mixes::Rng::new(local_epoch_day() as u64);
@@ -329,7 +329,7 @@ fn downloaded_albums(heard: &[&Heard], sort: crate::browse::AlbumSort, starred: 
                 let day = a.released_day();
                 day > 0 && day <= today
             });
-            albums.sort_by_key(|a| (Reverse(a.released_day()), Reverse(stats(a).2)));
+            albums.arrange_by_key(|a| (Reverse(a.released_day()), Reverse(stats(a).2)));
         }
         AlbumSort::ByName | AlbumSort::ByArtist | AlbumSort::ArtistRows | AlbumSort::ByGenre | AlbumSort::ByYear => {}
     }

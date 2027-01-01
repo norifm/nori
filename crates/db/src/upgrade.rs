@@ -363,7 +363,7 @@ fn repack(c: &Connection, select: &str, insert: &str) -> rusqlite::Result<()> {
         let packed = match serde_json::from_slice::<serde_json::Value>(bytes) {
             Ok(value) => {
                 buf.clear();
-                rmp_serde::encode::write_named(&mut buf, &value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+                nori_pack::write_named(&mut buf, &value).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
                 Some(&buf)
             }
             Err(_) => None,

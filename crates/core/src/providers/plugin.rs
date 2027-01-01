@@ -378,7 +378,7 @@ impl Provider for PluginProvider {
         self.worker.supports_progress()
     }
 
-    fn resume_position(&self, client: &Client, id: &str, answer: nori_player::pipeline::Resume) {
+    fn resume_position(&self, client: &Client, id: &str, answer: nori_audio::progress::Resume) {
         let id = id.to_owned();
         self.calls(client).while_current().post(move |s, x| {
             answer.answer(x.resume_position(s, &id)?);
@@ -1056,7 +1056,7 @@ mod tests {
         }).unwrap();
         let resume = |duration| {
             let (tx, rx) = std::sync::mpsc::channel();
-            let (request, answer) = nori_player::pipeline::Resume::new(duration, move || tx.send(()).unwrap());
+            let (request, answer) = nori_audio::progress::Resume::new(duration, move || tx.send(()).unwrap());
             client.request_resume(&key, || request);
             rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
             *answer.get().unwrap()

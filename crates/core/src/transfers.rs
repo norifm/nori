@@ -10,6 +10,7 @@ use crate::cache_policy::{Page, Read};
 use crate::client::{Client, NetResult, Write};
 use crate::settings_pages::LibraryDownload;
 use crate::{db, Core, ItemKey, Keyed, Song};
+use crate::order::Arrange;
 
 pub use nori_transfers::kept::{KeptChange, KeptCheck};
 pub use nori_transfers::transfers::*;
@@ -40,7 +41,7 @@ impl Core {
         let c = self.db.lock();
         let mut st = c.prepare_cached(&format!("SELECT {} FROM downloads i WHERE {} ORDER BY ts DESC", db::items::SONG, downloads_where(done)))?;
         // A row that doesn't read (a damaged file SQLite still reads) is left out, as the profile opens.
-        let songs = db::decoded(st.query_map([], |r| db::items::song(r, 0))?, "downloads")?;
+        let songs = crate::db::read_rows(&mut st, [], "downloads", &mut |r| db::items::song(r, 0))?;
         Ok(songs)
     }
 }
@@ -53,8 +54,7 @@ impl Core {
         let mut covers = Vec::new();
         for done in [true, false] {
             let mut st = c.prepare_cached(&format!("SELECT cover_art, nullif(server, sid()) FROM downloads WHERE {} AND cover_art IS NOT NULL GROUP BY server, cover_art ORDER BY max(ts) DESC", downloads_where(done)))?;
-            let rows = st.query_map([], |r| Ok(ItemKey { id: r.get(0)?, source: r.get(1)? }))?;
-            covers.extend(db::decoded(rows, "downloads' covers")?.into_iter().map(|key| key.text().into_owned()));
+            covers.extend(crate::db::read_rows(&mut st, [], "downloads' covers", &mut |r| Ok(ItemKey { id: r.get(0)?, source: r.get(1)? }))?.into_iter().map(|key| key.text().into_owned()));
         }
         Ok(covers)
     }
@@ -240,7 +240,7 @@ impl Core {
     pub async fn downloads_to_clear(&self) -> crate::Result<Vec<ItemKey>> {
         let _sync = self.kept_sync.lock().await;
         let mut members = self.others();
-        members.sort_by(|a, b| a.0.cmp(&b.0));
+        members.arrange_by(|a, b| a.0.cmp(&b.0));
         let mut guards = Vec::new();
         for (_, member) in &members {
             guards.push(member.core.kept_sync.lock().await);
@@ -251,8 +251,7 @@ impl Core {
         let tx = db.transaction()?;
         let ids = {
             let mut query = tx.prepare(concat!("SELECT nullif(server, sid()), id FROM downloads WHERE server ", crate::db::in_profile!()))?;
-            let rows = query.query_map([], |r| crate::db::key_of(r, 0))?;
-            crate::db::decoded(rows, "downloads")?
+            crate::db::read_rows(&mut query, [], "downloads", &mut |r| crate::db::key_of(r, 0))?
         };
         for table in ["kept_songs", "kept_brought", "kept_playlists"] {
             tx.execute(&format!(concat!("DELETE FROM {} WHERE server ", crate::db::in_profile!()), table), [])?;
@@ -504,8 +503,7 @@ impl Core {
     pub(crate) fn indexed_songs(&self) -> crate::Result<Vec<crate::Song>> {
         self.read_index(|c| {
             let mut st = c.prepare(&format!("SELECT {} FROM items i WHERE server=sid() AND kind=?1 ORDER BY rowid", crate::db::items::SONG))?;
-            let rows = st.query_map([crate::db::ItemKind::Song], |r| crate::db::items::song(r, 0))?;
-            Ok(crate::db::decoded(rows, "songs")?)
+            Ok(crate::db::read_rows(&mut st, [crate::db::ItemKind::Song], "songs", &mut |r| crate::db::items::song(r, 0))?)
         })
     }
 }
@@ -549,8 +547,7 @@ impl Core {
         let songs = {
             let c = self.db.lock();
             let mut st = c.prepare_cached(&format!(concat!("SELECT {} FROM downloads i WHERE server ", crate::db::in_profile!(), " AND done=1 AND album_id=?1 AND nullif(server, sid()) IS ?2 ORDER BY ts DESC"), crate::db::items::SONG))?;
-            let rows = st.query_map(rusqlite::params![id, source], |r| crate::db::items::song(r, 0))?;
-            crate::db::decoded(rows, "downloads")?
+            crate::db::read_rows(&mut st, rusqlite::params![id, source], "downloads", &mut |r| crate::db::items::song(r, 0))?
         };
         Ok(crate::library::downloaded_album(songs))
     }
@@ -567,8 +564,7 @@ impl Core {
             };
             let mut st = c.prepare_cached(&sql)?;
             let arg = if !id.is_empty() { &id } else { &name };
-            let rows = st.query_map(rusqlite::params![arg, source], |r| crate::db::items::song(r, 0))?;
-            crate::db::decoded(rows, "downloads")?
+            crate::db::read_rows(&mut st, rusqlite::params![arg, source], "downloads", &mut |r| crate::db::items::song(r, 0))?
         };
         Ok(crate::library::downloaded_artist(songs))
     }
@@ -605,8 +601,7 @@ impl Core {
                 crate::db::items::SONG
             );
             let mut st = c.prepare_cached(&sql)?;
-            let rows = st.query_map(rusqlite::params![source, id], |r| crate::db::items::song(r, 0))?;
-            (stored_name, crate::db::decoded(rows, "downloads")?)
+            (stored_name, crate::db::read_rows(&mut st, rusqlite::params![source, id], "downloads", &mut |r| crate::db::items::song(r, 0))?)
         };
         let playlist = self.playlist_meta(&id, &source, stored_name);
         Ok(crate::library::downloaded_playlist(playlist, songs))
@@ -698,7 +693,7 @@ impl Core {
 
     /// Whether the beat model reads downloads once saved: with AutoMix on, in a build that has it.
     pub fn download_beats(&self) -> bool {
-        nori_player::automix::beats::AVAILABLE && self.session.settings.in_effect(|p| p.auto_mix.on())
+        nori_mix::automix::beats::AVAILABLE && self.session.settings.in_effect(|p| p.auto_mix.on())
     }
 
     /// Whether `id` is a finished download whose saved file has not been probed for its actual quality yet.
@@ -963,7 +958,7 @@ impl Core {
                 "GROUP BY kp.server, kp.id"
             ))?;
             // The favorites have a page of their own.
-            let rows = st.query_map([kept::FAVORITES], |r| {
+            for (source, id, stored_name, song_count, duration, ts, cover) in crate::db::read_rows(&mut st, [kept::FAVORITES], "kept playlists", &mut |r| {
                 Ok((
                     r.get::<_, Option<String>>(0)?,
                     r.get::<_, String>(1)?,
@@ -973,8 +968,7 @@ impl Core {
                     r.get::<_, i64>(5)?,
                     r.get::<_, Option<String>>(6)?,
                 ))
-            })?;
-            for (source, id, stored_name, song_count, duration, ts, cover) in crate::db::decoded(rows, "kept playlists")? {
+            })? {
                 let mut p = lookup(&id, &source, stored_name);
                 p.song_count = Some(song_count);
                 p.duration = duration;
@@ -1004,7 +998,7 @@ impl Core {
             let rank = kept.iter().filter_map(|s| done_pos.get(&s.key())).min().copied().unwrap_or(usize::MAX);
             out.push((i64::MAX - rank as i64, p));
         }
-        out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| crate::db::natural_cmp(&a.1.name, &b.1.name)));
+        out.arrange_by(|a, b| b.0.cmp(&a.0).then_with(|| crate::db::natural_cmp(&a.1.name, &b.1.name)));
         Ok(out.into_iter().map(|(_, p)| p).collect())
     }
 

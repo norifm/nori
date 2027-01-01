@@ -61,7 +61,7 @@ pub struct SoundBand {
     pub channel: BandChannel,
 }
 
-impl From<&SoundBand> for nori_player::dsp::Band {
+impl From<&SoundBand> for nori_audio::dsp::Band {
     fn from(b: &SoundBand) -> Self {
         Self { kind: b.kind, freq: b.freq as f64, gain_db: b.gain_db as f64, q: b.q as f64, channel: b.channel as i32 }
     }
@@ -149,12 +149,12 @@ pub enum HeadphoneSound {
 impl HeadphoneSound {
     /// The crossfeed level, dB; 0 is none.
     pub fn crossfeed_db(self) -> f32 {
-        if self == HeadphoneSound::Natural { nori_player::dsp::CROSSFEED_NATURAL_DB as f32 } else { 0.0 }
+        if self == HeadphoneSound::Natural { nori_audio::dsp::CROSSFEED_NATURAL_DB as f32 } else { 0.0 }
     }
 
     /// The virtualizer's strength, 0 to 1.
     pub fn virtualizer(self) -> f32 {
-        if self == HeadphoneSound::Wide { nori_player::spatial::WIDE as f32 } else { 0.0 }
+        if self == HeadphoneSound::Wide { nori_audio::spatial::WIDE as f32 } else { 0.0 }
     }
 }
 
@@ -472,10 +472,10 @@ impl AutoMixMode {
     }
 
     /// Plain crossfades keep their own beat-matching limits.
-    pub fn style(self) -> nori_player::types::MixStyle {
+    pub fn style(self) -> nori_audio::types::MixStyle {
         match self {
-            AutoMixMode::Off => nori_player::types::MixStyle::ShortBlend,
-            AutoMixMode::Dj => nori_player::types::MixStyle::Dj,
+            AutoMixMode::Off => nori_audio::types::MixStyle::ShortBlend,
+            AutoMixMode::Dj => nori_audio::types::MixStyle::Dj,
         }
     }
 }
@@ -517,7 +517,7 @@ pub enum AutoFillKind {
     Albums,
 }
 
-/// The highest output rate; above it songs are resampled down (`nori_player::policy::capped_rate`).
+/// The highest output rate; above it songs are resampled down (`nori_audio::policy::capped_rate`).
 /// Part of a sound profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, nori_settings_derive::Choice)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
@@ -868,6 +868,30 @@ pub struct SavedServer {
 }
 
 impl SavedServer {
+    /// The icon ID shared by profile sync and backups. An unnamed local profile may
+    /// explicitly choose a letter instead of the default folder.
+    pub fn stored_icon(&self) -> &'static str {
+        if self.kind == ServerKind::Local && self.name.trim().is_empty() && self.icon == ProfileIcon::Letter {
+            CHOSEN_LETTER
+        } else {
+            self.icon.id()
+        }
+    }
+
+    /// Apply the legacy profile rules before using a stored or synced server.
+    pub fn check_stored(&mut self, kind: Option<&str>, icon: Option<&str>) {
+        self.icon = match icon {
+            Some("letter") | None if kind == Some("local") && self.name.trim().is_empty() => ProfileIcon::Provider,
+            Some(CHOSEN_LETTER) => ProfileIcon::Letter,
+            icon => icon.and_then(ProfileIcon::from_id).unwrap_or_default(),
+        };
+        // The built-in YouTube Music's account stayed with it: the plugin signs in again.
+        if kind == Some(BUILT_IN_YOUTUBE_MUSIC) {
+            self.user.clear();
+        }
+        self.check();
+    }
+
     pub(crate) fn check(&mut self) {
         self.proxy = self.proxy.take().and_then(checked_proxy);
         // Only a plain file name can refer to a picture in the profile directory.
@@ -1066,7 +1090,7 @@ pub struct StoredPrefs {
     /// Graphic on a new install; older installs with a parametric setup keep it ([`load`]).
     #[setting("eqMode", PICK, default = EqMode::Graphic, show = K::Choice(EqMode::NAMES), effect = SOUND, sound)]
     pub eq_mode: EqMode,
-    /// Graphic sliders, dB, low to high: 5, 10, 15 or 31 (`nori_player::graphic`).
+    /// Graphic sliders, dB, low to high: 5, 10, 15 or 31 (`nori_audio::graphic`).
     #[setting("eqGraphic", GRAPHIC, default = vec![0.0; 10], hidden, effect = SOUND, sound)]
     pub eq_graphic: Vec<f32>,
     /// The headphone correction the sliders were fitted to (dB on `graphic::target_grid`), refitted on a
@@ -1332,17 +1356,17 @@ fn encode_floats(g: &[f32]) -> String {
 /// A target from its text; empty when invalid.
 pub(crate) fn decode_target(s: &str) -> Vec<f32> {
     let g: Option<Vec<f32>> = s.split(',').map(float).collect();
-    g.filter(|g| g.len() == nori_player::graphic::TARGET_POINTS && g.iter().all(|v| v.is_finite())).unwrap_or_default()
+    g.filter(|g| g.len() == nori_audio::graphic::TARGET_POINTS && g.iter().all(|v| v.is_finite())).unwrap_or_default()
 }
 
 /// Graphic sliders from their text: one number per band of a valid layout, held to the gain range.
 pub(crate) fn decode_graphic(s: &str) -> Option<Vec<f32>> {
     let g: Vec<f32> = s.split(',').map(|v| float(v).map(|v| EQ_RANGES.gain.hold(v))).collect::<Option<_>>()?;
-    nori_player::graphic::LAYOUTS.contains(&g.len()).then_some(g)
+    nori_audio::graphic::LAYOUTS.contains(&g.len()).then_some(g)
 }
 
 /// Volume boost limit, dB.
-const VOLUME_BOOST_MAX: f32 = nori_player::dsp::VOLUME_BOOST_MAX_DB as f32;
+const VOLUME_BOOST_MAX: f32 = nori_audio::dsp::VOLUME_BOOST_MAX_DB as f32;
 
 /// The stored ranking, completed with any service it does not name.
 const LYRICS_ORDER: Custom<Vec<LyricsService>> = Custom {
@@ -1491,8 +1515,8 @@ impl SoundEffects {
     }
 
     /// The chain's effects (crossfeed is the equalizer's, [`HeadphoneSound::crossfeed_db`]).
-    pub fn player(&self) -> nori_player::dsp::Effects {
-        nori_player::dsp::Effects {
+    pub fn player(&self) -> nori_audio::dsp::Effects {
+        nori_audio::dsp::Effects {
             compressor: self.compressor.map(CompressorPreset::settings),
             virtualizer: self.headphone.virtualizer() as f64,
             boost_db: self.volume_boost_db as f64,
@@ -1513,12 +1537,12 @@ impl StoredPrefs {
     /// Whether the sound chain is needed (anything that alters samples is on and the output is not
     /// bypassed). Audio offload is off while it is.
     pub fn sound_chain_on(&self) -> bool {
-        !self.sound_bypass && nori_player::policy::sound_on(self.eq_enabled, self.headphone.crossfeed_db(), self.balance, self.mono, self.limiter, self.effects().on())
+        !self.sound_bypass && nori_audio::policy::sound_on(self.eq_enabled, self.headphone.crossfeed_db(), self.balance, self.mono, self.limiter, self.effects().on())
     }
 
-    /// How songs are leveled (`nori_player::gain`).
-    pub fn gain_prefs(&self) -> nori_player::gain::GainPrefs {
-        nori_player::gain::GainPrefs { mode: self.replay_gain, target_lufs: self.level.lufs() }
+    /// How songs are leveled (`nori_audio::gain`).
+    pub fn gain_prefs(&self) -> nori_audio::gain::GainPrefs {
+        nori_audio::gain::GainPrefs { mode: self.replay_gain, target_lufs: self.level.lufs() }
     }
 
     /// What the transition planner reads from the settings (`nori_automix::planner::Planner`): AutoMix
@@ -1813,7 +1837,7 @@ fn migrate_sound(s: &mut SoundSettings, number: impl Fn(&str) -> Option<f32>) {
     if s.effects.compressor.is_some() {
         // Unset controls had the defaults of the time.
         let knob = |k: &str, d: f64| number(k).map_or(d, f64::from);
-        s.effects.compressor = Some(CompressorPreset::nearest(nori_player::compressor::CompressorSettings {
+        s.effects.compressor = Some(CompressorPreset::nearest(nori_audio::compressor::CompressorSettings {
             threshold_db: knob("compThresholdDb", -20.0),
             ratio: knob("compRatio", 3.0),
             attack_ms: knob("compAttackMs", 10.0),
@@ -1829,13 +1853,13 @@ fn migrate_sound(s: &mut SoundSettings, number: impl Fn(&str) -> Option<f32>) {
 
 /// Add the old bass shelf to the equalizer in use, starting from flat if it was off.
 fn add_bass_boost(s: &mut SoundSettings, db: f32) {
-    let shelf = nori_player::dsp::bass_shelf(db);
+    let shelf = nori_audio::dsp::bass_shelf(db);
     s.eq_preamp_db = if s.eq_enabled { s.eq_preamp_db.map(|p| EQ_RANGES.preamp.hold(p - db)) } else { None };
     match s.eq_mode {
         EqMode::Graphic => {
             let count = layout_of(s);
             let r = EQ_RANGES.gain;
-            let boost = nori_player::graphic::sliders_for(&[nori_player::dsp::Band::from(&shelf)], count, r.max as f64);
+            let boost = nori_audio::graphic::sliders_for(&[nori_audio::dsp::Band::from(&shelf)], count, r.max as f64);
             let base = if s.eq_enabled { std::mem::take(&mut s.eq_graphic) } else { vec![0.0; count] };
             s.eq_graphic = base.into_iter().zip(boost).map(|(g, b)| r.hold(g + b as f32)).collect();
             s.eq_graphic_target.clear();
@@ -1855,14 +1879,6 @@ pub fn server_from(v: &Value) -> Option<SavedServer> {
     let o = v.as_object()?;
     // Absent in profiles saved before there were kinds.
     let kind = o.get("kind").and_then(Value::as_str);
-    let named = o.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty());
-    let icon = match o.get("icon").and_then(Value::as_str) {
-        // Local files without a name have no letter of their own: what was stored before they started out
-        // with the folder.
-        Some("letter") | None if kind == Some("local") && !named => ProfileIcon::Provider,
-        Some(CHOSEN_LETTER) => ProfileIcon::Letter,
-        icon => icon.and_then(ProfileIcon::from_id).unwrap_or_default(),
-    };
     let mut profile = SavedServer {
         id: text(o.get("id")?),
         kind: kind.and_then(ServerKind::from_id).unwrap_or_default(),
@@ -1871,8 +1887,7 @@ pub fn server_from(v: &Value) -> Option<SavedServer> {
         alt_url: opt_string(o, "altUrl"),
         jam_user: opt_string(o, "jamUser"),
         jam_password: opt_string(o, "jamPassword"),
-        // The built-in YouTube Music's account stayed with it: the plugin signs in again.
-        user: if kind == Some(BUILT_IN_YOUTUBE_MUSIC) { String::new() } else { opt_string(o, "user") },
+        user: opt_string(o, "user"),
         password: opt_string(o, "password"),
         api_key: opt_string(o, "apiKey"),
         legacy_auth: opt_bool(o, "legacyAuth"),
@@ -1884,7 +1899,7 @@ pub fn server_from(v: &Value) -> Option<SavedServer> {
         wifi_only: opt_bool(o, "wifiOnly"),
         music_folder_ids: folder_ids(o),
         alt_max_bit_rate: opt_i32(o, "altMaxBitRate"),
-        icon,
+        icon: ProfileIcon::default(),
         picture: o.get("picture").and_then(Value::as_str).map(String::from),
         own_picture: o.get("ownPicture").and_then(Value::as_str).map(String::from),
         scrobble_off: opt_bool(o, "scrobbleOff"),
@@ -1898,7 +1913,7 @@ pub fn server_from(v: &Value) -> Option<SavedServer> {
         playback_provider: opt_bool(o, "playbackProvider"),
         provider_name: o.get("providerName").and_then(Value::as_str).filter(|n| !n.is_empty()).map(String::from),
     };
-    profile.check();
+    profile.check_stored(kind, o.get("icon").and_then(Value::as_str));
     Some(profile)
 }
 
@@ -1966,11 +1981,8 @@ pub fn server_json(s: &SavedServer) -> Value {
         "id": s.id, "kind": s.kind.id(), "name": s.name, "url": s.url, "altUrl": s.alt_url, "user": s.user, "password": s.password,
         "apiKey": s.api_key, "legacyAuth": s.legacy_auth, "headers": s.headers, "allowSelfSigned": s.allow_self_signed,
         "clientCert": s.client_cert, "clientCertPassword": s.client_cert_password, "wifiOnly": s.wifi_only,
-        "musicFolderIds": s.music_folder_ids, "altMaxBitRate": s.alt_max_bit_rate, "icon": s.icon.id(),
+        "musicFolderIds": s.music_folder_ids, "altMaxBitRate": s.alt_max_bit_rate, "icon": s.stored_icon(),
     });
-    if s.kind == ServerKind::Local && s.name.trim().is_empty() && s.icon == ProfileIcon::Letter {
-        v["icon"] = CHOSEN_LETTER.into();
-    }
     let given = |text| Some(text).filter(|t: &&String| !t.is_empty());
     let texts = [
         ("jamUser", given(&s.jam_user)),
@@ -2283,7 +2295,7 @@ pub(crate) fn set_named(p: &mut StoredPrefs, name: &str, value: &str) -> Option<
         }
         // Graphic band count: redraw the curve or refit the correction.
         "eqLayout" => {
-            let count = value.trim().parse().ok().filter(|c| nori_player::graphic::LAYOUTS.contains(c))?;
+            let count = value.trim().parse().ok().filter(|c| nori_audio::graphic::LAYOUTS.contains(c))?;
             match fit_target(&p.eq_graphic_target, count) {
                 Some((sliders, preamp)) => (p.eq_graphic, p.eq_preamp_db) = (sliders, Some(preamp)),
                 None => p.eq_graphic = relayout_graphic(&p.eq_graphic, count),
@@ -2378,16 +2390,16 @@ fn band_of(b: &nori_model::EqBand) -> SoundBand {
 
 /// The graphic layout in use; 10 when the sliders are not a valid layout.
 fn layout_of(s: &SoundSettings) -> usize {
-    if nori_player::graphic::LAYOUTS.contains(&s.eq_graphic.len()) { s.eq_graphic.len() } else { 10 }
+    if nori_audio::graphic::LAYOUTS.contains(&s.eq_graphic.len()) { s.eq_graphic.len() } else { 10 }
 }
 
 /// Graphic sliders for another layout that draw the same curve; unchanged for an invalid `count`.
 pub(crate) fn relayout_graphic(sliders: &[f32], count: usize) -> Vec<f32> {
-    if !nori_player::graphic::LAYOUTS.contains(&count) {
+    if !nori_audio::graphic::LAYOUTS.contains(&count) {
         return sliders.to_vec();
     }
     let g: Vec<f64> = sliders.iter().map(|v| *v as f64).collect();
-    nori_player::graphic::relayout(&g, count).into_iter().map(|v| EQ_RANGES.gain.hold(((v * 10.0).round() / 10.0) as f32)).collect()
+    nori_audio::graphic::relayout(&g, count).into_iter().map(|v| EQ_RANGES.gain.hold(((v * 10.0).round() / 10.0) as f32)).collect()
 }
 
 /// One graphic slider moved, held to the gain range; an index past the end changes nothing. Clears the
@@ -2404,48 +2416,48 @@ pub fn set_graphic(mut s: SoundSettings, index: u32, gain_db: f32) -> SoundSetti
 /// boosting; None without a target.
 fn fit_target(target: &[f32], count: usize) -> Option<(Vec<f32>, f32)> {
     let t: Vec<f64> = target.iter().map(|v| *v as f64).collect();
-    let fit = nori_player::graphic::fit_target(&t, count, EQ_RANGES.gain.max as f64)?;
+    let fit = nori_audio::graphic::fit_target(&t, count, EQ_RANGES.gain.max as f64)?;
     Some((fit.sliders.iter().map(|v| *v as f32).collect(), EQ_RANGES.preamp.hold(fit.preamp_db as f32)))
 }
 
 /// A headphone correction (AutoEQ text: a `GraphicEQ:` curve or filters) as a graphic fitting target;
 /// None when the text has neither.
 pub(crate) fn correction_target(text: &str) -> Option<Vec<f32>> {
-    let target = match nori_player::eqfit::parse_graphic(text) {
-        Some(points) => nori_player::graphic::target_from_points(&points),
+    let target = match nori_audio::eqfit::parse_graphic(text) {
+        Some(points) => nori_audio::graphic::target_from_points(&points),
         None => {
             let preset = parametric_preset(text);
             if preset.bands.is_empty() {
                 return None;
             }
-            let bands: Vec<nori_player::dsp::Band> = preset.bands.iter().map(nori_player::dsp::Band::from).collect();
-            nori_player::graphic::target_from_bands(&bands)
+            let bands: Vec<nori_audio::dsp::Band> = preset.bands.iter().map(nori_audio::dsp::Band::from).collect();
+            nori_audio::graphic::target_from_bands(&bands)
         }
     };
     Some(target.iter().map(|v| *v as f32).collect())
 }
 
 fn preset_sliders(p: &NamedPreset, count: usize) -> Vec<f32> {
-    let bands: Vec<nori_player::dsp::Band> = p.bands.iter().map(nori_player::dsp::Band::from).collect();
+    let bands: Vec<nori_audio::dsp::Band> = p.bands.iter().map(nori_audio::dsp::Band::from).collect();
     let r = EQ_RANGES.gain;
-    nori_player::graphic::sliders_for(&bands, count, r.max as f64).into_iter().map(|v| r.hold(v as f32)).collect()
+    nori_audio::graphic::sliders_for(&bands, count, r.max as f64).into_iter().map(|v| r.hold(v as f32)).collect()
 }
 
 /// Identify the curve itself, including after a profile is restored or a band edit is undone.
 /// Cache the fitted sliders per supported layout so a drag never refits the presets.
 pub fn preset_index(mode: EqMode, graphic: &[f32], bands: &[SoundBand]) -> Option<usize> {
     use std::sync::OnceLock;
-    use nori_player::graphic::LAYOUTS;
+    use nori_audio::graphic::LAYOUTS;
     static GRAPHIC: [OnceLock<Vec<Vec<f32>>>; LAYOUTS.len()] = [const { OnceLock::new() }; LAYOUTS.len()];
     static PARAMETRIC: OnceLock<Vec<Vec<SoundBand>>> = OnceLock::new();
     match mode {
         EqMode::Graphic => {
             let layout = LAYOUTS.iter().position(|&n| n == graphic.len())?;
-            let curves = GRAPHIC[layout].get_or_init(|| nori_player::dsp::eq_presets().iter().map(|p| preset_sliders(p, graphic.len())).collect());
+            let curves = GRAPHIC[layout].get_or_init(|| nori_audio::dsp::eq_presets().iter().map(|p| preset_sliders(p, graphic.len())).collect());
             curves.iter().position(|curve| curve == graphic)
         }
         EqMode::Parametric => {
-            let curves = PARAMETRIC.get_or_init(|| nori_player::dsp::eq_presets().iter().map(|p| p.bands.iter().map(band_of).collect()).collect());
+            let curves = PARAMETRIC.get_or_init(|| nori_audio::dsp::eq_presets().iter().map(|p| p.bands.iter().map(band_of).collect()).collect());
             curves.iter().position(|curve| curve == bands)
         }
     }
@@ -2668,8 +2680,8 @@ pub fn mode_preamp_db(eq_enabled: bool, eq_preamp_db: Option<f32>, mode: EqMode,
         return 0.0;
     }
     eq_preamp_db.unwrap_or_else(|| match mode {
-        EqMode::Graphic => nori_player::dsp::auto_preamp_db(graphic.iter().map(|g| (EqKind::Peaking, *g))),
-        EqMode::Parametric => nori_player::dsp::auto_preamp_db(bands.iter().map(|b| (b.kind, b.gain_db))),
+        EqMode::Graphic => nori_audio::dsp::auto_preamp_db(graphic.iter().map(|g| (EqKind::Peaking, *g))),
+        EqMode::Parametric => nori_audio::dsp::auto_preamp_db(bands.iter().map(|b| (b.kind, b.gain_db))),
     })
 }
 
@@ -3350,7 +3362,7 @@ pub fn server_kind_restored(kept: String) -> Option<ServerKind> {
 /// Android keeps the add/edit form in saved state while its screen is made anew.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn server_form_kept(profile: SavedServer) -> Option<Vec<u8>> {
-    rmp_serde::to_vec_named(&profile).ok()
+    nori_pack::to_vec_named(&profile).ok()
 }
 
 /// Older screens saved the profile as a JSON string.
@@ -3359,7 +3371,7 @@ pub fn server_form_restored(kept: Vec<u8>) -> Option<SavedServer> {
     if kept.first() == Some(&b'{') {
         return server_from(&serde_json::from_slice(&kept).ok()?);
     }
-    let mut profile: SavedServer = rmp_serde::from_slice(&kept).ok()?;
+    let mut profile: SavedServer = nori_pack::from_slice(&kept).ok()?;
     profile.check();
     Some(profile)
 }
@@ -3520,7 +3532,7 @@ pub fn storage_index_files(names: Vec<String>) -> Vec<u32> {
 
 /// Reads an AutoEQ "ParametricEQ.txt" / Equalizer APO preset (`Preamp: -6.2 dB`,
 /// `Filter 1: ON PK Fc 105 Hz Gain -3.5 dB Q 0.70`). The filter number is optional (`Filter: ON PK …`).
-/// A file with no filters but a `GraphicEQ:` curve is fitted with parametric filters (`nori_player::eqfit`).
+/// A file with no filters but a `GraphicEQ:` curve is fitted with parametric filters (`nori_audio::eqfit`).
 /// Other lines are ignored.
 pub fn parse_eq_preset(text: String) -> EqPreset {
     fitted_preset(&text)
@@ -3528,7 +3540,7 @@ pub fn parse_eq_preset(text: String) -> EqPreset {
 
 /// A valid graphic curve always fits to filters. A download check only needs to parse it.
 pub fn has_eq_curve(text: &str) -> bool {
-    !parametric_preset(text).bands.is_empty() || nori_player::eqfit::parse_graphic(text).is_some()
+    !parametric_preset(text).bands.is_empty() || nori_audio::eqfit::parse_graphic(text).is_some()
 }
 
 fn fitted_preset(text: &str) -> EqPreset {
@@ -3536,8 +3548,8 @@ fn fitted_preset(text: &str) -> EqPreset {
     if !preset.bands.is_empty() {
         return preset;
     }
-    let Some(points) = nori_player::eqfit::parse_graphic(text) else { return preset };
-    let fit = nori_player::eqfit::fit_graphic(&points);
+    let Some(points) = nori_audio::eqfit::parse_graphic(text) else { return preset };
+    let fit = nori_audio::eqfit::fit_graphic(&points);
     EqPreset { preamp_db: fit.preamp_db, bands: fit.bands }
 }
 
@@ -3780,7 +3792,7 @@ mod tests {
             max_rate: MaxRate::Khz96,
             bit_perfect: false,
         };
-        assert_eq!(rmp_serde::from_slice::<SoundSettings>(&nori_db::pack(&s).unwrap()).unwrap(), s);
+        assert_eq!(nori_pack::from_slice::<SoundSettings>(&nori_db::pack(&s).unwrap()).unwrap(), s);
         assert_eq!(legacy_sound(&backup_sound(&s)).unwrap(), s);
         assert_eq!(legacy_sound(&backup_sound(&SoundSettings { eq_preamp_db: None, ..s.clone() })).unwrap().eq_preamp_db, None);
 
@@ -4686,8 +4698,8 @@ mod tests {
     #[test]
     fn preset_follows_the_curve_after_edits() {
         let index = |s: &SoundSettings| preset_index(s.eq_mode, &s.eq_graphic, &s.eq_bands);
-        for (i, preset) in nori_player::dsp::eq_presets().iter().enumerate() {
-            for n in nori_player::graphic::LAYOUTS {
+        for (i, preset) in nori_audio::dsp::eq_presets().iter().enumerate() {
+            for n in nori_audio::graphic::LAYOUTS {
                 let mut s = apply_preset(SoundSettings { eq_mode: EqMode::Graphic, eq_graphic: vec![0.; n], ..sound() }, preset);
                 assert_eq!(index(&s), Some(i));
                 let gain = s.eq_graphic[0];
@@ -4796,14 +4808,14 @@ mod tests {
         assert_eq!(zero.eq_preamp_db, Some(0.0), "an imported pre-amp is kept even at 0");
 
         // Correction fits graphic sliders.
-        let graphic = include_str!("../../player/testdata/graphiceq/sennheiser-hd-600.txt");
-        let parametric = include_str!("../../player/testdata/graphiceq/sennheiser-hd-600.parametric.txt");
+        let graphic = include_str!("../../audio/testdata/graphiceq/sennheiser-hd-600.txt");
+        let parametric = include_str!("../../audio/testdata/graphiceq/sennheiser-hd-600.parametric.txt");
         let g = SoundSettings { eq_mode: EqMode::Graphic, eq_enabled: false, ..sound() };
         let s = import(g.clone(), graphic).unwrap();
         assert!(s.eq_enabled && s.eq_mode == EqMode::Graphic, "it stays on the graphic equalizer");
         assert_eq!(s.eq_graphic.len(), 10);
         assert_eq!(s.eq_bands, g.eq_bands, "the parametric bands are left as they were");
-        assert_eq!(s.eq_graphic_target.len(), nori_player::graphic::TARGET_POINTS);
+        assert_eq!(s.eq_graphic_target.len(), nori_audio::graphic::TARGET_POINTS);
         let preamp = s.eq_preamp_db.unwrap();
         assert!(preamp < -3.0, "the pre-amp pays back the boost: {preamp}");
         // The filters, where there is no curve, are a target too.

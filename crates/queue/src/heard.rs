@@ -1,10 +1,10 @@
-//! The audible song and position for the seek bar and now-playing page (`nori_player::heard` over the
+//! The audible song and position for the seek bar and now-playing page (`nori_audio::heard` over the
 //! player's own report). Asked every frame, so answers are packed into an `i64` and nothing allocates.
 
 use crate::Session;
 use nori_model::ItemKey;
-use nori_player::engine::Heard;
-use nori_player::heard::{HeardTracker, PlayerNow, Playhead, Seen};
+use nori_audio::heard::Heard;
+use nori_audio::heard::{HeardTracker, PlayerNow, Playhead, Seen};
 
 /// No held ending, no mix: the player's report stands.
 const NOTHING: Heard = Heard {

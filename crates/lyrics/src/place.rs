@@ -1,4 +1,4 @@
-//! Every word of a song's lyrics put where it is sung, by the letters heard in the song (`nori_player::automix::sung`).
+//! Every word of a song's lyrics put where it is sung, by the letters heard in the song (`nori_audio::sung`).
 //! Lines timed by their source keep their words near them; plain text is timed from nothing. Words that are not sung in
 //! the song, and those in another alphabet, are left as they were.
 //!
@@ -8,7 +8,7 @@
 
 use nori_model::letters::fold;
 use nori_model::{LyricLine, LyricWord, Lyrics, LyricsTiming};
-use nori_player::automix::sung::{Sung, KINDS, RATE};
+use nori_audio::sung::{Sung, KINDS, RATE};
 
 use crate::lyrics::utf16_at;
 

@@ -18,7 +18,7 @@ pub(crate) const TABLE: &str =
 pub struct Favorite {
     pub kind: Starrable,
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", serialize_with = "nori_pack::binary::optional", deserialize_with = "nori_pack::binary::read_optional")]
     packed: Option<Vec<u8>>,
     pub sealed_ms: i64,
 }
@@ -34,7 +34,7 @@ impl Favorite {
     }
 
     pub fn record<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
-        rmp_serde::from_slice(self.packed.as_deref()?).ok()
+        nori_pack::from_slice(self.packed.as_deref()?).ok()
     }
 }
 
@@ -90,8 +90,7 @@ pub fn seals(c: &Connection, mut visit: impl FnMut(Starrable, &str, i64)) -> rus
 /// This profile's favorites kept here, the newest sealed first.
 pub fn favorites(c: &Connection) -> rusqlite::Result<Vec<Favorite>> {
     let mut st = c.prepare_cached("SELECT kind, id, packed, sealed_ms FROM favorites_here WHERE server=sid() ORDER BY sealed_ms DESC, id")?;
-    let rows = st.query_map([], |r| favorite(r, 0))?;
-    crate::decoded(rows, "favorites")
+    crate::read_rows(&mut st, [], "favorites", &mut |r| favorite(r, 0))
 }
 
 /// Keeps `f` for this profile, replacing one of its kind and id.
@@ -108,8 +107,7 @@ pub fn drop(c: &Connection, kind: Starrable, id: &str) -> rusqlite::Result<bool>
 /// Every profile's favorites kept here, by profile id, for a backup.
 pub fn every(c: &Connection) -> rusqlite::Result<Vec<(String, Favorite)>> {
     let mut st = c.prepare("SELECT server, kind, id, packed, sealed_ms FROM favorites_here WHERE packed IS NOT NULL OR kind=3 ORDER BY server, sealed_ms DESC, id")?;
-    let rows = st.query_map([], |r| Ok((r.get(0)?, favorite(r, 1)?)))?;
-    crate::decoded(rows, "favorites")
+    crate::read_rows(&mut st, [], "favorites", &mut |r| Ok((r.get(0)?, favorite(r, 1)?)))
 }
 
 /// Keeps a backup's favorites, each under its profile id; one kept here already stays as it is.

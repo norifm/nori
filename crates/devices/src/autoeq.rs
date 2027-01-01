@@ -453,7 +453,7 @@ mod tests {
         use std::sync::Mutex;
 
         const PARAMETRIC: &str = "Preamp: -6.3 dB\nFilter 1: ON LSC Fc 105 Hz Gain 6.5 dB Q 0.70\nFilter 2: ON PK Fc 125 Hz Gain -2.7 dB Q 0.55\n";
-        const GRAPHIC: &str = include_str!("../../player/testdata/graphiceq/sony-wh-1000xm6-analog-cable.txt");
+        const GRAPHIC: &str = include_str!("../../audio/testdata/graphiceq/sony-wh-1000xm6-analog-cable.txt");
 
         /// Answers by the end of the address: (".. ParametricEQ.txt", status, body); anything else fails to connect.
         struct Web {

@@ -9,6 +9,9 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::num::NonZeroUsize;
 
+#[cfg(target_vendor = "apple")]
+mod collection;
+
 const FONT_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
 
 /// NORI: A font manager that only opens fonts given as data. A system one on Linux reads fontconfig's
@@ -101,7 +104,7 @@ impl FontCache {
             && let Some(typeface) = read_fonts::CollectionRef::new(font.data.as_ref())
                 .ok()
                 .and_then(|ttc| ttc.get(font.index).ok())
-                .map(|ttf| write_fonts::FontBuilder::new().copy_missing_tables(ttf).build())
+                .and_then(collection::extract_face)
                 .and_then(|new_ttf| {
                     self.font_mgr.new_from_data(skia_safe::Data::new_with_owner(new_ttf), None)
                 })

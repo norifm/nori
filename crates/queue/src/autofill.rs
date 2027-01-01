@@ -1,5 +1,5 @@
 //! Refilling the queue past its end. When and from which seed to fetch, and a next pressed while the
-//! fetch is in flight, are `nori_player::queue::Refill`'s; the platform mirrors the songs
+//! fetch is in flight, are `nori_audio::queue::Refill`'s; the platform mirrors the songs
 //! accepted by the queue.
 //!
 //! [`rank`] rotates candidates: each pick is stored (`autofill_picks`), and candidates neither picked nor
@@ -13,7 +13,7 @@ use nori_library::mixes::Rng;
 use nori_model::{ItemKey, Keyed, Song};
 use rusqlite::{params, Connection};
 use nori_net::transport::NetError;
-use nori_player::queue::{refillable, shuffle};
+use nori_audio::queue::{refillable, shuffle};
 
 use crate::playlist::{Hand, Queue};
 use crate::Session;
@@ -36,7 +36,7 @@ pub const RANDOM_ALBUMS: i32 = 3;
 pub type Got<T> = Result<T, NetError>;
 
 /// The queue's last entry in play order.
-fn end_of(p: &nori_player::playlist::Playlist) -> Option<usize> {
+fn end_of(p: &nori_audio::playlist::Playlist) -> Option<usize> {
     p.play_order().next_back()
 }
 
@@ -212,7 +212,7 @@ impl Session {
     pub fn append_after_end(&self, end: QueueEnd, ids: Vec<ItemKey>) -> Option<u32> {
         let mut queue = self.queue.lock();
         let list = &queue.list;
-        if ids.is_empty() || list.repeat() != nori_player::playlist::REPEAT_OFF
+        if ids.is_empty() || list.repeat() != nori_audio::playlist::REPEAT_OFF
             || queue.origin_gen != end.generation || queue.end_entry() != end.after
         {
             return None;
@@ -582,14 +582,14 @@ mod tests {
         assert!(s.autofill_start());
         let after = s.queue_end();
         // Play next inserts after the current song, so the end is still em2.
-        s.take(2, vec![ItemKey::own("mine")], vec![nori_player::playlist::Hand::Next]);
+        s.take(2, vec![ItemKey::own("mine")], vec![nori_audio::playlist::Hand::Next]);
         assert_eq!(s.queue_end().last.map(|k| k.id).as_deref(), Some("em2"));
         assert_eq!(append(&s, &after, &["em3"], 0), Some(false), "no next was waiting");
         // Songs appended elsewhere move the end: the fill is dropped.
         s.moved_to(3);
         assert!(s.autofill_start());
         let after = s.queue_end();
-        s.take(5, vec![ItemKey::own("em4")], vec![nori_player::playlist::Hand::No]);
+        s.take(5, vec![ItemKey::own("em4")], vec![nori_audio::playlist::Hand::No]);
         assert_eq!(append(&s, &after, &["late"], 0), None);
         assert!(s.autofill_start());
         let after = s.queue_end();
@@ -623,7 +623,7 @@ mod tests {
 
     #[test]
     fn repeat_drops_a_pending_refill_and_its_next() {
-        use nori_player::playlist::{REPEAT_ALL, REPEAT_OFF};
+        use nori_audio::playlist::{REPEAT_ALL, REPEAT_OFF};
         let s = crate::playlist::tests::session(&["last"], 0);
         let after = s.queue_end();
         assert_eq!(s.autofill_next_at(1_000), FillNext::Fetch);

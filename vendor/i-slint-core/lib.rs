@@ -46,6 +46,7 @@ pub mod debug_log;
 #[doc(hidden)]
 pub mod font_collection;
 pub mod future;
+pub mod generated_code;
 pub mod graphics;
 pub mod input;
 pub mod item_focus;

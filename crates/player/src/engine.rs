@@ -30,6 +30,8 @@ use crate::played::{Change, PickupFallback, PickupRender, Step, Unmixed};
 use crate::stage::{no_facts, SongFacts};
 use crate::automix::mixer::{MixRelease, Mixer};
 use crate::transitions::Parting;
+pub use nori_audio::heard::{Heard, StreamId};
+pub use nori_mix::transitions::{Plan, Planning};
 use crate::types::{MixSpan, Part, TransitionPlan};
 use crate::automix::resample::{Resampler, Tables};
 use crate::pcm::{ByteStretcher, Format};
@@ -90,43 +92,28 @@ fn span_us(frames: usize, pace: f64, out: Format) -> i64 {
     (frames as f64 * pace * 1_000_000.0 / out.rate as f64).round() as i64
 }
 
-/// A transition from one track into the next, from the planner. Equal when it sounds the same, so a
-/// new plan that only changes log text does not rebuild the ending.
-#[derive(Debug, Clone)]
-pub struct Plan {
-    pub incoming_id: ItemKey,
-    /// What the mixer runs.
-    pub mixer: TransitionPlan,
-    /// Made while an analysis it would use is still to come: it may change when that lands, so the
-    /// seek bar waits until it is settled or mixed into the output.
-    pub awaits_analysis: bool,
-    /// Taken instead once the song's ending is at hand without its singer ([`Parting`]). The seek bar shows neither before
-    /// that is settled.
-    pub parted: Option<Box<TransitionPlan>>,
+// These calculations depend on the renderer's hold, seams and buffers. The planner
+// and queue only need the plan itself.
+trait RenderPlan {
+    fn guard_peaks(&self, out: Format) -> bool;
+    fn hold_us(&self) -> i64;
+    fn tail_us(&self) -> i64;
+    fn seam_us(&self) -> i64;
+    fn in_skip_us(&self) -> i64;
+    fn tempo_ratio(&self) -> f32;
+    fn ramp_us(&self) -> i64;
+    fn held_loop(&self, rate: u32) -> Option<HeldLoop>;
+    fn hold_bytes(&self, late_us: i64, out: Format) -> usize;
+    fn out_stretching(&self) -> bool;
+    fn stretching(&self) -> bool;
+    fn shorten_wash_fade(&mut self, end: i64) -> bool;
 }
 
-impl PartialEq for Plan {
-    fn eq(&self, o: &Plan) -> bool {
-        self.incoming_id == o.incoming_id && self.mixer.sounds_same(&o.mixer)
-    }
-}
-
-impl Plan {
+impl RenderPlan for Plan {
     fn guard_peaks(&self, out: Format) -> bool {
         matches!(out.channels, 1 | 2) && self.mixer.kind != crate::types::TransitionKind::EqualPowerFade
     }
 
-    pub fn out_start_us(&self) -> i64 {
-        self.mixer.out_start_ms * 1000
-    }
-    pub fn duration_us(&self) -> i64 {
-        self.mixer.duration_ms * 1000
-    }
-    /// Outgoing song time the transition spans, µs: its length, but under a bend; a loop's rounds counted. It may run
-    /// past what it hears of the song, and past the song's end.
-    pub fn held_us(&self) -> i64 {
-        (self.mixer.out_song_ms(self.mixer.duration_ms as f64) * 1000.0).round() as i64
-    }
     /// Outgoing audio the transition holds, µs of the song: what it hears of it, a loop's slice once.
     fn hold_us(&self) -> i64 {
         (self.mixer.out_held_ms() * 1000.0).round() as i64
@@ -187,16 +174,6 @@ impl Plan {
     }
 }
 
-/// A stream the decoder announces: its song, the queue entry it plays (its sequence number), and a serial
-/// new for each stream, so the same song twice in a row (queued twice, repeat one) is two streams. The
-/// engine tells streams apart by serial; the song and entry are for the host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StreamId {
-    pub song: ItemKey,
-    pub seq: u64,
-    pub serial: u64,
-}
-
 /// A stream's format as the decoder announces it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamFormat {
@@ -233,17 +210,6 @@ pub trait Downstream {
     fn position_us(&mut self, source_ended: bool) -> Option<i64>;
 }
 
-/// The answer to [`Host::ask_plan`].
-// Moved, never kept: boxing the plan would allocate on the engine's thread.
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
-pub enum Planning {
-    /// The plan, or `None` for gapless.
-    Made(Option<Plan>),
-    /// Still being worked out: asked again, it is there once the host has woken the player.
-    Working,
-}
-
 /// What the engine asks of the platform. Called on the engine's thread; must be quick.
 pub trait Host {
     /// The transition out of song `outgoing_id` as queue entry `outgoing_seq` (the same song queued twice
@@ -272,28 +238,6 @@ pub trait Host {
     fn log(&mut self, _message: &str) {}
     /// Monotonic clock, ms.
     fn now_ms(&self) -> i64;
-}
-
-/// What is audible while the reported position runs ahead of it: the stream whose held ending plays and
-/// the position in it (song time). The seek bar and title show this.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Heard {
-    /// The held stream's serial; `None` whenever the player's position is what is audible.
-    pub id: Option<u64>,
-    pub us: i64,
-    /// [`Host::now_ms`] when `us` was read.
-    pub at_ms: i64,
-    /// Position in the held song where the next song becomes the louder.
-    pub until_us: i64,
-    /// A mix is audible now.
-    pub mixing: bool,
-    /// Where playback lands in the next stream at takeover, and its tempo ratio in the mix.
-    pub next_from_us: i64,
-    pub next_rate: f32,
-    /// The serial of the stream mixed out of (a mix into the stream after it is planned or audible),
-    /// and where in it the next stream takes over.
-    pub from: Option<u64>,
-    pub audible_us: i64,
 }
 
 /// What a stream's ending is to be.

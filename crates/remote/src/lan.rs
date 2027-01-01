@@ -96,21 +96,18 @@ pub fn door_order(doors: impl IntoIterator<Item = SocketAddr>, nets: &[Net]) -> 
 
 /// A door body carries exactly one MessagePack value. Reject a second value or a truncated tail.
 #[cfg(feature = "std")]
-pub fn read_body<'a, T: serde::Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, rmp_serde::decode::Error> {
-    use rmp_serde::decode::Error;
-    use serde::Deserialize;
-    let mut reader = rmp_serde::Deserializer::from_read_ref(bytes);
-    reader.set_max_depth(128);
+pub fn read_body<'a, T: serde::Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, nori_pack::Error> {
+    let mut reader = nori_pack::Deserializer::new(bytes);
     let value = T::deserialize(&mut reader)?;
-    match u8::deserialize(&mut reader) {
-        Err(Error::InvalidMarkerRead(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(value),
-        _ => Err(Error::Syntax("trailing bytes in door body".into())),
+    if !reader.is_empty() {
+        return Err(serde::de::Error::custom("trailing bytes in door body"));
     }
+    Ok(value)
 }
 
 /// Each sealed message is a MessagePack binary value, including empty messages.
 #[cfg(feature = "std")]
-pub fn pack_frames(frames: &[Vec<u8>]) -> Result<Vec<u8>, rmp_serde::encode::Error> {
+pub fn pack_frames(frames: &[Vec<u8>]) -> Result<Vec<u8>, nori_pack::Error> {
     use serde::Serializer;
     struct Frame<'a>(&'a [u8]);
     impl serde::Serialize for Frame<'_> {
@@ -119,12 +116,12 @@ pub fn pack_frames(frames: &[Vec<u8>]) -> Result<Vec<u8>, rmp_serde::encode::Err
         }
     }
     let mut bytes = Vec::new();
-    rmp_serde::Serializer::new(&mut bytes).collect_seq(frames.iter().map(|f| Frame(f)))?;
+    nori_pack::Serializer::new(&mut bytes).collect_seq(frames.iter().map(|f| Frame(f)))?;
     Ok(bytes)
 }
 
 #[cfg(feature = "std")]
-pub fn unpack_frames(bytes: &[u8]) -> Result<Vec<Vec<u8>>, rmp_serde::decode::Error> {
+pub fn unpack_frames(bytes: &[u8]) -> Result<Vec<Vec<u8>>, nori_pack::Error> {
     Ok(read_body::<Vec<&[u8]>>(bytes)?.into_iter().map(<[u8]>::to_vec).collect())
 }
 

@@ -96,8 +96,7 @@ impl Core {
     fn imports_due(&self, before_ms: i64) -> crate::Result<Vec<(bool, String)>> {
         let c = self.db.lock();
         let mut st = c.prepare_cached("SELECT mixed, id FROM imported_playlists WHERE server=sid() AND checked_ms < ?1 ORDER BY checked_ms")?;
-        let rows = st.query_map([before_ms], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(db::decoded(rows, "imported playlists")?)
+        Ok(crate::db::read_rows(&mut st, [before_ms], "imported playlists", &mut |r| Ok((r.get(0)?, r.get(1)?)))?)
     }
 }
 

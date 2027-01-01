@@ -14,7 +14,7 @@ name = "nori_ios"
 [dependencies]
 nori-plugins = { path = "../plugins" }
 serde.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 futures-util.workspace = true
 nori-core = { path = "../core", default-features = false, features = ["cert", "plugins"] }
 nori-engine = { path = "../engine", features = ["core", "neural-beats"] }

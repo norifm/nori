@@ -544,7 +544,8 @@ impl nori_plugins::Client for Watched {
                 match e {
                     mdns_sd::ServiceEvent::ServiceResolved(s) => {
                         let Some(ip) = crate::remote::address_of(&s) else { continue };
-                        let name = s.fullname.strip_suffix(&format!(".{ty}")).unwrap_or(&s.fullname).to_string();
+                        // The full name escapes the dots in the device's own name.
+                        let name = mdns_sd::instance_name_unescaped(&s.fullname);
                         let txt = s.txt_properties.iter().map(|t| nori_plugins::TxtEntry { key: t.key().to_string(), value: t.val_str().to_string() }).collect();
                         p.discovered(kind.clone(), nori_plugins::Service { name, host: ip.to_string(), port: s.port, txt });
                     }

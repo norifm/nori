@@ -175,7 +175,7 @@ impl Tracks {
 fn player_stream(base: &str, song: &str, page: &str) -> Option<String> {
     let (_, value) = page.split_once("\"src\"")?;
     let value = value.trim_start().strip_prefix(':')?.trim_start();
-    let stream = serde_json::Deserializer::from_str(value).into_iter::<String>().next()?.ok()?;
+    let stream = serde_json::Deserializer::from_slice(value.as_bytes()).into_iter::<String>().next()?.ok()?;
     stream.strip_prefix(base)?.strip_prefix("/ext/stream?")?;
     let url = url::Url::parse(&stream).ok()?;
     if url.fragment().is_some() || stream.chars().any(char::is_control) { return None }

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use nori_model::deciders::{ButtonAct, Deciders, Focus, FocusAct, Later, Press, Roles, Shown};
 use nori_model::Song;
-use nori_player::outputs::OutputPort;
+use nori_audio::outputs::OutputPort;
 
 use crate::convert::song_out;
 use crate::runtime::points::deciders as w;

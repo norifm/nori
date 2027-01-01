@@ -4,49 +4,27 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
-extern crate alloc;
-
-#[cfg(not(feature = "std"))]
-mod math;
-mod prelude;
+// Keep the player API stable for clients that also run playback.
+pub use nori_audio::{compressor, dac, device, dither, dsp, eqfit, focus, gain, graphic, heap, key, outputs, policy, spatial, transport};
+#[cfg(feature = "std")]
+pub use nori_audio::{heard, playlist, queue, stage};
 
 #[cfg(feature = "std")]
 pub mod apart;
 #[cfg(feature = "std")]
-pub mod automix;
+pub use nori_mix::{automix, pcm, played, transitions};
 #[cfg(feature = "std")]
 pub mod burst;
 #[cfg(feature = "std")]
 mod chain;
-pub mod compressor;
-pub mod dac;
-pub mod device;
 #[cfg(feature = "std")]
-pub mod decode;
-pub mod dither;
-pub mod dsp;
+pub use nori_decode as decode;
 #[cfg(feature = "std")]
 pub mod engine;
-pub mod eqfit;
-pub mod focus;
-pub mod gain;
-pub mod graphic;
-pub mod heap;
-pub mod key;
-pub mod outputs;
-#[cfg(feature = "std")]
-pub mod heard;
-#[cfg(feature = "std")]
-pub mod pcm;
+#[cfg(test)]
+mod plan_fuzz;
 #[cfg(feature = "std")]
 pub mod pipeline;
-#[cfg(feature = "std")]
-pub mod played;
-#[cfg(feature = "std")]
-pub mod playlist;
-pub mod policy;
-#[cfg(feature = "std")]
-pub mod queue;
 #[cfg(feature = "std")]
 pub mod render;
 #[cfg(feature = "std")]
@@ -54,19 +32,13 @@ pub mod silence;
 #[cfg(feature = "std")]
 pub mod sink;
 #[cfg(any(test, feature = "synth"))]
-pub mod files;
+pub use nori_decode::files;
 #[cfg(any(test, feature = "synth"))]
 pub mod sim;
 #[cfg(feature = "std")]
 pub mod sonic;
-pub mod spatial;
 #[cfg(feature = "std")]
 pub mod speed;
-#[cfg(feature = "std")]
-pub mod stage;
-#[cfg(feature = "std")]
-pub mod transitions;
-pub mod transport;
 pub mod types;
 
 /// Allocation checks for the audio path.

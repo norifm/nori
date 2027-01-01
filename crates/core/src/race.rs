@@ -27,7 +27,7 @@ impl LyricsCache for Core {
         let _ = self.db.lock().execute("UPDATE cache SET body=?3 WHERE server=sid() AND key=?1 AND body=?2", rusqlite::params![key, old, new]);
     }
 
-    fn voice(&self, song: &Song) -> Option<nori_player::automix::vocal::VocalCurve> {
+    fn voice(&self, song: &Song) -> Option<nori_mix::automix::vocal::VocalCurve> {
         if !self.sync_lyrics() { return None; }
         self.analysis_voice(&ItemKey::own(&song.id)).ok().flatten()
     }
@@ -657,12 +657,12 @@ impl LyricsShown for Unseen {
 }
 
 impl Client {
-    /// Looks up a downloaded song's lyrics so they work offline, marking its lyrics work done when the
-    /// lookup ends.
-    pub async fn lyrics_for_download(&self, id: ItemKey) {
+    /// Fetches lyrics for offline use on the download worker. Polling here keeps the
+    /// engine from compiling the provider lookup a second time.
+    pub fn blocking_lyrics_for_download(&self, id: ItemKey) {
         let downloads = &self.core.downloads;
         downloads.with(|t| t.working(&id, crate::transfers::Work::Lyrics));
-        let _ = self.lyrics_warm(id.clone()).await;
+        let _ = crate::transport::block_on(self.lyrics_warm(id.clone()));
         downloads.with(|t| t.work_done(&id, crate::transfers::Work::Lyrics));
     }
 }
@@ -1223,9 +1223,9 @@ pub(crate) mod tests {
 
     /// A sung song measured into an analyser, its first line's time, and LRCLIB's answer for it: a line
     /// per sung phrase, 1.2 s late (plus the 0.2 s lead sync.rs expects).
-    fn late_lyrics() -> (nori_player::automix::analysis::Analyzer, f64, String, u32) {
-        use nori_player::automix::analysis::Analyzer;
-        use nori_player::automix::eval::{Song as Synthetic, Style, FULL, SUNG};
+    fn late_lyrics() -> (nori_mix::automix::analysis::Analyzer, f64, String, u32) {
+        use nori_mix::automix::analysis::Analyzer;
+        use nori_mix::automix::eval::{Song as Synthetic, Style, FULL, SUNG};
         let synthetic = Synthetic { sections: vec![(4, FULL), (12, SUNG), (6, FULL), (12, SUNG), (4, FULL)], ..Synthetic::new("offset", Style::Backbeat, 112.0, 2, false) };
         let (x, truth) = synthetic.render();
         let mut a = Analyzer::new(synthetic.rate, 0);
@@ -1365,7 +1365,7 @@ pub(crate) mod tests {
         c.core.download_queue(vec![s.clone()]).unwrap();
         c.core.download_done(ItemKey::own(&s.id)).unwrap();
         fake.answer(SYNCED);
-        block(c.lyrics_for_download(ItemKey::own(&s.id)));
+        c.blocking_lyrics_for_download(ItemKey::own(&s.id));
 
         let read = || open(&c, &fake, &s.id, &asked);
         let first = read();
@@ -1549,7 +1549,7 @@ pub(crate) mod tests {
         fake.answer(SYNCED);
         fake.answer(SYNCED);
         for id in ["ext-deezer-7", "dla-1", "dla-2"] {
-            block(c.lyrics_for_download(ItemKey::own(id)));
+            c.blocking_lyrics_for_download(ItemKey::own(id));
         }
         let lyrics: Vec<String> = fake.asked().into_iter().filter(|u| u.contains("getLyricsBySongId")).collect();
         assert_eq!(lyrics.len(), 3, "{lyrics:?}");

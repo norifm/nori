@@ -45,7 +45,9 @@ rustdoc-args = ["--generate-link-to-definition"]
 default = [
     "softbuffer",
     "wgpu-30",
+    "image-decoders",
 ]
+image-decoders = ["i-slint-core/image-decoders", "i-slint-core/svg"]
 image-pixel-format-gray8 = ["i-slint-core/image-pixel-format-gray8"]
 image-pixel-format-rgb565 = ["i-slint-core/image-pixel-format-rgb565"]
 kms = ["softbuffer/kms"]
@@ -123,8 +125,6 @@ features = [
     "default",
     "box-shadow-cache",
     "shared-parley",
-    "image-decoders",
-    "svg",
 ]
 default-features = false
 
@@ -148,7 +148,7 @@ features = ["std"]
 version = "0.1"
 
 [dependencies.skia-safe]
-version = "0.157.0"
+version = "0.158.0"
 features = ["gl"]
 
 [dependencies.spin_on]
@@ -191,7 +191,7 @@ features = [
 default-features = false
 
 [target.'cfg(not(any(target_vendor = "apple", target_family = "windows")))'.dependencies.skia-safe]
-version = "0.157.0"
+version = "0.158.0"
 features = [
     "gl",
     "vulkan",
@@ -217,7 +217,7 @@ optional = true
 default-features = false
 
 [target.'cfg(target_family = "windows")'.dependencies.skia-safe]
-version = "0.157.0"
+version = "0.158.0"
 features = ["d3d"]
 
 [target.'cfg(target_family = "windows")'.dependencies.wgpu-29]
@@ -303,7 +303,7 @@ default-features = false
 version = "0.41"
 
 [target.'cfg(target_vendor = "apple")'.dependencies.skia-safe]
-version = "0.157.0"
+version = "0.158.0"
 features = ["metal"]
 
 [target.'cfg(target_vendor = "apple")'.dependencies.wgpu-29]
@@ -331,6 +331,3 @@ version = "30"
 optional = true
 default-features = false
 package = "wgpu-hal"
-
-[target.'cfg(target_vendor = "apple")'.dependencies.write-fonts]
-version = "0.50"

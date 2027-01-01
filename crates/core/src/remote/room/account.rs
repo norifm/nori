@@ -104,7 +104,7 @@ impl Remote {
             let login = me.guest_login();
             let mut cache = access.lock().await;
             let grant = match &login {
-                Some(p) => me.grant(p, &mut cache).await.and_then(|g| rmp_serde::to_vec_named(&g).ok()),
+                Some(p) => me.grant(p, &mut cache).await.and_then(|g| nori_pack::to_vec_named(&g).ok()),
                 None => None,
             };
             drop(cache);
@@ -152,7 +152,7 @@ impl Remote {
         {
             let mut i = self.inner.lock();
             let Some(r) = i.room_jam.as_mut().filter(|r| matches!(r.access, Access::Waiting(_))) else { return };
-            r.access = rmp_serde::from_slice(tail).map_or(Access::Unavailable, Access::Ready);
+            r.access = nori_pack::from_slice(tail).map_or(Access::Unavailable, Access::Ready);
         }
         self.follow_lead();
     }

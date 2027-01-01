@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
-use image::{DynamicImage, RgbaImage};
 use nori_covers::memory::Image;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui_image::picker::{Picker, ProtocolType};
+use ratatui_image::pixels::Pixels;
 use ratatui_image::protocol::StatefulProtocol;
 
 /// Display name of a graphics protocol.
@@ -78,8 +78,8 @@ impl Art {
 }
 
 fn encode(picker: &Picker, image: &Image) -> Option<StatefulProtocol> {
-    let rgba = RgbaImage::from_raw(image.width, image.height, image.pixels.to_vec())?;
-    Some(picker.new_resize_protocol(DynamicImage::ImageRgba8(rgba)))
+    let pixels = Pixels::from_raw(image.width, image.height, image.pixels.to_vec())?;
+    Some(picker.new_resize_protocol(pixels))
 }
 
 /// How many colors the terminal shows.
@@ -345,10 +345,36 @@ mod tests {
             art.resend();
             assert!(art.get("u").is_some());
             let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 10, 5));
-            let widget = ratatui_image::StatefulImage::<StatefulProtocol>::default();
-            ratatui::widgets::StatefulWidget::render(widget, buf.area, &mut buf, art.get("u").unwrap());
-            assert!(buf.content.iter().any(|c| !c.symbol().trim().is_empty() || c.diff_option != ratatui::buffer::CellDiffOption::None), "{p:?} drew nothing");
+            ratatui::widgets::StatefulWidget::render(ratatui_image::StatefulImage, buf.area, &mut buf, art.get("u").unwrap());
+            // A flat cover in half blocks is background alone.
+            assert!(buf.content.iter().any(|c| !c.symbol().trim().is_empty() || c.bg != Color::Reset || c.diff_option != ratatui::buffer::CellDiffOption::None), "{p:?} drew nothing");
         }
+    }
+
+    /// Scaled, padded and blended to the bytes ratatui-image 12.0.0 drew through the image crate
+    /// (vendor/ratatui-image/NORI.md).
+    #[test]
+    fn cover_pixels_as_upstream() {
+        let pixels: Vec<u8> = (0..40 * 30u32).flat_map(|i| [(i % 40 * 6) as u8, (i / 40 * 8) as u8, (i * 37) as u8, (i * 11) as u8]).collect();
+        let image = Arc::new(Image { width: 40, height: 30, pixels: pixels.into_boxed_slice() });
+        let draw = |p| {
+            let mut picker = Picker::halfblocks();
+            picker.set_protocol_type(p);
+            let mut art = Art::new(picker);
+            art.put("u".into(), &image);
+            let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 7, 9));
+            ratatui::widgets::StatefulWidget::render(ratatui_image::StatefulImage, buf.area, &mut buf, art.get("u").unwrap());
+            buf
+        };
+        let fnv = |s: &str| s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+        let cells: String = draw(ProtocolType::Halfblocks).content.iter().map(|c| format!("{}{:?}{:?}", c.symbol(), c.fg, c.bg)).collect();
+        assert_eq!(fnv(&cells), 0x3ca1_4f32_8981_7c6d);
+        // 53 rows of picture in three rows of 20 pixels, after the picture's random id.
+        let kitty = draw(ProtocolType::Kitty);
+        let sent = kitty[(0, 0)].symbol().split_once("s=70,v=60,c=7,r=3,").expect("the size in pixels and cells").1;
+        assert_eq!(fnv(sent.split_once('\u{10EEEE}').unwrap().0), 0x0772_e6a6_6001_5ae9);
+        assert!(draw(ProtocolType::Sixel)[(0, 0)].symbol().contains("\"1;1;70;60#0"));
+        assert!(draw(ProtocolType::Iterm2)[(0, 0)].symbol().contains("width=70px;height=60px;doNotMoveCursor=1:iVBORw0KGgo"));
     }
 
     #[test]

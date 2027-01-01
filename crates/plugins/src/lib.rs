@@ -81,7 +81,7 @@ pub use worker::{Parts, Worker};
 pub use prepare::Songs;
 
 /// What a call through a [`Worker`] runs on.
-pub type Store = wasmtime::Store<Host>;
+pub use runtime::Store;
 /// What such a call answers.
 pub type CallResult<T> = wasmtime::Result<T>;
 
@@ -91,7 +91,7 @@ pub mod wit {
     pub use crate::runtime::{library_index, provider_progress, receiver, types, Exports};
 }
 
-use nori_player::stage::StageSpec;
+use nori_audio::stage::StageSpec;
 use nori_plugin_index::standing::{installed_over, Standing};
 use serde::{Deserialize, Serialize};
 
@@ -157,7 +157,7 @@ const DAMAGED: &str = "index.msgpack.damaged";
 fn metadata<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<T> {
     use std::io::{Error, ErrorKind};
     match std::fs::read(path) {
-        Ok(bytes) => rmp_serde::from_slice(&bytes).map_err(|e| Error::new(ErrorKind::InvalidData, e)),
+        Ok(bytes) => nori_pack::from_slice(&bytes).map_err(|e| Error::new(ErrorKind::InvalidData, e)),
         // A previous install may still be read-only or have run out of space during conversion.
         Err(e) if e.kind() == ErrorKind::NotFound => {
             let bytes = std::fs::read(path.with_extension("json"))?;
@@ -169,7 +169,7 @@ fn metadata<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<T> {
 
 fn save_metadata(path: &Path, value: &impl Serialize) -> std::io::Result<()> {
     use std::io::Write;
-    let bytes = rmp_serde::to_vec_named(value).map_err(std::io::Error::other)?;
+    let bytes = nori_pack::to_vec_named(value).map_err(std::io::Error::other)?;
     let part = path.with_extension("msgpack.part");
     let mut file = std::fs::File::create(&part)?;
     file.write_all(&bytes)?;
@@ -874,13 +874,13 @@ impl Plugins {
 
     /// What the enabled plugins lay over the settings.
     pub(crate) fn layer(&self) -> nori_settings::overrides::Layer {
-        let preparing = self.preparing().map(|p| nori_player::stage::Prepares(Arc::downgrade(&p)));
+        let preparing = self.preparing().map(|p| nori_audio::stage::Prepares(Arc::downgrade(&p)));
         nori_settings::overrides::Layer { overrides: self.overrides(), stages: self.stages(), preparing }
     }
 
     /// What the enabled plugins make of songs as the player reads them; None while none hears songs.
-    pub fn preparing(&self) -> Option<Arc<dyn nori_player::stage::Preparing>> {
-        self.preparation().map(|p| p as Arc<dyn nori_player::stage::Preparing>)
+    pub fn preparing(&self) -> Option<Arc<dyn nori_audio::stage::Preparing>> {
+        self.preparation().map(|p| p as Arc<dyn nori_audio::stage::Preparing>)
     }
 }
 

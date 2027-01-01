@@ -1,8 +1,10 @@
 //! A profile as it travels between a group's devices: what goes, what stays on each device, and whose
 //! sign-in goes where.
 
+use std::collections::BTreeMap;
+
 use nori_remote::wire::DeviceKind;
-use nori_settings::settings::{server_from, server_json, SavedServer, ServerKind, SERVER_KEYS};
+use nori_settings::settings::{SavedScrobbler, SavedServer, ScrobblerKind, ServerKind, SERVER_KEYS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -95,17 +97,6 @@ pub(crate) struct Stamp {
 /// How many versions a profile remembers it was made over.
 const BASES: usize = 32;
 
-/// What stays on each device: its own id for the profile, its client certificate and folders (files there), how
-/// it reaches the network (its proxy, Wi-Fi only), and its answers to Sync this profile and to which
-/// devices use its address.
-const LOCAL: [&str; 10] = ["jamUser", "jamPassword", "id", "clientCert", "clientCertPassword", "syncOff", "folders", "proxy", "wifiOnly", "ownAddress"];
-/// Where the server is. It travels, unless this device has addresses of its own
-/// ([`SavedServer::own_address`]).
-const ADDRESS: [&str; 2] = ["url", "altUrl"];
-/// The sign-in, sent only where it may go: without it, the account's name stays behind too, so a device
-/// that has not signed in shows none.
-const SIGN_IN: [&str; 3] = ["user", "password", "apiKey"];
-
 /// One profile as it travels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Shared {
@@ -120,9 +111,8 @@ pub(crate) struct Shared {
     /// the first time it hears of it, and any other change leaves its own alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<Stamp>,
-    /// The profile as the list stores it, without [`LOCAL`]; with its sign-in only where it may go. A
-    /// newer nori's keys stay in it unchanged.
-    pub profile: Map<String, Value>,
+    /// Only the settings shared between devices.
+    pub profile: Box<Body>,
     /// The account a sign-in that is not copied must be to: the provider's stable identifier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
@@ -146,74 +136,178 @@ pub(crate) struct Shared {
     pub newer: Map<String, Value>,
 }
 
-/// The key of the picture's name, and of what the profile's plugin calls itself.
-const OWN_PICTURE: &str = "ownPicture";
-const PROVIDER_NAME: &str = "providerName";
-
-/// `server` as this device sends it, keeping what a newer nori put in `before`, and the address there when
-/// this device has its own.
-pub(crate) fn body(server: &SavedServer, here: &Here, before: Option<&Map<String, Value>>) -> Map<String, Value> {
-    let Value::Object(mut map) = server_json(server) else { unreachable!("a server is an object") };
-    for key in LOCAL {
-        map.remove(key);
-    }
-    if !here.sends_sign_in(&server.kind) {
-        for key in SIGN_IN {
-            map.remove(key);
-        }
-        // Signed out here, or signing in, this device knows of no account picture. The others keep theirs.
-        if let Some(picture) = before.and_then(|b| b.get("picture")).filter(|_| server.picture.is_none()) {
-            map.insert("picture".into(), picture.clone());
-        }
-    }
-    // The first device to name the plugin does: another version's name would go back and forth.
-    if let Some(name) = before.and_then(|b| b.get(PROVIDER_NAME)).cloned().or_else(|| here.plugin_name(&server.kind).map(Value::from)) {
-        map.insert(PROVIDER_NAME.into(), name);
-    }
-    for (key, value) in before.into_iter().flatten().filter(|(k, _)| !SERVER_KEYS.contains(&k.as_str())) {
-        map.insert(key.clone(), value.clone());
-    }
-    if let Some(before) = before.filter(|_| server.own_address) {
-        for key in ADDRESS {
-            match before.get(key) {
-                Some(shared) => map.insert(key.into(), shared.clone()),
-                None => map.remove(key),
-            };
-        }
-    }
-    map
+/// The named fields in old books and kept copies are also the wire format. Only unknown
+/// keys need a dynamic value. Keep headers sorted so devices hash the same snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Body {
+    kind: String,
+    pub name: String,
+    pub url: String,
+    pub alt_url: String,
+    // Missing all three means "use your own". Present but empty means "signed out".
+    #[serde(deserialize_with = "credential")]
+    pub user: Option<String>,
+    #[serde(deserialize_with = "credential")]
+    pub password: Option<String>,
+    #[serde(deserialize_with = "credential")]
+    pub api_key: Option<String>,
+    legacy_auth: bool,
+    headers: BTreeMap<String, String>,
+    allow_self_signed: bool,
+    music_folder_ids: Option<Vec<String>>,
+    music_folder_id: Option<String>,
+    alt_max_bit_rate: i32,
+    icon: Option<String>,
+    picture: Option<String>,
+    pub own_picture: Option<String>,
+    scrobble_off: bool,
+    scrobblers: Vec<Scrobbler>,
+    pub members: Vec<String>,
+    pub playback_only: Vec<String>,
+    hides_sources: bool,
+    playback_provider: bool,
+    pub provider_name: Option<String>,
+    #[serde(flatten, deserialize_with = "extensions")]
+    pub newer: Map<String, Value>,
 }
 
-/// Whether `a` and `b` name different addresses.
-pub(crate) fn moves(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
-    ADDRESS.iter().any(|k| a.get(*k) != b.get(*k))
+impl Serialize for Body {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+
+        // A full profile often needs more than a one-byte map header.
+        // Count and emit the same fields so we can write it once at its final size.
+        macro_rules! fields {
+            ($($key:literal => $value:expr),* $(,)?) => {{
+                let len = self.newer.len() $(+ usize::from($value.is_some()))*;
+                let mut map = serializer.serialize_map(Some(len))?;
+                $(if let Some(value) = $value { map.serialize_entry($key, value)?; })*
+                for (key, value) in &self.newer {
+                    map.serialize_entry(key, value)?;
+                }
+                map.end()
+            }};
+        }
+        fields! {
+            "kind" => Some(&self.kind),
+            "name" => Some(&self.name),
+            "url" => Some(&self.url),
+            "altUrl" => Some(&self.alt_url),
+            "user" => self.user.as_ref(),
+            "password" => self.password.as_ref(),
+            "apiKey" => self.api_key.as_ref(),
+            "legacyAuth" => Some(&self.legacy_auth),
+            "headers" => Some(&self.headers),
+            "allowSelfSigned" => Some(&self.allow_self_signed),
+            "musicFolderIds" => self.music_folder_ids.as_ref(),
+            "musicFolderId" => self.music_folder_id.as_ref(),
+            "altMaxBitRate" => Some(&self.alt_max_bit_rate),
+            "icon" => self.icon.as_ref(),
+            "picture" => self.picture.as_ref(),
+            "ownPicture" => self.own_picture.as_ref(),
+            "scrobbleOff" => self.scrobble_off.then_some(&true),
+            "scrobblers" => (!self.scrobblers.is_empty()).then_some(&self.scrobblers),
+            "members" => (self.kind == "group" || !self.members.is_empty()).then_some(&self.members),
+            "playbackOnly" => (!self.playback_only.is_empty()).then_some(&self.playback_only),
+            "hidesSources" => self.hides_sources.then_some(&true),
+            "playbackProvider" => self.playback_provider.then_some(&true),
+            "providerName" => self.provider_name.as_ref(),
+        }
+    }
+}
+
+// A null credential must never cause us to fall back to this device's login.
+fn credential<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+fn extensions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Map<String, Value>, D::Error> {
+    let mut extra = Map::deserialize(d)?;
+    // Older clients sent some local settings. Never echo them, even from a restored book.
+    extra.retain(|key, _| !SERVER_KEYS.contains(&key.as_str()));
+    Ok(extra)
+}
+
+/// The stored kind is the service ID, including IDs this version doesn't know.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Scrobbler {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    kind: String,
+    on: bool,
+    url: String,
+    key: String,
+    secret: String,
+    session: String,
+    user: String,
+    #[serde(flatten)]
+    newer: Map<String, Value>,
+}
+
+impl Scrobbler {
+    fn saved(&self) -> Option<SavedScrobbler> {
+        Some(SavedScrobbler {
+            id: self.id.clone()?, kind: ScrobblerKind::from_id(&self.kind)?, on: self.on, url: self.url.clone(),
+            key: self.key.clone(), secret: self.secret.clone(), session: self.session.clone(), user: self.user.clone(),
+        })
+    }
+}
+
+/// Copy only fields allowed to leave this device. A locally overridden address and a
+/// per-device sign-in must not replace the other devices' address or account picture.
+pub(crate) fn body(s: &SavedServer, here: &Here, before: Option<&Body>) -> Body {
+    let send = here.sends_sign_in(&s.kind);
+    let address = before.filter(|_| s.own_address);
+    let picture = s.picture.as_ref().or_else(|| before.filter(|_| !send)?.picture.as_ref());
+    // The first device to name the plugin does: another version's name would go back and forth.
+    let provider_name = before.and_then(|b| b.provider_name.as_deref())
+        .or_else(|| here.plugin_name(&s.kind)).or(s.provider_name.as_deref());
+    Body {
+        kind: s.kind.id().into(), name: s.name.clone(),
+        url: address.map_or(&s.url, |b| &b.url).clone(),
+        alt_url: address.map_or(&s.alt_url, |b| &b.alt_url).clone(),
+        user: send.then(|| s.user.clone()), password: send.then(|| s.password.clone()), api_key: send.then(|| s.api_key.clone()),
+        legacy_auth: s.legacy_auth, headers: s.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        allow_self_signed: s.allow_self_signed, music_folder_ids: Some(s.music_folder_ids.clone()), music_folder_id: None,
+        alt_max_bit_rate: s.alt_max_bit_rate, icon: Some(s.stored_icon().into()), picture: picture.cloned(), own_picture: s.own_picture.clone(),
+        scrobble_off: s.scrobble_off,
+        scrobblers: s.scrobblers.iter().map(|a| Scrobbler {
+            id: Some(a.id.clone()), kind: a.kind.id().into(), on: a.on, url: a.url.clone(), key: a.key.clone(),
+            secret: a.secret.clone(), session: a.session.clone(), user: a.user.clone(),
+            newer: before.and_then(|b| b.scrobblers.iter().find(|old| {
+                old.id.as_ref() == Some(&a.id) && old.kind == a.kind.id()
+            })).map(|old| old.newer.clone()).unwrap_or_default(),
+        }).collect(),
+        members: if s.is_group() { s.members.clone() } else { Vec::new() },
+        playback_only: if s.is_group() { s.playback_only.clone() } else { Vec::new() },
+        hides_sources: s.is_group() && s.hides_sources, playback_provider: s.playback_provider,
+        provider_name: provider_name.map(String::from), newer: before.map(|b| b.newer.clone()).unwrap_or_default(),
+    }
 }
 
 impl Shared {
-    /// Drops what an earlier nori sent and this one does not, without advancing the version, so every
-    /// device's book agrees: a device's own parts, and empty sign-in fields on profiles with no sign-in.
+    /// Older native clients sent empty credentials for profiles that have no sign-in.
     pub(crate) fn omit_unsent(&mut self) {
-        for key in LOCAL {
-            self.profile.remove(key);
-        }
-        if matches!(self.kind(), ServerKind::Local | ServerKind::Group) {
-            for key in SIGN_IN {
-                self.profile.remove(key);
-            }
+        if matches!(self.profile.kind.as_str(), "local" | "group") {
+            self.profile.user = None;
+            self.profile.password = None;
+            self.profile.api_key = None;
         }
     }
 
     /// Fills in what no edit made: the name of a plugin profile's plugin where this device has it. No new
     /// version, so two devices doing so at once don't clash.
     pub(crate) fn name_plugin(&mut self, here: &Here) {
-        if let Some(name) = here.plugin_name(&self.kind()).filter(|_| !self.profile.contains_key(PROVIDER_NAME)) {
-            self.profile.insert(PROVIDER_NAME.into(), name.into());
+        if let Some(name) = here.plugin_name(&self.kind()).filter(|_| self.profile.provider_name.is_none()) {
+            self.profile.provider_name = Some(name.into());
         }
     }
 
     /// The picture it names, its bytes here or only said to be held.
     fn named(&self) -> Option<&Picture> {
-        let name = self.profile.get(OWN_PICTURE)?.as_str()?;
+        let name = self.profile.own_picture.as_deref()?;
         self.picture.as_ref().filter(|p| p.name == name)
     }
 
@@ -229,7 +323,7 @@ impl Shared {
 
     /// What its plugin calls itself.
     fn provider_name(&self) -> Option<&str> {
-        self.profile.get(PROVIDER_NAME)?.as_str()
+        self.profile.provider_name.as_deref()
     }
 
     /// Whether `other`, the same version, lacks a picture this one has, or its plugin's name. Of two names,
@@ -247,12 +341,12 @@ impl Shared {
     pub(crate) fn complete(&mut self, other: &Shared) -> bool {
         let mut took = false;
         if self.picture().is_none() {
-            if let Some(p) = other.picture().filter(|p| self.profile.get(OWN_PICTURE).and_then(Value::as_str) == Some(&p.name)) {
+            if let Some(p) = other.picture().filter(|p| self.profile.own_picture.as_deref() == Some(&p.name)) {
                 (self.picture, took) = (Some(p.clone()), true);
             }
         }
         if let Some(name) = other.provider_name().filter(|name| self.provider_name() < Some(name)) {
-            self.profile.insert(PROVIDER_NAME.into(), name.into());
+            self.profile.provider_name = Some(name.into());
             took = true;
         }
         took
@@ -261,9 +355,11 @@ impl Shared {
     /// Whether `other` says the same of the profile and its account, so two changes that made them are no
     /// conflict.
     pub(crate) fn says_as(&self, other: &Shared) -> bool {
-        let said = |s: &Shared| s.profile.iter().filter(|(k, _)| *k != PROVIDER_NAME).map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>();
-        let beside = |s: &Shared| (s.plugin.clone(), s.account.clone(), s.account_name.clone(), s.origin.clone(), s.beside, s.newer.clone());
-        said(self) == said(other) && beside(self) == beside(other)
+        let a = self.profile.as_ref();
+        let b = other.profile.as_ref();
+        self.plugin == other.plugin && self.account == other.account && self.account_name == other.account_name
+            && self.origin == other.origin && self.beside == other.beside && self.newer == other.newer
+            && (a == b || a.provider_name != b.provider_name && *a == Body { provider_name: a.provider_name.clone(), ..b.clone() })
     }
 
     /// Whether this version is `stamp` or was made over it.
@@ -286,43 +382,49 @@ impl Shared {
 
     /// The name the profile shows.
     pub(crate) fn name(&self) -> String {
-        self.profile.get("name").and_then(Value::as_str).unwrap_or_default().to_string()
+        self.profile.name.clone()
     }
 
     /// What `kind` this profile is.
     pub(crate) fn kind(&self) -> ServerKind {
-        self.profile.get("kind").and_then(Value::as_str).and_then(ServerKind::from_id).unwrap_or_default()
+        ServerKind::from_id(&self.profile.kind).unwrap_or_default()
     }
 
-    /// The server's address `key` ([`ADDRESS`]) for the devices that have none of their own.
-    pub(crate) fn address(&self, key: &str) -> &str {
-        self.profile.get(key).and_then(Value::as_str).unwrap_or_default()
-    }
-
-    /// The profile it makes on this device: `local`'s own parts ([`LOCAL`], its addresses when it has its
-    /// own, and its sign-in when none came) under this, or a new profile as `new_id`.
-    pub(crate) fn server(&self, local: Option<&SavedServer>, new_id: &str) -> Option<SavedServer> {
-        let mut map = self.profile.clone();
-        // Even a malformed profile cannot claim a local plugin session or certificate.
-        for key in LOCAL {
-            map.remove(key);
-        }
-        let mine = local.map(server_json);
-        let mine = mine.as_ref().and_then(Value::as_object);
-        let mut keep = |key: &str| {
-            if let Some(v) = mine.and_then(|m| m.get(key)) {
-                map.insert(key.to_string(), v.clone());
-            }
+    /// Only local settings can supply this device's ID, folders, network details and jam login.
+    pub(crate) fn server(&self, local: Option<&SavedServer>, new_id: &str) -> SavedServer {
+        let p = &self.profile;
+        let own = local.filter(|s| s.own_address);
+        let login = local.filter(|_| p.user.is_none() && p.password.is_none() && p.api_key.is_none());
+        let mut server = SavedServer {
+            id: local.map_or(new_id, |s| &s.id).into(), kind: self.kind(), name: p.name.clone(),
+            url: own.map_or(&p.url, |s| &s.url).clone(), alt_url: own.map_or(&p.alt_url, |s| &s.alt_url).clone(),
+            user: p.user.as_ref().or_else(|| login.map(|s| &s.user)).cloned().unwrap_or_default(),
+            password: p.password.as_ref().or_else(|| login.map(|s| &s.password)).cloned().unwrap_or_default(),
+            api_key: p.api_key.as_ref().or_else(|| login.map(|s| &s.api_key)).cloned().unwrap_or_default(),
+            legacy_auth: p.legacy_auth, headers: p.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            allow_self_signed: p.allow_self_signed, music_folder_ids: p.music_folder_ids.clone().unwrap_or_default(),
+            alt_max_bit_rate: p.alt_max_bit_rate, picture: p.picture.clone(), own_picture: p.own_picture.clone(),
+            scrobble_off: p.scrobble_off, scrobblers: p.scrobblers.iter().filter_map(Scrobbler::saved).collect(),
+            members: p.members.clone(), playback_only: p.playback_only.clone(), hides_sources: p.hides_sources,
+            playback_provider: p.playback_provider, provider_name: p.provider_name.as_ref().filter(|n| !n.is_empty()).cloned(),
+            ..Default::default()
         };
-        LOCAL.into_iter().for_each(&mut keep);
-        if local.is_some_and(|l| l.own_address) {
-            ADDRESS.into_iter().for_each(&mut keep);
+        if let Some(s) = local {
+            server.jam_user = s.jam_user.clone();
+            server.jam_password = s.jam_password.clone();
+            server.client_cert = s.client_cert.clone();
+            server.client_cert_password = s.client_cert_password.clone();
+            server.proxy = s.proxy.clone();
+            server.wifi_only = s.wifi_only;
+            server.sync_off = s.sync_off;
+            server.own_address = s.own_address;
+            server.folders = s.folders.clone();
         }
-        if !SIGN_IN.iter().any(|k| self.profile.contains_key(*k)) {
-            SIGN_IN.into_iter().for_each(&mut keep);
+        if p.music_folder_ids.is_none() {
+            server.music_folder_ids.extend(p.music_folder_id.iter().filter(|id| !id.is_empty()).cloned());
         }
-        map.entry("id").or_insert_with(|| new_id.into());
-        server_from(&Value::Object(map))
+        server.check_stored(Some(&p.kind), p.icon.as_deref());
+        server
     }
 }
 
@@ -388,7 +490,7 @@ pub(crate) mod tests {
     }
 
     fn shared(server: &SavedServer, here: &Here) -> Shared {
-        Shared { id: "s".into(), stamp: Stamp::default(), base: Vec::new(), moved: None, profile: body(server, here, None), account: None, account_name: None, beside: false, origin: None, plugin: here.plugin(&server.kind), picture: None, newer: Map::new() }
+        Shared { id: "s".into(), stamp: Stamp::default(), base: Vec::new(), moved: None, profile: Box::new(body(server, here, None)), account: None, account_name: None, beside: false, origin: None, plugin: here.plugin(&server.kind), picture: None, newer: Map::new() }
     }
 
     #[test]
@@ -401,17 +503,18 @@ pub(crate) mod tests {
             ..navidrome("a1", "https://music.example")
         };
         let nav = shared(&server, &phone());
+        let sent = serde_json::to_value(&nav.profile).unwrap();
         for key in ["jamUser", "jamPassword", "id", "clientCert", "clientCertPassword", "syncOff", "folders", "proxy", "wifiOnly", "ownAddress"] {
-            assert!(!nav.profile.contains_key(key), "{key} must stay on the device");
+            assert!(sent.get(key).is_none(), "{key} must stay on the device");
         }
-        assert_eq!(nav.profile["password"], "pw", "a server's sign-in is copied");
+        assert_eq!(sent["password"], "pw", "a server's sign-in is copied");
         let yt = shared(&SavedServer { user: "Ann".into(), password: "local".into(), ..youtube("b2") }, &phone());
-        assert!(!yt.profile.contains_key("password"));
-        assert!(!yt.profile.contains_key("apiKey"), "a plugin that says nothing is signed in on each device");
-        assert!(!yt.profile.contains_key("user"), "and the account's name stays with its sign-in");
+        assert!(yt.profile.password.is_none());
+        assert!(yt.profile.api_key.is_none(), "a plugin that says nothing is signed in on each device");
+        assert!(yt.profile.user.is_none(), "and the account's name stays with its sign-in");
         assert_eq!(yt.plugin.as_ref().map(|p| p.repo.as_deref()), Some(Some("https://repo.example")));
         let copied = Here { copied: vec!["subsonic".into(), PLUGIN.into()], ..phone() };
-        assert_eq!(shared(&youtube("b2"), &copied).profile["apiKey"], "cookie", "a plugin that lets it go");
+        assert_eq!(shared(&youtube("b2"), &copied).profile.api_key.as_deref(), Some("cookie"), "a plugin that lets it go");
     }
 
     #[test]
@@ -419,7 +522,7 @@ pub(crate) mod tests {
         let jellyfin = SavedServer { kind: ServerKind::Jellyfin, api_key: "session".into(), ..navidrome("j", "https://music.example") };
         assert!(browser().plays.plays(&jellyfin.kind));
         let music = shared(&jellyfin, &phone());
-        assert!(!SIGN_IN.iter().any(|k| music.profile.contains_key(*k)));
+        assert!(music.profile.user.is_none() && music.profile.password.is_none() && music.profile.api_key.is_none());
         assert!(music.plugin.is_none());
     }
 
@@ -427,27 +530,98 @@ pub(crate) mod tests {
     fn a_profile_arriving_keeps_this_device_s_own_parts() {
         let here = navidrome("local", "https://old.example");
         let mut theirs = shared(&SavedServer { name: "Renamed".into(), password: "new".into(), ..navidrome("x", "https://music.example") }, &phone());
-        let made = theirs.server(Some(&here), "unused").unwrap();
+        let made = theirs.server(Some(&here), "unused");
         assert_eq!((made.id.as_str(), made.client_cert.as_str(), made.name.as_str(), made.password.as_str()), ("local", "c.p12", "Renamed", "new"));
-        theirs.profile.remove("user");
-        theirs.profile.remove("password");
-        theirs.profile.remove("apiKey");
-        let kept = theirs.server(Some(&here), "unused").unwrap();
+        theirs.profile.user = None;
+        theirs.profile.password = None;
+        theirs.profile.api_key = None;
+        let kept = theirs.server(Some(&here), "unused");
         assert_eq!((kept.user.as_str(), kept.password.as_str()), ("me", "pw"), "no sign-in came: this device's own stays");
-        theirs.profile.insert("id".into(), "local".into());
-        theirs.profile.insert("clientCert".into(), "c.p12".into());
-        let new = theirs.server(None, "n3").unwrap();
+        let mut incoming = serde_json::to_value(&theirs).unwrap();
+        for key in ["id", "clientCert", "jamUser", "jamPassword", "clientCertPassword"] {
+            incoming["profile"][key] = "private".into();
+        }
+        let read: Shared = crate::packed::decode(&nori_pack::to_vec_named(&incoming).unwrap()).unwrap();
+        assert_eq!(read, theirs, "local fields cannot even be forwarded in a saved copy");
+        let new = read.server(None, "n3");
         assert_eq!((new.id.as_str(), new.client_cert.as_str(), new.user.as_str(), new.password.as_str()), ("n3", "", "", ""), "a new profile without its sign-in waits for one, with no account named");
     }
 
     #[test]
     fn a_newer_nori_s_keys_stay_through_an_edit_here() {
         let mut before = body(&navidrome("a", "https://m"), &phone(), None);
-        before.insert("lyricsAccount".into(), "x".into());
+        before.newer.insert("lyricsAccount".into(), "x".into());
         let after = body(&SavedServer { name: "New".into(), ..navidrome("a", "https://m") }, &phone(), Some(&before));
-        assert_eq!((after["lyricsAccount"].as_str(), after["name"].as_str()), (Some("x"), Some("New")));
+        assert_eq!((after.newer["lyricsAccount"].as_str(), Some(after.name.as_str())), (Some("x"), Some("New")));
         let read: Shared = serde_json::from_value(serde_json::json!({"id": "s", "stamp": {"n": 1, "by": "d"}, "profile": {}, "mood": [1]})).unwrap();
         assert_eq!(serde_json::to_value(&read).unwrap()["mood"], serde_json::json!([1]), "beside the profile too");
+    }
+
+    #[test]
+    fn a_scrobblers_unknown_settings_follow_its_identity_through_a_profile_edit() {
+        let local = navidrome("a", "https://music.example");
+        let mut stored = serde_json::to_value(shared(&local, &phone())).unwrap();
+        let future = serde_json::json!({"service":"音楽", "levels":[1, 2, 3]});
+        stored["profile"]["scrobblers"] = serde_json::json!([
+            {"id":"a", "kind":"listenbrainz", "future":future},
+            {"kind":"listenbrainz", "on":true},
+            {"id":"b", "kind":"listenbrainz"}
+        ]);
+        let shared: Shared = crate::packed::decode(&nori_pack::to_vec_named(&stored).unwrap()).unwrap();
+        let mut edited = shared.server(None, "new");
+        assert_eq!(edited.scrobblers.len(), 2, "an account without an ID stays inactive");
+        edited.name = "Renamed".into();
+        edited.scrobblers.reverse();
+        let profile = body(&edited, &phone(), Some(&shared.profile));
+        let sent: Body = crate::packed::decode(&nori_pack::to_vec_named(&profile).unwrap()).unwrap();
+        assert!(sent.scrobblers[0].newer.is_empty());
+        assert_eq!(sent.scrobblers[1].newer["future"], future);
+    }
+
+    #[test]
+    fn stored_profiles_cross_with_the_same_settings_and_legacy_rules() {
+        use nori_settings::settings::{server_from, server_json, ProfileIcon};
+
+        let full = SavedServer {
+            headers: [("X-Music".into(), "abc".into()), ("Accept".into(), "audio".into())].into(),
+            alt_url: "https://second.example".into(), alt_max_bit_rate: 128, legacy_auth: true,
+            allow_self_signed: true, music_folder_ids: vec!["1".into(), "2".into()], scrobble_off: true,
+            scrobblers: vec![SavedScrobbler { id: "s".into(), on: true, key: "key".into(), session: "session".into(), ..Default::default() }],
+            icon: ProfileIcon::Picture, own_picture: Some("home.png".into()), playback_provider: true,
+            ..navidrome("a", "https://music.example")
+        };
+        let mut stored = server_json(&full);
+        for key in ["id", "clientCert", "clientCertPassword", "wifiOnly"] {
+            stored.as_object_mut().unwrap().remove(key);
+        }
+        let profile = shared(&full, &phone());
+        assert_eq!(serde_json::to_value(&profile.profile).unwrap(), stored);
+        let packed = nori_pack::to_vec_named(&stored).unwrap();
+        assert_eq!(crate::packed::decode::<Body>(&packed).unwrap(), *profile.profile);
+        assert_eq!(profile.server(Some(&full), ""), full);
+        for mut old in [
+            serde_json::json!({"musicFolderId":"42"}),
+            serde_json::json!({"kind":"local"}),
+            serde_json::json!({"kind":"local", "icon":"chosen-letter"}),
+            serde_json::json!({"kind":"youtubeMusic", "user":"old"}),
+            serde_json::json!({"icon":"picture", "ownPicture":"../bad.png"}),
+            serde_json::json!({"kind":"group", "members":["a","b"], "playbackOnly":["a"], "hidesSources":true}),
+        ] {
+            let profile = Shared { profile: serde_json::from_value(old.clone()).unwrap(), ..profile.clone() };
+            old["id"] = "new".into();
+            assert_eq!(profile.server(None, "new"), server_from(&old).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_partial_login_never_inherits_a_local_secret() {
+        let local = navidrome("here", "https://music.example");
+        let mut p = shared(&local, &phone());
+        p.profile = serde_json::from_value(serde_json::json!({"user":"guest"})).unwrap();
+        let made = p.server(Some(&local), "");
+        assert_eq!(made.user, "guest");
+        assert!(made.password.is_empty() && made.api_key.is_empty());
+        assert!(serde_json::from_value::<Body>(serde_json::json!({"password":null})).is_err());
     }
 
     #[test]

@@ -37,12 +37,23 @@ fn tree(package: &str, target: &str, features: &str) -> BTreeSet<String> {
 fn every_credited_crate_ships() {
     // Each tree resolved side by side: cargo spends its time reading the workspace for each one.
     let trees: Vec<_> = std::thread::scope(|s| {
-        let reading: Vec<_> = BUILDS.map(|(_, package, target, features)| s.spawn(move || tree(package, target, features))).into();
-        // The web's rhythm model is a module of its own beside the player.
-        let rhythm = tree("nori-web-rhythm", "wasm32-unknown-unknown", "");
-        let mut trees: Vec<_> = reading.into_iter().map(|t| t.join().unwrap()).collect();
-        trees[1].extend(rhythm);
-        trees
+        let reading = BUILDS.map(|(client, package, target, features)| s.spawn(move || {
+            let mut linked = tree(package, target, features);
+            match client {
+                // The web's rhythm model is a module of its own beside the player.
+                CreditClient::Web => linked.extend(tree("nori-web-rhythm", target, "")),
+                // One desktop credits page covers the Linux OpenGL back end and the
+                // Metal and Direct3D back ends, which ship wgpu.
+                CreditClient::Desktop => {
+                    for platform in ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"] {
+                        linked.extend(tree("nori-desktop", platform, features));
+                    }
+                }
+                _ => {}
+            }
+            linked
+        }));
+        reading.into_iter().map(|t| t.join().unwrap()).collect()
     });
     for ((client, package, _, _), tree) in BUILDS.into_iter().zip(trees) {
         let missing: Vec<String> = credited_crates(client)

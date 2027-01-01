@@ -230,7 +230,7 @@ struct SealOf {
 /// (`Core::seals`): `[bool]`, in their order.
 pub fn seals(client: &Client, what: &str, items: &[u8]) -> Result<Vec<u8>, JsValue> {
     let kind = starrable(what)?;
-    let items: Vec<SealOf> = rmp_serde::from_slice(items).map_err(error)?;
+    let items: Vec<SealOf> = nori_pack::from_slice(items).map_err(error)?;
     let asks = items.into_iter().map(|i| nori_core::stars::SealAsk { key: nori_core::ItemKey { source: i.source, id: i.id }, record: i.record }).collect();
     Ok(client.core().seals(kind, asks).into_iter().map(u8::from).collect())
 }
@@ -345,7 +345,7 @@ pub fn search_view(client: &Client, view: nori_core::search::SearchView) -> Vec<
 
 /// Forward distinct partial pages. An empty answer tells the browser to keep the last one.
 pub async fn read(client: &std::sync::Arc<Client>, ask: &[u8], shown: Option<&js_sys::Function>) -> Result<Vec<u8>, JsValue> {
-    let ask = rmp_serde::from_slice(ask).map_err(error)?;
+    let ask = nori_pack::from_slice(ask).map_err(error)?;
     let mut last = Vec::new();
     let answer = read_page(client, ask, &mut |bytes| {
         if bytes != last {

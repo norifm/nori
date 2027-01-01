@@ -1,4 +1,4 @@
-Based on mdns-sd 0.21.7 from crates.io, without its tests and examples. Its licenses are in LICENSE-APACHE and
+Based on mdns-sd 0.23.1 from crates.io, without its tests and examples. Its licenses are in LICENSE-APACHE and
 LICENSE-MIT.
 
 Changes marked NORI:

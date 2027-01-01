@@ -289,10 +289,14 @@ mod tests {
     fn a_tile_is_a_picture_of_its_own_colour() {
         let tiles: Vec<Vec<u8>> = (0..nori_model::STATION_TILES).map(|n| station_tile(&format!("{STATION_TILE}{n}")).unwrap()).collect();
         assert!(tiles.windows(2).all(|t| t[0] != t[1]));
-        let picture = image::load_from_memory(&tiles[1]).unwrap().to_rgb8();
-        assert_eq!(picture.dimensions(), (TILE as u32, TILE as u32));
-        assert_eq!(picture.get_pixel(TILE as u32 / 2, TILE as u32 / 2).0, [255; 3], "the antenna");
-        assert_eq!(picture.get_pixel(1, 0).0, [0x1E, 0x88, 0xE5]);
+        let mut reader = png::Decoder::new(std::io::Cursor::new(&tiles[1])).read_info().unwrap();
+        assert_eq!(reader.info().size(), (TILE as u32, TILE as u32));
+        assert_eq!(reader.output_color_type(), (png::ColorType::Rgb, png::BitDepth::Eight));
+        let mut picture = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut picture).unwrap();
+        let pixel = |x: usize, y: usize| &picture[(y * TILE + x) * 3..][..3];
+        assert_eq!(pixel(TILE / 2, TILE / 2), [255; 3], "the antenna");
+        assert_eq!(pixel(1, 0), [0x1E, 0x88, 0xE5]);
         assert!(tiles[1].len() < 60_000, "{} bytes", tiles[1].len());
         for other in ["nori-station://99", "nori-station://", "al-1", "https://x/1"] {
             assert!(station_tile(other).is_none(), "{other}");

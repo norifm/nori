@@ -24,7 +24,7 @@ nori-time = { path = "../time" }
 uniffi = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-rmp-serde.workspace = true
+nori-pack = { path = "../pack" }
 rusqlite = { workspace = true, features = ["bundled", "collation", "functions", "trace"] }
 parking_lot.workspace = true
 nori-model = { path = "../model" }

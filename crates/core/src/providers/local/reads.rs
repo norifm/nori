@@ -13,6 +13,7 @@ use crate::client::Starrable;
 use crate::db::items::{self, ALBUM, ARTIST, SONG};
 use crate::db::{self, ItemKind};
 use crate::{Album, AlbumDetail, Artist, ArtistDetail, Core, Directory, Genre, Playlist, PlaylistDetail, Result, SearchResult, Song, Starred};
+use crate::order::Arrange;
 
 /// What a folder's id starts with; the rest is its path.
 const FOLDER: &str = "dir:";
@@ -21,17 +22,17 @@ const SEPARATOR: char = std::path::MAIN_SEPARATOR;
 
 pub(super) fn songs(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Song>> {
     let sql = format!("SELECT {SONG} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Song as i64);
-    db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::song(r, 0))?, "local songs")
+    crate::db::read_rows(&mut *c.prepare_cached(&sql)?, p, "local songs", &mut |r| items::song(r, 0))
 }
 
 pub(super) fn albums(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Album>> {
     let sql = format!("SELECT {ALBUM} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Album as i64);
-    db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::album(r, 0))?, "local albums")
+    crate::db::read_rows(&mut *c.prepare_cached(&sql)?, p, "local albums", &mut |r| items::album(r, 0))
 }
 
 pub(crate) fn artists(c: &Connection, tail: &str, p: impl Params) -> rusqlite::Result<Vec<Artist>> {
     let sql = format!("SELECT {ARTIST} FROM items i WHERE server=sid() AND kind={} {tail}", ItemKind::Artist as i64);
-    db::decoded(c.prepare_cached(&sql)?.query_map(p, |r| items::artist(r, 0))?, "local artists")
+    crate::db::read_rows(&mut *c.prepare_cached(&sql)?, p, "local artists", &mut |r| items::artist(r, 0))
 }
 
 /// Albums with the plays of their songs on this device: when one was last heard, and how often.
@@ -179,7 +180,7 @@ pub(crate) fn genres(c: &Connection, rows: &str) -> rusqlite::Result<Vec<Genre>>
     let mut key = String::new();
     let mut number = 0;
     let mut st = c.prepare_cached(&sql)?;
-    let read = st.query_map([], |r| {
+    crate::db::read_rows(&mut st, [], "local genres", &mut |r| {
         let server = r.get_ref(0)?.as_str()?;
         let id = r.get_ref(1)?.as_str_or_null()?;
         if let Some(id) = id.filter(|id| number == 0 || (server, *id) != (album.0.as_str(), album.1.as_str())) {
@@ -202,7 +203,6 @@ pub(crate) fn genres(c: &Connection, rows: &str) -> rusqlite::Result<Vec<Genre>>
         }
         Ok(())
     })?;
-    db::decoded(read, "local genres")?;
     Ok(by_name.into_values().map(|(genre, _)| genre).collect())
 }
 
@@ -213,7 +213,7 @@ fn album_songs(c: &Connection, id: &str) -> rusqlite::Result<Vec<Song>> {
 /// `size` albums from `offset` of those heard on this device, by `order` of their plays, most first.
 fn played(c: &Connection, order: &str, size: i32, offset: i32) -> rusqlite::Result<Vec<Album>> {
     let sql = format!("SELECT {ALBUM} FROM items i {PLAYED} WHERE i.server=sid() AND i.kind={} ORDER BY {order} DESC LIMIT ?1 OFFSET ?2", ItemKind::Album as i64);
-    db::decoded(c.prepare_cached(&sql)?.query_map(params![size, offset], |r| items::album(r, 0))?, "local albums")
+    crate::db::read_rows(&mut *c.prepare_cached(&sql)?, params![size, offset], "local albums", &mut |r| items::album(r, 0))
 }
 
 /// Offsets count entries in the saved list. Missing files are skipped, duplicates are kept.
@@ -370,7 +370,7 @@ fn under(dir: &str, sep: char) -> (String, String) {
 /// before reading them. Also how many songs `dir` holds itself.
 fn folders_in(c: &Connection, dir: &str, sep: char) -> rusqlite::Result<(Vec<Artist>, u32)> {
     let (from, to) = under(dir.trim_end_matches(sep), sep);
-    let paths: Vec<String> = db::decoded(c.prepare_cached(&format!("SELECT path FROM {FILES} AND path >= ?1 AND path < ?2"))?.query_map([&from, &to], |r| r.get(0))?, "local folders")?;
+    let paths: Vec<String> = crate::db::read_rows(&mut *c.prepare_cached(&format!("SELECT path FROM {FILES} AND path >= ?1 AND path < ?2"))?, [&from, &to], "local folders", &mut |r| r.get(0))?;
     // Each folder in it: the folders in that one, and its own songs.
     let mut below: BTreeMap<&str, (BTreeSet<&str>, u32)> = BTreeMap::new();
     let mut own = 0;
@@ -403,7 +403,7 @@ fn directory(c: &Connection, dir: &str, sep: char) -> rusqlite::Result<Directory
     let own = format!("AND id IN (SELECT 'local-'||rowid FROM {FILES} AND path >= ?1 AND path < ?2 AND instr(substr(path, length(?1) + 1), ?3) = 0)");
     let mut own = songs(c, &own, params![from, to, sep.to_string()])?;
     // Untagged tracks often carry their number in the filename. Skip the shared folder prefix.
-    own.sort_by(|a, b| {
+    own.arrange_by(|a, b| {
         (a.disc_number, a.track)
             .cmp(&(b.disc_number, b.track))
             .then_with(|| db::natural_cmp(file_name(a, from.len()), file_name(b, from.len())))
@@ -473,12 +473,12 @@ mod tests {
         let statements = |folders: usize| {
             let song = |n: usize, path: String| Song { id: format!("local-{n}"), title: format!("t{n}"), path: Some(path), ..Song::default() };
             let songs: Vec<Song> = (0..folders).flat_map(|n| [song(2 * n, format!("/m/f{n}/a.flac")), song(2 * n + 1, format!("/m/f{n}/deep/b.flac"))]).collect();
-            let c = scanned(&songs);
+            let mut c = scanned(&songs);
             STATEMENTS.store(0, Ordering::Relaxed);
             // nori-db builds rusqlite with its `trace` feature.
-            c.trace_v2(rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT, Some(|_| _ = STATEMENTS.fetch_add(1, Ordering::Relaxed)));
+            c.trace_v2(rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT, Some(|_: rusqlite::trace::TraceEvent| _ = STATEMENTS.fetch_add(1, Ordering::Relaxed))).unwrap();
             let d = directory(&c, "/m", '/').unwrap();
-            c.trace_v2(rusqlite::trace::TraceEventCodes::empty(), None);
+            c.trace_v2(rusqlite::trace::TraceEventCodes::empty(), None::<fn(rusqlite::trace::TraceEvent)>).unwrap();
             assert_eq!(d.folders.iter().map(|f| f.folder_items()).collect::<Vec<_>>(), vec![Some(2); folders], "a folder and a song in each");
             STATEMENTS.load(Ordering::Relaxed)
         };

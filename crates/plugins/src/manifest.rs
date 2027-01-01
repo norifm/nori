@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use nori_plugin_index::section::{custom_section, Section};
+use nori_plugin_index::section::{custom_section_bytes, Section};
 use serde::{Deserialize, Serialize};
 pub use nori_plugin_index::section::{API, POINTS};
 
@@ -369,7 +369,7 @@ pub enum Place {
     Search,
 }
 
-pub use nori_player::stage::Slot;
+pub use nori_audio::stage::Slot;
 
 /// One row of its page, drawn by each client with its own components.
 #[derive(Debug, Clone, PartialEq)]
@@ -496,12 +496,12 @@ impl std::error::Error for Refusal {}
 impl Manifest {
     /// The manifest in `wasm`'s `nori:plugin` section.
     pub fn of_wasm(wasm: &[u8]) -> Result<Manifest, Refusal> {
-        Manifest::of_section(&Manifest::section(wasm)?)
+        Manifest::of_section(Manifest::section(wasm)?)
     }
 
     /// `wasm`'s `nori:plugin` section, as installing keeps it beside the plugin (`manifest.bin`).
-    pub(crate) fn section(wasm: &[u8]) -> Result<Vec<u8>, Refusal> {
-        custom_section(wasm, "nori:plugin").ok_or_else(|| Refusal::Unreadable("The WebAssembly component is missing the nori:plugin manifest section".into()))
+    pub(crate) fn section(wasm: &[u8]) -> Result<&[u8], Refusal> {
+        custom_section_bytes(wasm, "nori:plugin").ok_or_else(|| Refusal::Unreadable("The WebAssembly component is missing the nori:plugin manifest section".into()))
     }
 
     /// The manifest kept beside an installed plugin, whatever API it was built for: one left behind by a

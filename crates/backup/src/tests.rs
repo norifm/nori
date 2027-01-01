@@ -499,7 +499,7 @@ fn old_records_survive_restore_and_a_new_backup() {
     let file = make_at(&device.settings, &device.plugins, "pw", CHEAP).unwrap();
     let (format, data) = seal::open(&file, "pw").unwrap();
     assert_eq!(format, Format::MessagePack);
-    let saved: Contents = rmp_serde::from_slice(&data).unwrap();
+    let saved: Contents = nori_pack::from_slice(&data).unwrap();
     assert!(matches!(saved.settings["servers"], PrefValue::Record { .. }));
     assert_eq!(load(&saved.settings).servers[0].password, "password");
     assert_eq!(saved.sound_profiles.len(), 1, "only the unreadable preset was skipped");
@@ -578,7 +578,7 @@ fn a_backup_never_holds_the_pairing_and_a_restore_says_so() {
     #[derive(Deserialize)]
     struct Group { key: String }
     let bytes = a.settings.app_blob("syncGroup").expect("kept beside the profiles");
-    let key = rmp_serde::from_slice::<Kept>(&bytes).unwrap().group.key;
+    let key = nori_pack::from_slice::<Kept>(&bytes).unwrap().group.key;
     let paired = make_at(&a.settings, &a.plugins, "pw", CHEAP).unwrap();
     let (_, contents) = seal::open(&paired, "pw").unwrap();
     for secret in [key.as_bytes(), b"syncGroup", b"syncAuth", b"34567-89ABC"] {

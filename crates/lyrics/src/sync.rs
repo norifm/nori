@@ -8,7 +8,7 @@
 //! moved by the voice band's loudness ([`LOUD_SCORE`]).
 
 use nori_model::{LyricLine, Lyrics, VocalSpan};
-use nori_player::automix::{vocal::VocalCurve, VocalPhrases};
+use nori_audio::{sung::VocalCurve, types::VocalPhrases};
 
 /// How far the lines are slid each way for the best fit.
 pub(crate) const REACH_MS: i64 = 3_000;
@@ -734,7 +734,7 @@ fn check_voice(lines: &[&LyricLine], word_timed: bool, timed_ends: bool, v: &Voi
 
 #[cfg(test)]
 pub(crate) mod tests {
-    //! Synthetic songs with a sung line at known times (nori-player's AutoMix evaluation songs), and made-up
+    //! Synthetic songs with a sung line at known times (nori-mix's AutoMix evaluation songs), and made-up
     //! lyric timings over them: exact, shifted, drifted, another song's, at random. The words are invented
     //! placeholders.
 
@@ -834,8 +834,8 @@ pub(crate) mod tests {
         }
         assert_eq!(sung_span(&Lyrics { synced: false, ..l }, LyricsTiming::Automatic { ms: 0 }), None);
     }
-    use nori_player::automix::analysis::Analyzer;
-    use nori_player::automix::eval::{Rng, Song, Style, FULL, SUNG};
+    use nori_mix::automix::analysis::Analyzer;
+    use nori_mix::automix::eval::{Rng, Song, Style, FULL, SUNG};
 
     /// Invented words, one per sung note: about as many letters a second as a sung line has.
     const SYLLABLES: [&str; 12] = ["lomira", "teshvan", "korupel", "sumidah", "netori", "falquen", "birosa", "mekanu", "dovelin", "saruto", "pemial", "quorest"];

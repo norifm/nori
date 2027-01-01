@@ -57,7 +57,7 @@ pub struct Moment {
 
 impl Moment {
     pub(crate) fn route(&self) -> Route {
-        use nori_player::outputs::{parts, OutputPort};
+        use nori_audio::outputs::{parts, OutputPort};
         match parts(&self.output).0 {
             OutputPort::Speaker => Route::Speaker,
             OutputPort::Wired => Route::Wired,
@@ -69,7 +69,7 @@ impl Moment {
 
     /// The output's own name ("WH-1000XM5"), else its key.
     fn output_name(&self) -> String {
-        nori_player::outputs::parts(&self.output).1.unwrap_or(&self.output).to_string()
+        nori_audio::outputs::parts(&self.output).1.unwrap_or(&self.output).to_string()
     }
 }
 

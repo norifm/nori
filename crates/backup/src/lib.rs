@@ -45,7 +45,9 @@ struct Contents {
     sound_profiles: Vec<SoundProfile>,
     plugins: KeptPlugins,
     favorites: Vec<(String, Favorite)>,
+    #[serde(serialize_with = "nori_pack::binary::pairs", deserialize_with = "nori_pack::binary::read_pairs")]
     certificates: Vec<(String, Vec<u8>)>,
+    #[serde(serialize_with = "nori_pack::binary::pairs", deserialize_with = "nori_pack::binary::read_pairs")]
     pictures: Vec<(String, Vec<u8>)>,
     /// Whether the device was paired. The pairing itself stays out.
     paired: bool,
@@ -53,16 +55,13 @@ struct Contents {
 
 impl Contents {
     fn encode(&self) -> Result<Vec<u8>, BackupError> {
-        let mut bytes = Vec::new();
-        let mut out = rmp_serde::Serializer::new(&mut bytes).with_struct_map().with_bytes(rmp_serde::config::BytesMode::ForceIterables);
-        self.serialize(&mut out).map_err(|_| BackupError::Damaged)?;
-        Ok(bytes)
+        nori_pack::to_vec_named(self).map_err(|_| BackupError::Damaged)
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, BackupError> {
-        let mut input = rmp_serde::Deserializer::new(bytes);
+        let mut input = nori_pack::Deserializer::new(bytes);
         let contents = Self::deserialize(&mut input).map_err(|_| BackupError::Damaged)?;
-        if !input.get_ref().is_empty() {
+        if !input.is_empty() {
             return Err(BackupError::Damaged);
         }
         Ok(contents)

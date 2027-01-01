@@ -107,7 +107,7 @@ impl Device {
         let song = nori_model::Song { id: id.into(), ..Default::default() };
         self.settings.app_db().unwrap().lock().execute(
             "INSERT INTO favorites_here(server, kind, id, packed, sealed_ms) VALUES(?1, 2, ?2, ?3, 0)",
-            (server, id, rmp_serde::to_vec_named(&song).unwrap()),
+            (server, id, nori_pack::to_vec_named(&song).unwrap()),
         ).unwrap();
     }
 
@@ -1490,8 +1490,17 @@ impl RemoteRoom for RoomLog {
     fn changed(&self, targets: LanTargets) {
         self.0.lock().unwrap().push(match targets { LanTargets::Everyone => "changed", LanTargets::OutsideRoom => "outside" }.into());
     }
-    fn heard(&self, _: String, message: serde_json::Value) {
-        self.0.lock().unwrap().push(format!("heard {message}"));
+    fn heard(&self, _: String, message: GroupMessage) {
+        use nori_remote::wire::{GroupSaid, HostPage};
+        let heard = match message.read().unwrap() {
+            GroupSaid::Gone { id, .. } => format!("heard {id:?}"),
+            GroupSaid::CatalogPage { id, page: Some(page) } => {
+                let HostPage::Songs { songs } = *page else { panic!() };
+                format!("catalog {id} {}", songs.len())
+            }
+            _ => panic!("unexpected remote message"),
+        };
+        self.0.lock().unwrap().push(heard);
     }
     fn left(&self, _: String) {
         self.0.lock().unwrap().push("left".into());
@@ -1505,9 +1514,13 @@ impl RoomLog {
     }
 }
 
+fn remote_word(id: &str) -> GroupMessage {
+    nori_remote::wire::GroupSaid::Gone { id: id.into(), instance: None }.message().unwrap()
+}
+
 fn attached(d: &Device, local: &str) -> Arc<RoomLog> {
     let heard = Arc::new(RoomLog::default());
-    d.syncing.remote_open(local.into(), heard.clone(), serde_json::json!({ "id": d.syncing.device(), "on": local }));
+    d.syncing.remote_open(local.into(), heard.clone(), RemoteCard { id: d.syncing.device().unwrap_or_default(), name: local.into(), ..Default::default() });
     heard
 }
 
@@ -1532,13 +1545,13 @@ fn the_playing_flag_rides_on_a_broadcast_and_still_reaches_other_profiles() {
     control.take();
     other_room.take();
     let sent = || desk.net.sent.load(Ordering::Relaxed);
-    let playing = || tablet.syncing.remote_elsewhere(&other).into_iter().find(|e| e.remote["id"] == desk.syncing.device().unwrap()).unwrap().playing;
+    let playing = || tablet.syncing.remote_elsewhere(&other).into_iter().find(|e| e.remote.id == desk.syncing.device().unwrap()).unwrap().playing;
     assert!(!playing());
 
     for on in [true, false] {
         let start = sent();
         desk.syncing.remote_playing(&player, on);
-        assert!(desk.syncing.remote_say("a", None, serde_json::json!("state")));
+        assert!(desk.syncing.remote_say("a", None, remote_word("state")));
         settle(&[&desk, &phone, &tablet]);
         assert_eq!(playing(), on);
         assert!(control.take().iter().any(|m| m.contains("heard")));
@@ -1551,7 +1564,7 @@ fn the_playing_flag_rides_on_a_broadcast_and_still_reaches_other_profiles() {
     // needs a separate announcement, even if the player sends nothing else.
     let start = sent();
     desk.syncing.remote_playing(&player, true);
-    assert!(desk.syncing.remote_say("a", phone.syncing.device(), serde_json::json!("direct")));
+    assert!(desk.syncing.remote_say("a", phone.syncing.device(), remote_word("direct")));
     desk.tasks.pass(Duration::from_millis(100));
     settle(&[&desk, &phone, &tablet]);
     assert!(playing());
@@ -1562,7 +1575,7 @@ fn the_playing_flag_rides_on_a_broadcast_and_still_reaches_other_profiles() {
     desk.syncing.remote_close(&player);
     desk.tasks.pass(Duration::from_secs(1));
     settle(&[&desk, &phone, &tablet]);
-    assert!(!tablet.syncing.remote_elsewhere(&other).iter().any(|e| e.remote["id"] == desk.syncing.device().unwrap()));
+    assert!(!tablet.syncing.remote_elsewhere(&other).iter().any(|e| e.remote.id == desk.syncing.device().unwrap()));
     assert_eq!(sent() - start, 1, "closing cancels a stale play update");
 }
 
@@ -1580,7 +1593,7 @@ fn a_device_with_another_profile_open_is_listed_and_opens_this_one_when_asked() 
     settle(&[&pixel, &mac]);
     let mac_id = mac.syncing.device().unwrap();
     let elsewhere = pixel.syncing.remote_elsewhere("a");
-    assert_eq!(elsewhere.iter().map(|e| (e.device.as_str(), e.remote["on"].as_str())).collect::<Vec<_>>(), [(mac_id.as_str(), Some(other.as_str()))], "the Mac has the profile, another one open");
+    assert_eq!(elsewhere.iter().map(|e| (e.device.as_str(), e.remote.name.as_str())).collect::<Vec<_>>(), [(mac_id.as_str(), other.as_str())], "the Mac has the profile, another one open");
     assert!(pixel.syncing.remote_elsewhere("b").is_empty(), "with the Mac's profile open here, it is no other");
     mac.told.synced.lock().unwrap().clear();
     assert!(pixel.syncing.remote_switch("a", &mac_id));
@@ -1616,6 +1629,27 @@ fn clock_replies_keep_the_receive_time_through_delayed_dispatch() {
 }
 
 #[test]
+fn a_packed_reply_from_another_library_only_reaches_its_open_reader() {
+    let hub = Hub::new(NOW);
+    let desk = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example"), navidrome("b", "https://other.example")]);
+    let phone = Device::new(&hub, Reach::Computer, vec![]);
+    pair(&desk, &phone);
+    let _player = attached(&desk, "b");
+    let reader = attached(&phone, &local(&phone, "https://music.example"));
+    settle(&[&desk, &phone]);
+    reader.take();
+    let to = phone.syncing.device().unwrap();
+    let reply = |id| GroupMessage::catalog(id, nori_remote::wire::HostPage::Songs {
+        songs: vec![nori_model::Song::only_id("song".into()); 128],
+    }).unwrap();
+    assert!(desk.syncing.remote_page("a", to.clone(), reply(5), |_| panic!("unexpected wait")));
+    assert!(desk.syncing.remote_say("b", Some(to.clone()), reply(6)));
+    assert!(desk.syncing.remote_say("a", Some(to.clone()), reply(7)));
+    settle(&[&desk, &phone]);
+    assert_eq!(reader.take(), ["catalog 5 128", "catalog 7 128"]);
+}
+
+#[test]
 fn remote_control_reaches_the_devices_with_the_same_synced_profile_open() {
     let hub = Hub::new(NOW);
     let pixel = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example"), navidrome("b", "https://other.example")]);
@@ -1626,13 +1660,13 @@ fn remote_control_reaches_the_devices_with_the_same_synced_profile_open() {
     settle(&[&pixel, &mac]);
     assert_eq!((on_pixel.take(), on_mac.take()), (vec!["in".to_string()], vec!["in".to_string()]), "each is in the room once attached");
     assert!(pixel.syncing.server_clock().is_some(), "the server's clock is known once in the room");
-    assert!(pixel.syncing.remote_say("a", None, serde_json::json!("hi")));
+    assert!(pixel.syncing.remote_say("a", None, remote_word("hi")));
     let mac_id = mac.syncing.device().unwrap();
-    assert!(mac.syncing.remote_say(&local(&mac, "https://music.example"), Some(pixel.syncing.device().unwrap()), serde_json::json!("back")));
+    assert!(mac.syncing.remote_say(&local(&mac, "https://music.example"), Some(pixel.syncing.device().unwrap()), remote_word("back")));
     settle(&[&pixel, &mac]);
     assert_eq!((on_pixel.take(), on_mac.take()), (vec![r#"heard "back""#.to_string()], vec![r#"heard "hi""#.to_string()]));
     let other = attached(&mac, &local(&mac, "https://other.example"));
-    assert!(pixel.syncing.remote_say("a", Some(mac_id), serde_json::json!("hi again")));
+    assert!(pixel.syncing.remote_say("a", Some(mac_id), remote_word("hi again")));
     settle(&[&pixel, &mac]);
     assert_eq!(other.take(), ["in"], "another profile open there hears nothing of this one's");
     pixel.syncing.reset();
@@ -1678,12 +1712,12 @@ fn remote_control_leaves_the_room_with_its_connection_and_learns_the_clock_again
     let local = local(&mac, "https://music.example");
     let sent = || mac.net.sent.load(Ordering::Relaxed);
     let at = sent();
-    assert!(mac.syncing.remote_say(&local, None, serde_json::json!("initial state")));
+    assert!(mac.syncing.remote_say(&local, None, remote_word("initial state")));
     assert_eq!(sent(), at, "no peer can read an early broadcast");
     settle(&[&pixel, &mac]);
     assert_eq!(on_mac.take(), ["ready"]);
     let at = sent();
-    assert!(mac.syncing.remote_say(&local, None, serde_json::json!("initial state")));
+    assert!(mac.syncing.remote_say(&local, None, remote_word("initial state")));
     assert_eq!(sent(), at + 1, "one readable state");
     assert!(mac.syncing.server_clock().is_some());
     mac.set_sync(false);
@@ -1700,14 +1734,14 @@ fn a_profile_that_does_not_sync_takes_no_part_in_the_group_room() {
     let on_pixel = attached(&pixel, "c");
     settle(&[&pixel, &mac]);
     assert!(on_pixel.take().is_empty());
-    assert!(!pixel.syncing.remote_say("c", None, serde_json::json!("hi")));
+    assert!(!pixel.syncing.remote_say("c", None, remote_word("hi")));
     assert_eq!(pixel.syncing.lan_secret("c"), None);
     attached(&pixel, "a");
     settle(&[&pixel, &mac]);
     assert_eq!(pixel.syncing.lan_secret("a").map(|s| s.len()), Some(64));
     let lone = Device::new(&hub, Reach::Computer, vec![navidrome("a", "https://music.example")]);
     let heard = attached(&lone, "a");
-    assert!(heard.take().is_empty() && !lone.syncing.remote_say("a", None, serde_json::json!("hi")), "a device never paired");
+    assert!(heard.take().is_empty() && !lone.syncing.remote_say("a", None, remote_word("hi")), "a device never paired");
     assert_eq!((lone.made.load(Ordering::Relaxed), lone.net.opened.load(Ordering::Relaxed)), (0, 0), "and pays nothing");
 }
 

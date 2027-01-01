@@ -12,7 +12,7 @@ name = "nori_remote"
 default = ["std"]
 # The door, the clock, jams and QR codes (made and read). Off, the frames (wire.rs), what a device admits (device.rs)
 # and the LAN's proof build on `core` and `alloc`, for microcontrollers.
-std = ["dep:nori-time", "dep:nori-tasks", "dep:parking_lot", "dep:qrcode", "dep:rqrr", "dep:getrandom", "dep:libc", "dep:windows-sys", "dep:rmp-serde", "serde/std", "serde_json/std", "nori-model/std"]
+std = ["dep:nori-time", "dep:nori-tasks", "dep:parking_lot", "dep:qrcode", "dep:rqrr", "dep:getrandom", "dep:libc", "dep:windows-sys", "dep:nori-pack", "serde/std", "nori-model/std"]
 # The uniffi records the Android app's Kotlin bindings are generated from.
 ffi = ["std", "dep:uniffi", "nori-model/ffi"]
 
@@ -22,8 +22,7 @@ nori-time = { path = "../time", optional = true }
 nori-tasks = { path = "../tasks", optional = true }
 uniffi = { workspace = true, optional = true }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
-serde_json = { version = "1", default-features = false, features = ["alloc"] }
-rmp-serde = { workspace = true, optional = true }
+nori-pack = { path = "../pack", optional = true }
 parking_lot = { workspace = true, optional = true }
 # HMAC-SHA256 for the LAN's same-account proof.
 sha2 = { version = "0.11", default-features = false }
@@ -43,8 +42,10 @@ windows-sys = { workspace = true, optional = true, features = ["Win32_Networking
 getrandom = { workspace = true, optional = true }
 # Reading a pairing QR code from a camera's frames (Android's scanner), without a platform library; a
 # browser has no scanner.
-rqrr = { version = "0.11", optional = true }
+# QR frames already arrive as luma with a stride.
+rqrr = { version = "0.12", default-features = false, optional = true }
 
 # The longest a test waits for what must happen (the door tests).
 [dev-dependencies]
+serde_json = "1"
 nori-testdir = { path = "../testdir" }

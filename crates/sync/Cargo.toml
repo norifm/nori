@@ -33,7 +33,7 @@ nori-remote = { path = "../remote" }
 serde.workspace = true
 serde_json.workspace = true
 # Named fields keep newer profile keys intact on older devices.
-rmp-serde.workspace = true
+nori-pack = { path = "../pack" }
 # Bounded compression of catalog replies before encryption.
 miniz_oxide = "0.9"
 # The group key, locks, nonces and ids.

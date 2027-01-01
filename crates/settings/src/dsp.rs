@@ -1,8 +1,8 @@
 //! Sound-setting queries for the platform: the pre-amp in effect, graphic equalizer data and the
 //! built-in curves.
 
-pub use nori_player::dsp::*;
-pub use nori_player::graphic;
+pub use nori_audio::dsp::*;
+pub use nori_audio::graphic;
 
 /// The pre-amp in effect for the equalizer in use; 0 when it is off.
 pub fn effective_preamp_db(s: &crate::settings::StoredPrefs) -> f32 {
@@ -34,14 +34,14 @@ pub fn band_freq_at(position: f32) -> f32 {
 /// The graphic equalizer's layouts, by band count.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn graphic_layouts() -> Vec<u32> {
-    nori_player::graphic::LAYOUTS.iter().map(|&n| n as u32).collect()
+    nori_audio::graphic::LAYOUTS.iter().map(|&n| n as u32).collect()
 }
 
 /// The graphic band centres for `count` sliders, low to high, with their ISO labels. Empty for an
 /// invalid count.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn graphic_bands(count: u32) -> Vec<GraphicBand> {
-    nori_player::graphic::centres(count as usize).into_iter().map(|f| GraphicBand { freq: f as f32, label_hz: nori_player::graphic::nominal(f) as f32 }).collect()
+    nori_audio::graphic::centres(count as usize).into_iter().map(|f| GraphicBand { freq: f as f32, label_hz: nori_audio::graphic::nominal(f) as f32 }).collect()
 }
 
 /// How closely the graphic sliders follow a correction, dB: RMS and maximum difference over 20 Hz-20 kHz,
@@ -57,12 +57,12 @@ pub struct GraphicFollow {
 /// target.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn graphic_follow(sliders: Vec<f32>, target: Vec<f32>) -> Option<GraphicFollow> {
-    if target.len() != nori_player::graphic::TARGET_POINTS {
+    if target.len() != nori_audio::graphic::TARGET_POINTS {
         return None;
     }
     let s: Vec<f64> = sliders.iter().map(|v| *v as f64).collect();
     let t: Vec<f64> = target.iter().map(|v| *v as f64).collect();
-    let (rms, max) = nori_player::graphic::follow(&s, &t);
+    let (rms, max) = nori_audio::graphic::follow(&s, &t);
     Some(GraphicFollow { rms_db: rms as f32, max_db: max as f32 })
 }
 
@@ -79,8 +79,8 @@ pub struct GraphicBand {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn graphic_response(sliders: Vec<f32>, freqs: Vec<f32>) -> Vec<f32> {
     let g: Vec<f64> = sliders.iter().map(|v| *v as f64).collect();
-    let bands = nori_player::graphic::design(48_000.0, &g);
-    freqs.iter().map(|f| nori_player::graphic::response_db(48_000.0, &bands, *f as f64) as f32).collect()
+    let bands = nori_audio::graphic::design(48_000.0, &g);
+    freqs.iter().map(|f| nori_audio::graphic::response_db(48_000.0, &bands, *f as f64) as f32).collect()
 }
 
 /// What the parametric bands play, dB at each of `freqs` (48 kHz), for drawing the curve: `right` only when
@@ -97,7 +97,7 @@ pub struct BandsResponse {
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn bands_response(bands: Vec<crate::settings::SoundBand>, freqs: Vec<f32>) -> BandsResponse {
     use crate::settings::BandChannel;
-    let curve = |heard: &[Band]| -> Vec<f32> { freqs.iter().map(|f| nori_player::graphic::response_db(48_000.0, heard, *f as f64) as f32).collect() };
+    let curve = |heard: &[Band]| -> Vec<f32> { freqs.iter().map(|f| nori_audio::graphic::response_db(48_000.0, heard, *f as f64) as f32).collect() };
     let side = |skip: BandChannel| curve(&bands.iter().filter(|b| b.channel != skip).map(Band::from).collect::<Vec<_>>());
     let split = bands.iter().any(|b| b.channel != BandChannel::Both);
     let each = bands.iter().map(|b| curve(&[Band::from(b)])).collect();
@@ -156,7 +156,7 @@ pub fn band_moved(freq: f32, position: f32) -> f32 {
 /// The built-in equalizer curves.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn eq_presets() -> Vec<nori_model::NamedPreset> {
-    nori_player::dsp::eq_presets()
+    nori_audio::dsp::eq_presets()
 }
 
 #[cfg(test)]

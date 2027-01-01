@@ -1,0 +1,15 @@
+[package]
+name = "nori-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sound controls, DSP, output policy and playback records shared with the library"
+
+[features]
+default = ["std"]
+std = ["serde?/std"]
+neural-beats = ["std"]
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "alloc"], optional = true }
+libm = "0.2"

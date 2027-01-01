@@ -514,7 +514,7 @@ pub(crate) mod tests {
         fn leveling(&self, _: &Song, _: f32, _: &dyn Fn(f32) -> bool) -> Option<f32> {
             None
         }
-        fn sound_profile(&self, _: nori_player::outputs::OutputPort, _: &str, _: &str, fits: &dyn Fn(&str) -> bool) -> Option<String> {
+        fn sound_profile(&self, _: nori_audio::outputs::OutputPort, _: &str, _: &str, fits: &dyn Fn(&str) -> bool) -> Option<String> {
             self.0.first().cloned().filter(|n| fits(n))
         }
         fn now_playing(&self, _: &Song, _: &nori_model::deciders::Shown, _: &dyn Fn(&nori_model::deciders::Shown) -> bool) -> Option<nori_model::deciders::Shown> {
@@ -579,7 +579,7 @@ pub(crate) mod tests {
         no_artists(&fake);
         fake.route("getSimilarSongs?", &songs_json(&[("ch-next", "x")]));
         queued(&c, &["ch-mine"], 0);
-        c.core.session.take(1, vec![ItemKey::own("ch-auto")], vec![nori_player::playlist::Hand::Auto]);
+        c.core.session.take(1, vec![ItemKey::own("ch-auto")], vec![nori_audio::playlist::Hand::Auto]);
         let got = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false));
         assert_eq!(ids(&got.songs), ["ch-next"]);
         let asked = fake.asked();
@@ -733,7 +733,7 @@ pub(crate) mod tests {
             let got = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false));
             assert_eq!(got.songs.len(), 2);
             // Play Next keeps the same end. The reply can arrive before, during or after the pick.
-            c.core.session.take(1, vec![ItemKey::own("am-1")], vec![nori_player::playlist::Hand::Next]);
+            c.core.session.take(1, vec![ItemKey::own("am-1")], vec![nori_audio::playlist::Hand::Next]);
             c.core.session.moved_to(current);
             let added = c.autofill_arrived(end, Arc::new(got)).unwrap();
             assert_eq!(ids(&added.songs), ["am-2"], "current index {current}");
@@ -850,7 +850,7 @@ pub(crate) mod tests {
         fake.route("getSimilarSongs?", &songs_json(&[("afq-s1", "x")]));
         let keys = ["afq-lib", "earlier", "ext-deezer-afq-1"].into_iter().map(ItemKey::own).collect();
         let marks = nori_model::QueueMarks { auto: vec![0, 1], ..Default::default() };
-        c.core.session.handed(keys, 2, Some(vec![1, 0, 2]), true, nori_player::playlist::REPEAT_OFF, Some(marks));
+        c.core.session.handed(keys, 2, Some(vec![1, 0, 2]), true, nori_audio::playlist::REPEAT_OFF, Some(marks));
         let got = block(c.autofill_as(Some(AutoFillKind::Songs), AutoFillBasis::Similar, false)).songs;
         assert_eq!(ids(&got), ["afq-s1"]);
         assert!(fake.asked().iter().all(|u| !u.contains("getSimilarSongs") || u.contains("id=afq-lib")));

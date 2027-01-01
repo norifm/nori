@@ -9,6 +9,7 @@ use crate::browse::{HistoryAfter, ServerHistory, StatsPage, StatsPeriod, StatsSo
 use crate::client::{Client, NetResult};
 use crate::transport::{Exchange, NetError, Outcome, TransportResponse};
 use crate::{db, model::*, Core, Result};
+use crate::order::Arrange;
 
 pub use nori_library::history::*;
 
@@ -149,7 +150,7 @@ impl Core {
             }
         }
         if sources.len() > 1 {
-            rows.sort_by_key(|(at, _): &(HistoryAfter, rusqlite::Result<HistoryEntry>)| std::cmp::Reverse((at.started_ms, at.row)));
+            rows.arrange_by_key(|(at, _): &(HistoryAfter, rusqlite::Result<HistoryEntry>)| std::cmp::Reverse((at.started_ms, at.row)));
             rows.truncate(limit as usize);
         }
         let full = rows.len() == limit as usize;

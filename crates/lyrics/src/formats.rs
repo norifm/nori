@@ -606,12 +606,12 @@ pub(crate) fn from_qrc(text: &str, title: &str) -> Lyrics {
 // ---- the cache ------------------------------------------------------------------------------------
 
 /// Compact MessagePack. Lyrics, lines and words keep their field order and append new fields.
-pub fn to_cache(lyrics: &Lyrics) -> Result<Vec<u8>, rmp_serde::encode::Error> {
-    rmp_serde::to_vec(lyrics)
+pub fn to_cache(lyrics: &Lyrics) -> Result<Vec<u8>, nori_pack::Error> {
+    nori_pack::to_vec(lyrics)
 }
 
-pub fn from_cache(body: &[u8]) -> Result<Lyrics, rmp_serde::decode::Error> {
-    rmp_serde::from_slice(body)
+pub fn from_cache(body: &[u8]) -> Result<Lyrics, nori_pack::Error> {
+    nori_pack::from_slice(body)
 }
 
 /// Before service answers included metadata, they held just the lyrics, originally as LRC.
