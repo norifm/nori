@@ -1103,8 +1103,6 @@ struct Fade {
 const FADE: Duration = Duration::from_millis(340);
 /// How long the backdrop takes to cross-fade to another song's wash.
 const WASH_FADE: Duration = Duration::from_millis(800);
-/// How long the app rests before it gives back the memory it freed.
-const TIDY_AFTER: Duration = Duration::from_secs(5);
 
 impl Fade {
     fn start(&mut self, from: crate::look::Look) {
@@ -1116,6 +1114,35 @@ impl Fade {
         let Some((from, began)) = &self.from else { return (to.clone(), true) };
         let t = (began.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.0);
         (from.towards(to, t * t * (3.0 - 2.0 * t)), t >= 1.0)
+    }
+}
+
+/// How long the app rests before it gives back the memory it freed.
+const TIDY_AFTER: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct Tidy {
+    window: Timer,
+    heap: Timer,
+}
+
+impl Tidy {
+    fn visibility(&self, shown: bool, release: impl FnMut() + 'static) {
+        if shown {
+            self.window.stop();
+            self.after_change();
+        } else {
+            // Releasing the window also trims the heap. Queue updates must not postpone it.
+            self.heap.stop();
+            self.window.start(TimerMode::SingleShot, TIDY_AFTER, release);
+        }
+    }
+
+    fn after_change(&self) {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if !self.window.running() {
+            self.heap.start(TimerMode::SingleShot, TIDY_AFTER, crate::compositor::trim_heap);
+        }
     }
 }
 
@@ -1461,8 +1488,7 @@ pub struct App {
     work: Timer,
     /// Follows the library's sync, each second while it runs.
     library_timer: Timer,
-    /// Runs out once no page was opened for a while ([`App::tidy_memory`]).
-    tidy: Timer,
+    tidy: Tidy,
     search: Timer,
     /// The hosted jam's invite link its QR code was drawn for, and whether a jam is hosted.
     jam_link: String,
@@ -2255,7 +2281,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             note_asks: Default::default(),
             work: Timer::default(),
             library_timer: Timer::default(),
-            tidy: Timer::default(),
+            tidy: Tidy::default(),
             search: Timer::default(),
             jam_link: String::new(),
             nearby_jams: Vec::new(),
@@ -2350,7 +2376,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             if !shown {
                 a.ui().invoke_dismiss_launch();
             }
-            a.tidy_memory();
+            let compositor = a.compositor.clone();
+            a.tidy.visibility(shown, move || compositor.rest());
             if let Some(s) = &a.session {
                 s.in_sight(shown);
             }
@@ -2367,7 +2394,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         }
         // Before the window is made, so it starts with the frame it keeps.
         a.title_bar();
-        a.tidy_memory();
+        a.tidy.after_change();
         shortcuts(ui, &a.compositor);
         // Now Playing's lyrics: the line they are scrolled to sharp, the rest blurred by the compositor.
         let weak = ui.as_weak();
@@ -4566,19 +4593,12 @@ impl App {
         self.show_page(ask, Spot::default());
     }
 
-    /// Once the app has rested a while, memory it freed goes back to the system, and a window off screen lets
-    /// go of what it was drawn with ([`Compositor::rest`]).
-    fn tidy_memory(&self) {
-        let compositor = self.compositor.clone();
-        self.tidy.start(TimerMode::SingleShot, TIDY_AFTER, move || compositor.rest());
-    }
-
     /// The page shown is left: no dialog or menu opened over it stays open over the next.
     fn page_left(&mut self) {
         if self.ui().get_view() == View::Support {
             nori_host::support::left();
         }
-        self.tidy_memory();
+        self.tidy.after_change();
         // The Folders tree's arrows are read only while it shows.
         if let Some(s) = &self.session {
             s.read_ahead(Vec::new());
@@ -10615,7 +10635,7 @@ impl App {
     /// Settles the queue shown on `rows`, and tells the list where the song playing is now: it makes only
     /// the rows in sight, so it cannot look for it.
     fn queue_settle(&self, rows: Rows) {
-        self.tidy_memory();
+        self.tidy.after_change();
         self.queue_rows.settle(rows);
         let playing = self.queue_rows.marks().iter().position(|r| r.playing);
         self.ui().set_queue_playing(playing.map_or(-1, |i| i as i32));
@@ -14983,6 +15003,36 @@ pub(crate) mod tests {
         keep_shot(&settled(&ui), "keys-folders-tree");
         chord(&ui, &[], Key::LeftArrow);
         assert_eq!(pick.get_at(), 0, "out to A");
+    }
+
+    #[test]
+    fn queue_updates_do_not_postpone_hidden_window_release() {
+        i_slint_backend_testing::init_no_event_loop();
+        let tidy = Tidy::default();
+        let releases = Rc::new(Cell::new(0));
+        let visibility = |shown| {
+            let count = releases.clone();
+            tidy.visibility(shown, move || count.set(count.get() + 1));
+        };
+        let advance = i_slint_backend_testing::mock_elapsed_time;
+        visibility(false);
+        advance(TIDY_AFTER / 2);
+        tidy.after_change();
+        assert_eq!(releases.get(), 0);
+        advance(TIDY_AFTER / 2);
+        assert_eq!(releases.get(), 1);
+        tidy.after_change();
+        assert!(!tidy.window.running(), "later songs need no further window release");
+
+        visibility(true);
+        visibility(false);
+        advance(TIDY_AFTER / 2);
+        visibility(true);
+        advance(TIDY_AFTER / 2);
+        assert_eq!(releases.get(), 1, "reopening cancels the pending release");
+        visibility(false);
+        advance(TIDY_AFTER);
+        assert_eq!(releases.get(), 2);
     }
 
     #[test]
