@@ -13812,13 +13812,14 @@ pub(crate) mod tests {
     #[test]
     fn a_held_note_glows_without_a_box() {
         use crate::{LyricPiece, Panel, SungLine};
-        let model = |ink: f32, swell: f32, big: f32, width: f32| {
+        // The held word starts `at`: after another word, or at the line's own edge, where the scroller cut its light.
+        let model = |at: f32, ink: f32, swell: f32, big: f32, width: f32| {
             let piece = |x: f32, w: f32, end: f32, swell: f32| LyricPiece {
                 row: "Mine is gone".into(), from: x * big / width, to: (x + w) * big / width, x: x * big, w: w * big, a: (x + 0.4 * w) * big / width, b: (x + 0.8 * w) * big / width, a0: ink, aa: ink, ab: end * ink, a1: end * ink, swell, lift: swell, ..Default::default()
             };
-            ModelRc::new(VecModel::from(vec![piece(0.0, 80.0, 1.0, 0.0), piece(80.0, 54.0, 0.36, swell)]))
+            ModelRc::new(VecModel::from(vec![piece(0.0, at, 1.0, 0.0), piece(at, 54.0, 0.36, swell)]))
         };
-        for (name, full) in [("full", true), ("side", false)] {
+        for (name, full, at) in [("full", true, 80.0), ("side", false, 80.0), ("full-first", true, 0.0), ("side-first", false, 0.0)] {
             let rig = super::search_tests::rig(1200.0, 800.0, true);
             let ui = &rig.ui;
             ui.set_lyrics_lines(ModelRc::new(VecModel::from(vec![SungLine { text: "Mine is gone".into(), ..Default::default() }])));
@@ -13832,8 +13833,8 @@ pub(crate) mod tests {
                 ui.set_inspector(Panel::Lyrics);
             }
             let show = |ink: f32, swell: f32| {
-                ui.set_lyric_pieces_full(model(ink, swell, 2.0, ui.get_full_lyrics_width()));
-                ui.set_lyric_pieces_side(model(ink, swell, 1.0, ui.get_sheet_w() - 44.0));
+                ui.set_lyric_pieces_full(model(at, ink, swell, 2.0, ui.get_full_lyrics_width()));
+                ui.set_lyric_pieces_side(model(at, ink, swell, 1.0, ui.get_sheet_w() - 44.0));
                 rig.settle();
                 ui.window().take_snapshot().unwrap()
             };
