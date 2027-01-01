@@ -1,4 +1,4 @@
-# Every compile goes through sccache, one compiler cache for this checkout and every agent worktree beside
+# sccache shares compiled dependencies and first builds between this checkout and every worktree beside
 # it: a fresh worktree reuses the dependencies (symphonia, SQLite, rustls, ...) instead of building them
 # again. Install it once with `cargo install --locked sccache`. The script also has rustc check the generated
 # desktop interface on every core.
@@ -8,9 +8,12 @@ rustc-wrapper = "tools/sccache.sh"
 # Room for the dependencies of every profile and worktree; at 10 GB it was full and fresh worktrees missed.
 # Read when the sccache server starts (it stops after 10 idle minutes).
 [env]
+# A settings checkpoint releases the page caches of all open profiles. Since
+# libsqlite3-sys 0.39 the bundled SQLite needs this option explicitly.
+LIBSQLITE3_FLAGS = "-DSQLITE_ENABLE_MEMORY_MANAGEMENT"
 SCCACHE_CACHE_SIZE = "30G"
-# Workspace crates are cached too, and with every worktree's root stripped from their keys
-# (tools/sccache_roots.py), a new worktree reuses them. A crate that reads its own directory with env!
+# Repeated local edits use rustc directly. For shared builds, stripping each worktree root from the keys
+# (tools/sccache_roots.py) lets a new worktree reuse them. A crate that reads its own directory with env!
 # keeps a key per worktree.
 SCCACHE_ALLOW_INCREMENTAL = "cache"
 SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS = "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"

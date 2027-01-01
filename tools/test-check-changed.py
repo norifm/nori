@@ -245,9 +245,10 @@ jobs:
 
         self.assertEqual(key(MCP_ANY="1", PATH="/a"), key(MCP_ANY="2", PATH="/b"))
         self.assertNotEqual(key(NORI_TUI_DUMP="one"), key(NORI_TUI_DUMP="two"))
-        # Build scripts read these, and with_tools covers the tools in PATH. A terminal's own name stays out on purpose.
-        known = ("OUT_DIR", "PATH", "PROFILE", *listed, *changed["SESSION"])
-        read = {name for source in rust_sources()
+        # Build script inputs affect the binary itself. Helpers also read Cargo's
+        # target and output paths. with_tools covers the tools in PATH.
+        known = ("OUT_DIR", "PATH", "PROFILE", "TARGET", *listed, *changed["SESSION"])
+        read = {name for source in rust_sources() if Path(source).name != "build.rs"
                 for name in re.findall(r'\bvar(?:_os)?\(\s*"(\w+)"', Path(source).read_text())}
         self.assertGreater(len(read), 20)
         self.assertEqual({name for name in read if not name.startswith(known)}, set(),

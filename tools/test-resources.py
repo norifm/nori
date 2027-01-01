@@ -196,10 +196,11 @@ class Resources(unittest.TestCase):
                 tool.write_text('#!/bin/sh\necho "${0##*/} bootstrap=$RUSTC_BOOTSTRAP primary=$CARGO_PRIMARY_PACKAGE $*"\n')
                 tool.chmod(0o755)
 
-            def compile(tool, crate, path="/usr/bin:/bin"):
+            def compile(tool, crate, path="/usr/bin:/bin", *args, ci="", out_dir="", cwd=None, major=""):
                 env = {k: v for k, v in os.environ.items() if k != "RUSTC_BOOTSTRAP"}
-                return subprocess.check_output([wrapper, f"{tmp}/{tool}", "--crate-name", crate], text=True,
-                                               env=dict(env, PATH=path, TMPDIR=tmp, CARGO_PRIMARY_PACKAGE="1")).strip()
+                return subprocess.check_output([wrapper, f"{tmp}/{tool}", "--crate-name", crate, *args], text=True, cwd=cwd,
+                                               env=dict(env, PATH=path, TMPDIR=tmp, CI=ci, OUT_DIR=out_dir, CARGO_PRIMARY_PACKAGE="1",
+                                                        CARGO_PKG_NAME=crate.replace("_", "-"), CARGO_PKG_VERSION_MAJOR=major)).strip()
 
             # Inspect the wrapper's environment directly. Debian's /bin/sh drops names with a hyphen.
             env = {"PATH": "/usr/bin:/bin", "CARGO_BIN_EXE_nori-cli": "here"}
@@ -208,8 +209,95 @@ class Resources(unittest.TestCase):
             self.assertEqual(compile("rustc", "nori_core"), "rustc bootstrap= primary= --crate-name nori_core")
             self.assertEqual(compile("rustc", "nori_core", f"{tmp}:/usr/bin:/bin"),
                              f"sccache bootstrap= primary= {tmp}/rustc --crate-name nori_core")
+            self.assertEqual(compile("rustc", "nori_beat_model", f"{tmp}:/usr/bin:/bin"),
+                             "rustc bootstrap= primary= --crate-name nori_beat_model")
             self.assertEqual(compile("rustc", "nori_desktop_ui"),
                              "rustc bootstrap=1 primary= --crate-name nori_desktop_ui -Zthreads=0")
+            def linked(crate, *options):
+                return compile("rustc", crate, "/usr/bin:/bin", "--emit=dep-info,metadata,link", *options)
+
+            for crate in ("nori_core", "nori_player", "nori_mix", "nori_remote"):
+                self.assertIn("-Zthreads=0", linked(crate, "-C", "strip=debuginfo"))
+            self.assertNotIn("-Zthreads", linked("nori_model", "-C", "strip=debuginfo"))
+            self.assertNotIn("-Zthreads", linked("nori_core", "-C", "opt-level=3", "-C", "strip=debuginfo"))
+            self.assertIn("-C lto=off", linked("i_slint_compiler", "-C", "opt-level=2"))
+            for flags in [("-C", "lto=thin"), ("-Clto=fat",), ("-C", "debuginfo=1"), ("-C", "linker-plugin-lto")]:
+                self.assertNotIn("lto=off", linked("i_slint_compiler", "-C", "opt-level=2", *flags))
+            self.assertNotIn("lto=off", linked("i_slint_compiler", "-C", "opt-level=3"))
+
+            def parser(*flags, major="2", profile="debug"):
+                return compile("rustc", "syn", "/usr/bin:/bin", "--emit=dep-info,metadata,link",
+                               "-C", "opt-level=1", *flags, "--out-dir", f"target/{profile}/deps",
+                               "-C", "strip=debuginfo", major=major)
+
+            self.assertTrue(parser().endswith("-C opt-level=0"))
+            self.assertNotIn("opt-level=0", parser(major="3"))
+            self.assertNotIn("opt-level=0", parser(profile="android-dev"))
+            for flag in ["lto=off", "lto=thin", "debuginfo=1", "instrument-coverage"]:
+                self.assertNotIn("opt-level=0", parser("-C", flag))
+
+            # Make the codegen output path and query cache relocatable together.
+            def incremental(crate, folder, *extra):
+                return linked(crate, "--out-dir", str(folder), "-C", "incremental=cache",
+                              "-C", "strip=debuginfo", *extra)
+
+            local = Path.cwd() / "target/debug/build/an output"
+            self.assertIn("--out-dir target/debug/build/an output ", incremental("nori_model", local))
+            self.assertIn("-Zremap-cwd-prefix=.", incremental("nori_model", local))
+            self.assertNotIn("-Zremap", incremental("syn", local))
+            self.assertNotIn("-Zremap", incremental("nori_model", Path(tmp) / "target/debug"))
+            self.assertNotIn("-Zremap", incremental("nori_model", local, "-C", "debuginfo=1"))
+            self.assertNotIn("-Zremap", incremental("nori_model", local, "--remap-path-prefix=/root=/src"))
+            generated = f"{tmp}/target/debug/build/rustversion/hash/out"
+            version = compile("rustc", "rustversion", "/usr/bin:/bin", "-C", "strip=debuginfo", out_dir=generated)
+            self.assertIn(f"--remap-path-prefix={generated}=.", version)
+            self.assertNotIn("--remap", linked("rustversion", "-C", "strip=debuginfo"))
+            self.assertIn(f"--remap-path-prefix={Path.cwd()}=.", linked(
+                "nori_beat_model", "--out-dir", str(local), "-C", "strip=debuginfo"))
+            self.assertNotIn("--remap", linked("nori_beat_model", "--out-dir", str(local), "-C", "debuginfo=1"))
+
+            # A matching feature set AND local incremental session identify repeated edits.
+            root = Path(tmp).resolve() / "two words"
+            profile = root / "target/debug"
+            output = profile / "build/nori-core/hash/out"
+            output.mkdir(parents=True)
+            inc = profile / "incremental"
+            graph = inc / "nori_core-ab12-main/s-1-final/dep-graph.bin"
+            graph.parent.mkdir(parents=True)
+            marker = output.parent / "fingerprint/dep-lib-nori_core"
+            marker.parent.mkdir()
+
+            def compiler(ci=""):
+                return compile("rustc", "nori_core", f"{tmp}:/usr/bin:/bin", "--out-dir", str(output),
+                               "-C", f"incremental={inc}", "-C", "strip=debuginfo", ci=ci, cwd=root).split()[0]
+
+            self.assertEqual(compiler(), "sccache")
+            graph.touch()
+            self.assertEqual(compiler(), "sccache")
+            marker.touch()
+            self.assertEqual(compiler(), "rustc")
+            self.assertEqual(compiler(ci="true"), "sccache")
+            graph.unlink()
+            self.assertEqual(compiler(), "sccache")
+
+            self.assertIn("symbol-mangling-version=hashed", linked("nori_desktop_ui", "-C", "strip=debuginfo"))
+            ci = compile("rustc", "nori_desktop_ui", "/usr/bin:/bin", "-C", "strip=debuginfo", ci="true")
+            self.assertIn("-Zthreads=0", ci)
+            self.assertNotIn("hashed", ci)
+            self.assertNotIn("hashed", linked("nori_desktop_ui", "-C", "opt-level=3", "-C", "strip=debuginfo"))
+            self.assertNotIn("hashed", linked("nori_desktop_ui", "-C", "debuginfo=1"))
+
+            # A Mac's linker leaves out the debug information that rustc would strip in a second pass.
+            strip = "-C strip=none -C link-arg=-Wl,-S"
+            app = linked("nori_desktop", "-C", "strip=debuginfo")
+            (self.assertIn if sys.platform == "darwin" else self.assertNotIn)(strip, app)
+            self.assertNotIn(strip, linked("nori_desktop", "-C", "opt-level=3", "-C", "strip=debuginfo"))
+            self.assertNotIn(strip, linked("nori_desktop", "-C", "debuginfo=line-tables-only"))
+            self.assertNotIn(strip, linked("nori_desktop", "-C", "strip=debuginfo", "--target", "x86_64-apple-darwin"))
+            self.assertNotIn(strip, linked("nori_desktop", "-C", "strip=symbols"))
+            self.assertNotIn(strip, linked("nori_cli", "-C", "strip=debuginfo"))
+            self.assertNotIn(strip, compile("rustc", "nori_desktop", "/usr/bin:/bin", "--emit=dep-info,link",
+                                            "-C", "strip=debuginfo", ci="true"))
             self.assertEqual(compile("clippy-driver", "nori_core"),
                              "clippy-driver bootstrap= primary=1 --crate-name nori_core")
 

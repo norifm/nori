@@ -55,6 +55,14 @@ class Sweep(unittest.TestCase):
         ci_sweep.sweep_engine_sessions(self.target)
         self.assertEqual({path.name for path in incremental.iterdir()}, {"engine-current", "nori_engine-current"})
 
+    def test_main_and_lto_belong_to_the_same_engine_compilation(self):
+        incremental = self.target / "debug/incremental"
+        for i, name in enumerate(("engine-new-main", "engine-old-main", "engine-old-lto", "engine-new-lto")):
+            (incremental / name).mkdir(parents=True)
+            os.utime(incremental / name, (i, i))
+        ci_sweep.sweep_engine_sessions(self.target)
+        self.assertEqual({path.name for path in incremental.iterdir()}, {"engine-new-main", "engine-new-lto"})
+
     def test_android_sweeps_only_the_profiles_cargo_built(self):
         bindings = self.unit("debug/build/bindgen/1111")
         host = self.unit("android-dev/build/a/2222")

@@ -23,7 +23,8 @@ def units(target):
     # The last one is for a target folder inside this one (web/build.sh).
     for pattern in ("*/build/*/*/fingerprint", "*/*/build/*/*/fingerprint", "*/*/*/build/*/*/fingerprint"):
         for fingerprint in target.glob(pattern):
-            yield fingerprint.parent, [file for file in fingerprint.iterdir() if file.is_file()]
+            with os.scandir(fingerprint) as entries:
+                yield fingerprint.parent, [file for file in entries if file.is_file()]
 
 
 def mark(target):
@@ -46,17 +47,17 @@ def records_reads(target):
 
 
 def sweep_engine_sessions(target):
-    """Keep at most one rustc session directory per engine target across changes of build flags."""
-    keep = {"engine", "nori_engine"}
+    """Keep the latest compilation of each engine target, including both main and LTO data."""
+    latest = {}
     sessions = (target / "debug/incremental").glob("*")
-    for session in sorted(sessions, key=lambda path: path.stat().st_mtime_ns, reverse=True):
-        if not session.is_dir() or session.is_symlink():
+    for session in sorted(sessions, key=lambda path: path.lstat().st_mtime_ns, reverse=True):
+        if session.is_symlink() or not session.is_dir():
             continue
-        crate = session.name.partition("-")[0]
-        if crate in keep:
-            keep.remove(crate)
-        else:
-            shutil.rmtree(session)
+        crate, _, version = session.name.partition("-")
+        unit = version.removesuffix("-main").removesuffix("-lto")
+        if crate in {"engine", "nori_engine"} and unit == latest.setdefault(crate, unit):
+            continue
+        shutil.rmtree(session)
 
 
 def sweep(target, *, by_profile=False):

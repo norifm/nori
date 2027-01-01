@@ -1,5 +1,5 @@
 """Reclaim unused rustc sessions and superseded units in a worktree's Cargo build directory."""
-from collections import Counter, defaultdict
+from collections import defaultdict
 from contextlib import ExitStack
 import fcntl
 import json
@@ -22,6 +22,7 @@ KEEP_UNITS_FOR = 4 * 60 * 60
 # Reading thousands of fingerprints takes a second or two.
 PRUNE_UNITS_EVERY = 60 * 60
 STAMP = ".nori-pruned"
+INCREMENTAL_DIR = re.compile(r"(\w+)-([a-z0-9]+)(?:-(?:main|lto))?")
 
 
 def size(directory):
@@ -32,11 +33,17 @@ def size(directory):
 
 def lock_profile(profile, locks):
     """Keep Cargo out of a profile until `locks` closes. False if Cargo is using it."""
+    names = (".cargo-build-lock", ".cargo-lock")
+    paths = [profile / name for name in names]
+    if profile.resolve() != profile or not any(path.is_file() for path in paths):
+        return False
+    if any(path.is_symlink() or (path.exists() and not path.is_file()) for path in paths):
+        return False
     with ExitStack() as held:
         try:
             # Cargo used .cargo-lock before separating its build and artifact locks.
-            for name in (".cargo-build-lock", ".cargo-lock"):
-                lock = held.enter_context((profile / name).open("a+b"))
+            for path in paths:
+                lock = held.enter_context(path.open("a+b"))
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return False
@@ -48,9 +55,11 @@ def units(profile):
     """Each compiled unit's (hash, crate, fingerprint folder), in the layouts before and since Cargo 1.100."""
     for folder in profile.glob(".fingerprint/*-*"):
         crate, _, unit = folder.name.rpartition("-")
-        yield unit, crate, folder
+        if not folder.is_symlink():
+            yield unit, crate, folder
     for folder in profile.glob("build/*/*/fingerprint"):
-        yield folder.parent.name, folder.parent.parent.name, folder
+        if not any(path.is_symlink() for path in (folder, folder.parent, folder.parent.parent)):
+            yield folder.parent.name, folder.parent.parent.name, folder
 
 
 def superseded(profile, now):
@@ -61,6 +70,8 @@ def superseded(profile, now):
     """
     same, by_hash, folders = defaultdict(list), defaultdict(set), {}
     for unit, crate, folder in units(profile):
+        if not re.fullmatch("[0-9a-f]{16}", unit):
+            return {}
         for record in folder.glob("*.json"):
             try:
                 facts = json.loads(record.read_text())
@@ -93,24 +104,36 @@ def superseded(profile, now):
 
 
 def superseded_sessions(profile, gone, now):
-    """The incremental data of units that went. rustc names it after a hash of its own, but a unit has one
-    folder at most, so the newest ones belong to the units that stay."""
-    kept = Counter()
+    """Count rustc hashes, keeping the main and LTO caches of each compilation together."""
+    if not gone:
+        return
+    retained, obsolete = defaultdict(list), defaultdict(list)
     for unit, _, folder in units(profile):
-        if unit not in gone:
-            for record in folder.glob("*.json"):
-                target = re.fullmatch(r"(?:test-)?(?:lib|bin|integration-test|example|bench|build-script)-(.+)",
-                                      record.stem)
-                if target:
-                    kept[target[1].replace("-", "_")] += 1
-    sessions = defaultdict(list)
+        for record in folder.glob("*.json"):
+            target = re.fullmatch(r"(?:test-)?(?:lib|bin|integration-test|example|bench|build-script)-(.+)",
+                                  record.stem)
+            if target:
+                times = obsolete if unit in gone else retained
+                times[target[1].replace("-", "_")].append(record.stat().st_mtime)
+
+    sessions = defaultdict(lambda: defaultdict(list))
     for folder in (profile / "incremental").glob("*-*"):
-        if not folder.is_symlink() and folder.is_dir():
-            sessions[folder.name.rpartition("-")[0]].append((folder.stat().st_mtime, folder))
-    for crate, folders in sessions.items():
-        for used, folder in sorted(folders, reverse=True)[kept[crate]:]:
-            if used < now - KEEP_UNITS_FOR:
-                yield folder
+        match = INCREMENTAL_DIR.fullmatch(folder.name)
+        if match and not folder.is_symlink() and folder.is_dir():
+            sessions[match[1]][match[2]].append(folder)
+    for crate, removed in obsolete.items():
+        kept = retained[crate]
+        groups = sessions[crate]
+        # Cargo and rustc hashes cannot be joined directly. Only trim an older prefix
+        # when the counts agree and it predates every retained profile or test build.
+        if not kept or len(groups) != len(kept) + len(removed):
+            continue
+        cutoff = min(now - KEEP_UNITS_FOR, min(kept))
+        count = sum(built < cutoff for built in removed)
+        ordered = sorted((max(path.stat().st_mtime for path in group), group) for group in groups.values())
+        for used, group in ordered[:count]:
+            if used < min(cutoff, ordered[count][0]):
+                yield from group
 
 
 def prune_units(target, *, now=None):
@@ -119,11 +142,16 @@ def prune_units(target, *, now=None):
     profiles = {path.parent for pattern in ("*/.cargo-*lock", "*/*/.cargo-*lock") for path in target.glob(pattern)}
     for profile in sorted(profiles):
         with ExitStack() as locks:
-            if profile.resolve() != profile or not lock_profile(profile, locks):
+            if not lock_profile(profile, locks):
+                continue
+            if any((profile / name).is_symlink() for name in
+                   (".fingerprint", "incremental", "deps", "examples", "build")):
                 continue
             gone = superseded(profile, now)
             for folder in list(superseded_sessions(profile, gone, now)):
-                shutil.rmtree(folder)
+                # Leave unrelated files and unrecognized layouts alone.
+                for session in list(session_dirs(folder)):
+                    remove(session)
             if not gone:
                 continue
             # The fingerprints go first: a unit without one is rebuilt, whatever else is left of it.
@@ -144,6 +172,17 @@ def prune_units(target, *, now=None):
                     shutil.rmtree(folder.parent, ignore_errors=True)
 
 
+def session_lock(session):
+    return session.parent / (session.name.rsplit("-", 1)[0] + ".lock")
+
+
+def session_dirs(crate):
+    for session in crate.glob("s-*-*-*"):
+        lock = session_lock(session)
+        if not session.is_symlink() and session.is_dir() and not lock.is_symlink() and lock.is_file():
+            yield session
+
+
 def prune(target, *, limit=MAX_BYTES, now=None):
     cutoff = (time.time() if now is None else now) - MAX_AGE
     kept = []
@@ -155,10 +194,9 @@ def prune(target, *, limit=MAX_BYTES, now=None):
                 continue
 
             for crate in folder.iterdir():
-                if crate.is_symlink() or not crate.is_dir():
+                if not INCREMENTAL_DIR.fullmatch(crate.name) or crate.is_symlink() or not crate.is_dir():
                     continue
-                sessions = [(session.stat().st_mtime, session) for session in crate.glob("s-*-*-*")
-                            if not session.is_symlink() and session.is_dir()]
+                sessions = [(session.stat().st_mtime, session) for session in session_dirs(crate)]
                 finished = max((item for item in sessions if not item[1].name.endswith("-working")), default=None)
                 for entry in sessions:
                     used, session = entry
@@ -177,8 +215,7 @@ def prune(target, *, limit=MAX_BYTES, now=None):
 
 def remove(session):
     shutil.rmtree(session)
-    lock = session.parent / (session.name.rsplit("-", 1)[0] + ".lock")
-    lock.unlink(missing_ok=True)
+    session_lock(session).unlink(missing_ok=True)
     if not any(session.parent.iterdir()):
         session.parent.rmdir()
 
@@ -189,7 +226,7 @@ def clean_worktree(root):
         stderr=subprocess.DEVNULL,
     ))
     build = Path(meta.get("build_directory", meta["target_directory"])).resolve()
-    if build.is_dir() and build.is_relative_to(root):
+    if build.is_dir() and build.is_relative_to(root) and not (build / STAMP).is_symlink():
         prune(build)
         if not cleaned_since(build, time.time() - PRUNE_UNITS_EVERY):
             prune_units(build)
@@ -198,8 +235,11 @@ def clean_worktree(root):
     # for them.
     for other in worktrees(root):
         build = Path(other) / "target"
-        if (build / STAMP).exists() and not cleaned_since(build, time.time() - KEEP_UNITS_FOR):
-            (build / STAMP).touch()
+        stamp = build / STAMP
+        if build.is_symlink() or stamp.is_symlink() or not stamp.is_file():
+            continue
+        if not cleaned_since(build, time.time() - KEEP_UNITS_FOR):
+            stamp.touch()
             prune(build)
             prune_units(build)
 

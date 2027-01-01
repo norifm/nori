@@ -11,9 +11,11 @@ case "$1" in
       # Cargo needs the full mtime. The sweep resets access times after restore.
       options+=(--sort=name --pax-option=delete=atime,delete=ctime)
     fi
+    # Spend a few seconds on the writer. Each archive is restored by many builds,
+    # and a new archive has to fit beside the one it will replace.
     tar "${options[@]}" --exclude=target/plugin-fixture/out --exclude=target/test-fixtures/ffmpeg \
       --exclude=target/doc --exclude=target/nextest --exclude=target/cargo-timings --exclude=target/tmp -cf - target |
-      zstd -q -T4 --long=31 -o "$archive"
+      zstd -q -7 -T4 --long=31 -o "$archive"
     ;;
   restore)
     if [[ -f "$archive" ]]; then

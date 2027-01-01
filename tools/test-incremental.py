@@ -101,7 +101,83 @@ class SupersededUnits(unittest.TestCase):
                 os.utime(folder, (old - int(folder.name[-1]),) * 2)
             prune_units(debug.parent, now=now)
             self.assertEqual([folder.name for folder in sessions if folder.exists()],
-                             ["nori_core-1", "nori_core-2", "fresh-1"])
+                             ["nori_core-1", "nori_core-2", "gone-1", "gone-2", "gone-3", "fresh-1"])
+
+    def test_incremental_flavors_share_a_hash_and_keep_each_profile(self):
+        now = time.time()
+        old = now - KEEP_UNITS_FOR - 60
+        with tempfile.TemporaryDirectory() as tmp:
+            debug = Path(tmp).resolve() / "debug"
+            paths = {}
+            for number, profile in ((1, 1), (2, 2), (3, 1)):
+                built = old - number
+                unit(debug, "nori-player", number, built, profile=profile, split=True)
+                for flavor in ("main", "lto"):
+                    path = session(debug, f"nori_player-{number}-{flavor}", "used", built)
+                    os.utime(path.parent, (built, built))
+                    paths[number, flavor] = path
+            unknown = session(debug, "nori_player-4-unknown", "used", 1)
+            os.utime(unknown.parent, (1, 1))
+            extra = paths[3, "main"].parent / "s-some-other-data"
+            extra.mkdir()
+            os.utime(extra, (1, 1))
+            os.utime(extra.parent, (old - 3, old - 3))
+            prune(debug.parent, now=now)
+            prune_units(debug.parent, now=now)
+            for (number, flavor), path in paths.items():
+                self.assertEqual(path.exists(), number != 3, path)
+            self.assertTrue(extra.exists())
+            self.assertTrue(unknown.exists())
+            # No superseded fingerprints remain, even if another old cache appears.
+            orphan = session(debug, "nori_player-5-main", "used", 1)
+            os.utime(orphan.parent, (1, 1))
+            prune_units(debug.parent, now=now)
+            self.assertTrue(orphan.exists())
+
+    def test_older_retained_profile_prevents_ambiguous_removal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            debug = Path(tmp).resolve() / "debug"
+            for number, profile in ((1, 2), (2, 1), (3, 1)):
+                unit(debug, "probe", number, number, profile=profile)
+                path = session(debug, f"probe-{number}-main", "used", number)
+                os.utime(path.parent, (number, number))
+            prune_units(debug.parent)
+            self.assertEqual(len(list((debug / "incremental").iterdir())), 3)
+
+    def test_cleanup_skips_unmarked_and_linked_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            target = root / "target"
+            unmarked = target / "custom"
+            foreign = session(unmarked, "probe-1", "old", 1)
+            (unmarked / ".cargo-other-lock").touch()
+            external = root / "external"
+            outputs = [unit(external, "probe", n, n) for n in (1, 2)]
+            cache = session(external, "probe-1", "old", 1)
+            os.utime(cache.parent, (1, 1))
+            (target / "linked").symlink_to(external)
+            debug = target / "debug"
+            for n in (1, 2):
+                unit(debug, "probe", n, n, split=True)
+            for name in ("incremental", "deps"):
+                (debug / name).symlink_to(external / name)
+            prune(target)
+            prune_units(target)
+            self.assertTrue(foreign.exists())
+            self.assertFalse((unmarked / ".cargo-lock").exists())
+            self.assertFalse((unmarked / ".cargo-build-lock").exists())
+            self.assertTrue(cache.exists())
+            self.assertTrue(all(path.exists() for path in outputs))
+
+    def test_an_unrecognized_unit_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            debug = Path(tmp).resolve() / "debug"
+            first = unit(debug, "probe", 1, 1, split=True)
+            unit(debug, "probe", 2, 2, split=True)
+            unknown = first.parent.parent.with_name("experiment")
+            first.parent.parent.rename(unknown)
+            prune_units(debug.parent)
+            self.assertTrue((unknown / "out" / first.name).exists())
 
     def test_a_profile_in_use_is_left_alone(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -131,16 +207,24 @@ class SupersededUnits(unittest.TestCase):
             now = time.time()
             outputs = {}
             # `other` was not built through the queue: its folder may be somebody's own.
-            for name, cleaned in (("idle", now - KEEP_UNITS_FOR - 60), ("busy", now - 60), ("other", None)):
+            for name, cleaned in (("idle", now - KEEP_UNITS_FOR - 60), ("busy", now - 60),
+                                  ("other", None), ("linked", None)):
                 git("worktree", "add", str(root.parent / name))
                 target = root.parent / name / "target"
                 outputs[name] = [unit(target / "debug", "core", n, n) for n in (1, 2)]
                 if cleaned:
                     (target / STAMP).touch()
                     os.utime(target / STAMP, (cleaned, cleaned))
+            # A link must not opt another checkout in or modify an unrelated file.
+            external = root.parent / "notes"
+            external.write_text("notes")
+            os.utime(external, (1, 1))
+            (root.parent / "linked" / "target" / STAMP).symlink_to(external)
             clean_worktree(root)
+            self.assertEqual(external.stat().st_mtime, 1)
             self.assertEqual({name: [path.is_file() for path in paths] for name, paths in outputs.items()},
-                             {"idle": [False, True], "busy": [True, True], "other": [True, True]})
+                             {"idle": [False, True], "busy": [True, True], "other": [True, True],
+                              "linked": [True, True]})
 
 
 class Incremental(unittest.TestCase):
@@ -150,11 +234,13 @@ class Incremental(unittest.TestCase):
             debug = target / "debug"
             release = target / "aarch64-apple-darwin" / "release"
             now = time.time()
-            superseded = session(debug, "first", "superseded", now - 60)
-            current = session(debug, "first", "current", now)
-            expired = session(release, "expired", "expired", now - MAX_AGE - 1)
-            less_recent = session(release, "prior", "prior", now - 120)
-            busy = session(target / "test", "busy", "busy", now - MAX_AGE - 1)
+            superseded = session(debug, "first-1", "superseded", now - 60)
+            current = session(debug, "first-1", "current", now)
+            expired = session(release, "expired-1", "expired", now - MAX_AGE - 1)
+            less_recent = session(release, "prior-1", "prior", now - 120)
+            busy = session(target / "test", "busy-1", "busy", now - MAX_AGE - 1)
+            for profile in (debug, release):
+                (profile / ".cargo-lock").touch()
             binary = debug / "nori"
             binary.touch()
 
