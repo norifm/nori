@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["vendor/cranelift-assembler-x64", "vendor/field-offset", "vendor/i-slint-backend-testing", "vendor/i-slint-compiler", "vendor/i-slint-core", "vendor/i-slint-renderer-skia", "vendor/mdns-sd", "vendor/opus-rs", "vendor/ratatui-image", "vendor/str0m-rust-crypto", "vendor/symphonia-bundle-flac", "vendor/symphonia-bundle-mp3", "vendor/symphonia-codec-alac", "vendor/symphonia-codec-vorbis", "vendor/symphonia-core", "vendor/symphonia-format-isomp4", "vendor/symphonia-format-ogg", "vendor/uniffi_bindgen", "vendor/wasmtime-internal-wit-bindgen", "vendor/wide"]
 
 [workspace.package]
-version = "1.4.0-beta.5"
+version = "1.4.0-beta.6"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 
