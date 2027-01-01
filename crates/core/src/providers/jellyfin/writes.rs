@@ -201,8 +201,11 @@ impl Jellyfin {
             if all.item_ids != ids {
                 return Err(NetError::PlaylistChanged);
             }
-            if let (Row::Edit(edit), Some(to)) = (row, to) {
-                edit.remember_move(&ids, from as u32, to);
+            if let Row::Edit(edit) = row {
+                match to {
+                    Some(to) => edit.remember_move(&ids, from as u32, to),
+                    None => edit.remember_removal(&ids),
+                }
             }
             let moved = ids.remove(from);
             if let Some(to) = to {
@@ -215,6 +218,9 @@ impl Jellyfin {
             }
             self.send(client, Post, &format!("{path}/Items/{}/Move/{to}", segment(entry)), &[], None).await?;
         } else {
+            if let Row::Edit(edit) = row {
+                edit.remember_removal(&ids);
+            }
             self.send(client, Delete, &format!("{path}/Items"), &[("entryIds", entry.into())], None).await?;
         }
         Ok(())
@@ -336,6 +342,27 @@ mod tests {
         assert_eq!(write.method, Some(Post));
         assert!(write.url.ends_with("/Playlists/p"));
         assert_eq!(write.json, Some(json!({"Ids":["b","a"]}).to_string()));
+    }
+
+    #[test]
+    fn a_lost_removal_reply_preserves_a_copy_added_before_the_request() {
+        for last in ["1", "3"] {
+            let (c, fake) = logged_in();
+            fake.answer(&entries(&[("a", "1"), ("b", "2"), ("a", last)]));
+            if last == "1" {
+                fake.answer(r#"{"ItemIds":["a","b","a"]}"#);
+            }
+            fake.fail(FailureKind::Timeout);
+            let change = PlaylistChange::Edit { songs: vec!["a".into(), "b".into()], index: 0, edit: PlaylistEdit::Remove };
+            block(c.clone().playlist_change(playlist(), change)).unwrap();
+            assert_eq!(c.unsent().unwrap().waiting, 1);
+
+            fake.answer(&entries(&[("b", "2"), ("a", last)]));
+            block(c.flush_pending()).unwrap();
+            assert_eq!(c.unsent().unwrap().waiting, 0);
+            let sent = fake.sent.lock();
+            assert_eq!(sent.iter().filter(|r| r.method != Some(Get)).count(), 1);
+        }
     }
 
     #[test]

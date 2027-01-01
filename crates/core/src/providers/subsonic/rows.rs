@@ -65,6 +65,12 @@ impl RowEdit {
         Some(RowEdit { song, nth: n, of, to })
     }
 
+    /// Another device may have added a copy since the page was opened. After a lost
+    /// reply, compare against the count just before removal, as batch removals do.
+    pub(crate) fn remember_removal(&mut self, ids: &[String]) {
+        self.of = ids.iter().filter(|id| **id == self.song).count() as u32;
+    }
+
     pub(crate) fn remember_move(&mut self, ids: &[String], from: u32, to: u32) {
         let Some(place) = &mut self.to else { return };
         let (from, to) = (from as usize, to as usize);
@@ -269,7 +275,10 @@ impl Client {
         let ids = self.server_rows(&id).await?;
         let write = match edit.checked(&ids)? {
             None => return Ok(()),
-            Some((index, None)) => Write::RemoveFromPlaylist { id: id.clone(), index: index as i32 },
+            Some((index, None)) => {
+                edit.remember_removal(&ids);
+                Write::RemoveFromPlaylist { id: id.clone(), index: index as i32 }
+            }
             Some((from, Some(to))) => {
                 edit.remember_move(&ids, from, to);
                 let Some(write) = crate::menus::playlist_move_write(id.clone(), ids, from, to) else { return Ok(()) };
@@ -466,6 +475,26 @@ mod tests {
         block(c.flush_pending()).unwrap();
         assert_eq!(c.unsent().unwrap().waiting, 0);
         assert_eq!(fake.asked().len(), before + 1, "only read the playlist");
+    }
+
+    #[test]
+    fn a_lost_removal_reply_preserves_a_copy_added_before_the_request() {
+        for (now, writes) in [("ba", 1), ("aba", 2)] {
+            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+            fake.answer(&list("aba"));
+            fake.fail(FailureKind::Timeout);
+            take_out(&c, "ab", 0);
+            assert_eq!(c.unsent().unwrap().waiting, 1);
+            let mut preview = ids(now);
+            assert!(c.core.rows_edited("p", &mut preview, String::as_str));
+            assert_eq!(preview, ids("ba"));
+
+            fake.answer(&list(now));
+            fake.answer(OK);
+            block(c.flush_pending()).unwrap();
+            assert_eq!(wrote(&fake), vec!["songIndexToRemove=0"; writes]);
+            assert!(!c.core.pending_any().unwrap());
+        }
     }
 
     #[test]
