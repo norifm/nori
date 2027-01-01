@@ -210,6 +210,8 @@ enum End {
     Open,
     /// Reached, and the chain is drained once the kept input has all been run (again, after a splice).
     Due,
+    /// The chain has drained, but its final frames may still be waiting for room.
+    Writing,
     Drained,
 }
 
@@ -499,6 +501,10 @@ impl<T: Track> Sink<T> {
         // The kept input starts later than that only if the track reaches back further than it said.
         let at = at.max(m.place.made());
         self.kept.forget_after(at);
+        if matches!(self.end, End::Writing | End::Drained) {
+            self.track.ends(false);
+            self.end = End::Due;
+        }
         let written_media = self.track.cut(at.min(written));
         self.pending.clear();
         self.pending_pos = 0;
@@ -511,9 +517,6 @@ impl<T: Track> Sink<T> {
         self.start_chain(&m.place, at, self.kept.first().min(m.place.input()));
         self.run_media = m.media;
         self.made = at;
-        if self.end == End::Drained {
-            self.end = End::Due;
-        }
         Some((m.place.input() + ((at - m.place.made()) as f64 * m.place.speed()).round() as u64, at))
     }
 
@@ -577,9 +580,14 @@ impl<T: Track> Sink<T> {
             }
             let Some((piece, end)) = self.kept.piece(self.run) else {
                 if self.end == End::Due {
-                    self.end = End::Drained;
+                    self.end = End::Writing;
                     self.drain();
                     continue;
+                }
+                if self.end == End::Writing {
+                    // A device can stop on the first short pull after this signal.
+                    self.end = End::Drained;
+                    self.track.ends(true);
                 }
                 return true;
             };
@@ -759,7 +767,6 @@ impl<T: Track> Sink<T> {
     /// End of the queue: drains the chain once the kept input has all been run.
     pub fn end_of_stream(&mut self) {
         self.end = End::Due;
-        self.track.ends(true);
         self.fill();
     }
 
