@@ -15,7 +15,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Waker};
 
-use common::NoApi;
+use common::{measurement_wav, NoApi, MEASUREMENT_SECONDS};
 
 /// Songs made up from their ids, requests counted; each song's first connection breaks half way.
 #[derive(Default)]
@@ -221,7 +221,8 @@ fn downloads_and_measuring_over_core() {
     let elsewhere = Song { id: "m-2".into(), title: "Not here".into(), duration: 40, suffix: "wav".into(), ..Default::default() };
     core.download_queue(vec![on_disk.clone()]).unwrap();
     core.download_settle(vec![ItemKey::own("m-1")], vec![true]).unwrap();
-    std::fs::write(store.download_path(&core.download_name(&ItemKey::own("m-1"))), beat_wav()).unwrap();
+    let beat = beat_wav();
+    std::fs::write(store.download_path(&core.download_name(&ItemKey::own("m-1"))), &beat).unwrap();
     core.session.register(vec![on_disk, elsewhere]);
     core.session.set(vec![ItemKey::own("m-1"), ItemKey::own("m-2"), ItemKey::own("ext-3")], Some(0), false, None);
     let ahead = core.session.measure();
@@ -235,7 +236,6 @@ fn downloads_and_measuring_over_core() {
     assert!(audio.requests.lock().iter().all(|(u, _)| !u.contains("m-2") && !u.contains("ext-3")), "and never fetched for it");
     // Fetched by the player: measured once whole.
     let key = client.resolve(ItemKey::own("m-2"), false, client.network()).unwrap().key;
-    let beat = beat_wav();
     let mut w = store.writer(&key).unwrap();
     assert!(w.write(0, &beat));
     assert!(w.finish(beat.len() as u64));
@@ -249,7 +249,7 @@ fn downloads_and_measuring_over_core() {
     // The lyrics alone read them now.
     core.session.lyrics_viewed(true);
     // From a client's disk in pieces: decoded once when whole; a failure is not retried per look.
-    let beat = beat_wav();
+    let beat = measurement_wav(220.0);
     let pieces = dir.join("pieces");
     std::fs::create_dir_all(&pieces).unwrap();
     let put = |name: &str, bytes: &[u8]| {
@@ -262,7 +262,7 @@ fn downloads_and_measuring_over_core() {
     let disk = Arc::new(Disk::default());
     disk.whole.lock().insert("m-3".into(), whole_3);
     disk.whole.lock().insert("m-5".into(), broken);
-    let songs: Vec<Song> = ["m-3", "m-4", "m-5"].iter().map(|id| Song { id: id.to_string(), title: id.to_string(), duration: 40, suffix: "wav".into(), ..Default::default() }).collect();
+    let songs: Vec<Song> = ["m-3", "m-4", "m-5"].iter().map(|id| Song { id: id.to_string(), title: id.to_string(), duration: MEASUREMENT_SECONDS, suffix: "wav".into(), ..Default::default() }).collect();
     core.session.register(songs);
     core.session.set(vec![ItemKey::own("m-3"), ItemKey::own("m-4"), ItemKey::own("m-5")], Some(0), false, None);
     let told = Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -347,7 +347,7 @@ impl Shelved {
         let (core, client) = common::own_core(&dir, prefs);
         let disk = Arc::new(Disk::default());
         let file = dir.join("song.wav");
-        std::fs::write(&file, beat_wav()).unwrap();
+        std::fs::write(&file, measurement_wav(220.0)).unwrap();
         for song in &songs {
             disk.whole.lock().insert(song.id.clone(), vec![file.clone()]);
         }
@@ -387,7 +387,7 @@ impl Shelved {
 #[test]
 fn songs_are_measured_only_as_far_as_they_are_read() {
     use nori_core::settings::{AutoMixMode, GainMode};
-    let song = |id: &str, gain| Song { id: id.into(), duration: 40, suffix: "wav".into(), replay_gain: Some(nori_core::ReplayGain { track_gain: gain, ..Default::default() }), ..Default::default() };
+    let song = |id: &str, gain| Song { id: id.into(), duration: MEASUREMENT_SECONDS, suffix: "wav".into(), replay_gain: Some(nori_core::ReplayGain { track_gain: gain, ..Default::default() }), ..Default::default() };
     let songs = || vec![song("bare", None), song("tagged", Some(-3.0))];
     let off = |p: &mut nori_core::settings::StoredPrefs| (p.auto_mix, p.replay_gain, p.songs_ahead_wifi) = (AutoMixMode::Off, GainMode::Off, 1);
     let model = cfg!(feature = "neural-beats");
@@ -446,7 +446,7 @@ fn songs_are_measured_only_as_far_as_they_are_read() {
 #[cfg(feature = "neural-beats")]
 #[test]
 fn beats_are_read_only_of_songs_that_mix() {
-    let on = |id: &str, album: &str, track| Song { id: id.into(), duration: 40, track, album_id: Some(album.into()), suffix: "wav".into(), ..Default::default() };
+    let on = |id: &str, album: &str, track| Song { id: id.into(), duration: MEASUREMENT_SECONDS, track, album_id: Some(album.into()), suffix: "wav".into(), ..Default::default() };
     let songs = || vec![on("a1", "a", 1), on("a2", "a", 2), on("a3", "a", 3), on("b1", "b", 1)];
     let dj = |p: &mut nori_core::settings::StoredPrefs| (p.auto_mix, p.crossfade_keep_albums, p.songs_ahead_wifi) = (nori_core::settings::AutoMixMode::Dj, true, 1);
     let read = |s: &Shelved| (s.known(0).2, s.known(1).2);
@@ -482,12 +482,12 @@ fn moving_a_song_to_play_next_reads_it_once() {
     let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Dj);
     let disk = Arc::new(Disk::default());
     let file = dir.join("song.wav");
-    std::fs::write(&file, beat_wav()).unwrap();
+    std::fs::write(&file, measurement_wav(220.0)).unwrap();
     let ids = ["a", "b", "c"].map(ItemKey::own).to_vec();
     for id in &ids {
         disk.whole.lock().insert(id.id.clone(), vec![file.clone()]);
     }
-    core.session.register(ids.iter().map(|id| Song { id: id.id.clone(), duration: 40, ..Default::default() }).collect());
+    core.session.register(ids.iter().map(|id| Song { id: id.id.clone(), duration: MEASUREMENT_SECONDS, ..Default::default() }).collect());
     core.session.set(ids.clone(), Some(0), false, None);
     let measurer = Measurer::on_shelf(Analyses::of(client), Box::new(OnDisk(disk.clone())), None);
 
@@ -542,11 +542,11 @@ fn interrupted_beat_read_retries_on_the_same_queue() {
     let dir = nori_testdir::TempDir::new("beat-retry");
     let (core, client) = common::own_core(&dir, |p| p.auto_mix = nori_core::settings::AutoMixMode::Dj);
     let song = dir.join("song.wav");
-    std::fs::write(&song, beat_wav()).unwrap();
+    std::fs::write(&song, measurement_wav(220.0)).unwrap();
     let disk = Arc::new(Disk::default());
     disk.whole.lock().insert("a".into(), vec![song]);
     let ids = vec![ItemKey::own("a")];
-    core.session.register(vec![Song { id: "a".into(), duration: 40, ..Default::default() }]);
+    core.session.register(vec![Song { id: "a".into(), duration: MEASUREMENT_SECONDS, ..Default::default() }]);
     core.session.set(ids.clone(), Some(0), false, None);
     // Mixed into itself.
     core.session.repeat(nori_player::playlist::REPEAT_ONE);
