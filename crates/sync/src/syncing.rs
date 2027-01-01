@@ -2897,14 +2897,19 @@ impl Syncing {
     /// followed it); what to say back to it. Profile sync takes it as it takes what comes through the
     /// server, so the group's devices on one network sync without the server too.
     pub fn direct_heard(&self, payloads: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        self.direct_reply(payloads).1
+    }
+
+    /// Like [`Self::direct_heard`], also returning the group id when the peer introduced itself.
+    pub fn direct_reply(&self, payloads: Vec<Vec<u8>>) -> (Option<String>, Vec<Vec<u8>>) {
         let here = self.client.here();
         let mut tells = Vec::new();
         let answer = self.with(|s, inner, now| {
             let unix_ms = Syncing::unix_ms(inner, now);
-            let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) else { return Vec::new() };
-            let (out, answer) = p.session.direct(&p.link, payloads, &s.settings, &here, unix_ms);
+            let Some(p) = inner.running.as_mut().and_then(|r| r.paired.as_mut()) else { return (None, Vec::new()) };
+            let (out, device, answer) = p.session.direct(&p.link, payloads, &s.settings, &here, unix_ms);
             s.outcome(out, &mut tells);
-            answer
+            (device, answer)
         });
         self.tell(tells);
         answer

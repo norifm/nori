@@ -249,6 +249,16 @@ impl Door {
         *self.shared.fresh.lock() = Some(Arc::new(fresh));
     }
 
+    /// Wake controllers that can only hear this device through their polls.
+    pub fn rename(&self, name: String) {
+        let mut i = self.shared.inside.lock();
+        if i.me.name != name {
+            i.me.name = name;
+            i.seq += 1;
+            i.ring();
+        }
+    }
+
     /// This device's state, as polls answer it from now on.
     pub fn publish(&self, state: DeviceState) {
         self.change(|i| i.me.state = Some(state));
