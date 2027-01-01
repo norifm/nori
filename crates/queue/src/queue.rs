@@ -66,9 +66,9 @@ pub(crate) fn untagged(song: Option<&Song>) -> bool {
 }
 
 /// The measured mid-signal loudness of `id`, if any: in its source's rows of `db`.
-fn measured_lufs(db: &nori_db::Profile, id: &ItemKey) -> Option<f32> {
+fn measured_lufs(db: &nori_db::Profile, id: &ItemKey, expected_ms: i64) -> Option<f32> {
     let db = db.rows(&id.source)?;
-    let found = nori_automix::store::loudness(&db.lock(), &id.id).ok().flatten();
+    let found = nori_automix::store::loudness(&db.lock(), &id.id, expected_ms).ok().flatten();
     found
 }
 
@@ -166,7 +166,7 @@ impl Session {
         if bit_perfect {
             return 1.0;
         }
-        let (run, mut song, channels, untagged) = self.store(|s| {
+        let (run, mut song, channels, duration_ms, untagged) = self.store(|s| {
             let w = |p: &Option<ItemKey>| p.as_ref().map(|i| window_song(s, i));
             let (b, c, a) = (w(&before), window_song(s, &current), w(&after));
             let run = in_album_order(b.as_ref(), &c, a.as_ref(), shuffling);
@@ -179,11 +179,11 @@ impl Session {
                 album_peak: g.album_peak,
             });
             let song = SongLoudness { tags, fallback_db: rg.and_then(|g| g.fallback_gain), measured_lufs: None };
-            (run, song, known.map_or(0, |s| s.channel_count), untagged(known.map(|song| &**song)))
+            (run, song, known.map_or(0, |s| s.channel_count), c.duration_ms, untagged(known.map(|song| &**song)))
         });
         if untagged && prefs.mode != PlayerGainMode::Off {
             // Outside the store's lock: the database's is never taken inside it.
-            song.measured_lufs = measured_lufs(&self.db, &current).map(|mid| stereo_loudness_of_mid(mid, channels));
+            song.measured_lufs = measured_lufs(&self.db, &current, duration_ms).map(|mid| stereo_loudness_of_mid(mid, channels));
         }
         let nori = song_gain(prefs, &song, run);
         // Leveling off stays off.
@@ -195,8 +195,8 @@ impl Session {
 
     /// Song `id`'s measured integrated loudness (BS.1770, LUFS), once AutoMix measured it.
     pub fn loudness(&self, id: &ItemKey) -> Option<f32> {
-        let channels = self.store(|s| s.song(id).map_or(2, |song| song.channel_count));
-        measured_lufs(&self.db, id).filter(|l| *l > -70.0).map(|mid| stereo_loudness_of_mid(mid, channels))
+        let (channels, duration_ms) = self.store(|s| s.song(id).map_or((2, 0), |song| (song.channel_count, song.duration as i64 * 1000)));
+        measured_lufs(&self.db, id, duration_ms).filter(|l| *l > -70.0).map(|mid| stereo_loudness_of_mid(mid, channels))
     }
 
     /// Whether registered song `id` is marked explicit; false if unknown.
