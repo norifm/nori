@@ -1044,7 +1044,13 @@ impl Settings {
             // Release the output before notifying watchers.
             let _output = output;
             let s = store.as_mut().ok_or_else(|| nori_model::CoreError::Db { reason: "settings are not open".into() })?;
+            // Restore replaces the playing sound before the next output change can save its edits.
+            // During a pending device switch the settings still belong to the previous output.
+            let edited = (s.prefs.profile_per_output && s.loading_sound.is_none()).then(|| s.prefs.sound());
             let change = s.write_now(prefs, |tx| {
+                if let Some(sound) = edited {
+                    tx.execute("UPDATE profiles SET json=?1 WHERE name=(SELECT value FROM app_kv WHERE key=?2)", params![crate::settings::sound_json(&sound), PLAYING_PROFILE])?;
+                }
                 for p in sound_profiles {
                     tx.execute("INSERT OR REPLACE INTO profiles(name, json, outputs) VALUES(?1, ?2, ?3)", params![p.name, p.json, p.outputs.join("\n")])?;
                 }

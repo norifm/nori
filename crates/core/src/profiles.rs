@@ -751,6 +751,26 @@ pub(crate) mod tests {
         assert_eq!(backed().eq_preamp_db, Some(-2.0));
     }
 
+    #[test]
+    fn restoring_keeps_edits_to_a_playing_profile_missing_from_the_backup() {
+        const HEADPHONES: &str = "Bluetooth: Buds";
+        let dir = nori_testdir::TempDir::new("profile-restore-local");
+        let path = dir.join("nori.db").display().to_string();
+        let c = Core::new(path.clone(), "t".into(), Default::default()).unwrap();
+        let settings = &c.session.settings;
+        settings.put(StoredPrefs { profile_per_output: true, ..settings.open(&path).unwrap() });
+        let speaker = arrive(&c, SPEAKER);
+        let backup = settings.backed_up_profiles().unwrap();
+
+        let warm = SoundSettings { eq_enabled: true, eq_preamp_db: Some(-4.0), ..speaker.clone() };
+        c.profile_save(SoundProfile { name: "Warm".into(), json: sound_json(&warm), outputs: vec![HEADPHONES.into()] }).unwrap();
+        assert_eq!(arrive(&c, HEADPHONES), warm);
+        settings.edit_level(settings::EqLevel::Preamp, -2.0).unwrap();
+        settings.restore(&backup.values, &backup.sound_profiles, |_| Vec::new()).unwrap();
+        assert_eq!(arrive(&c, SPEAKER), speaker);
+        assert_eq!(arrive(&c, HEADPHONES), SoundSettings { eq_preamp_db: Some(-2.0), ..warm });
+    }
+
     #[cfg(feature = "plugins")]
     #[test]
     fn restoring_a_backup_does_not_edit_the_playing_profile() {
@@ -774,6 +794,7 @@ pub(crate) mod tests {
         // The speaker sound saved when the headphones take over differs from the backup's.
         settings.put(StoredPrefs { balance: 0.5, ..settings.current().unwrap() });
         assert_eq!(arrive(&c, HEADPHONES), warm);
+        settings.edit_level(settings::EqLevel::Preamp, -3.0).unwrap();
         nori_tasks::block_on(crate::backup::restore(settings, &plugins, &file, "pw")).unwrap();
         assert_eq!(settings.prefs(StoredPrefs::sound), neutral);
         settings.writer.flush();
