@@ -227,7 +227,7 @@ impl Client {
                 };
                 match self.first_in_source(&key, read).await {
                     Ok(page) => rows = page.songs(),
-                    Err(NetError::Transport { .. } | NetError::Http { status: 500..=599 }) if asked > ASKED => break,
+                    Err(e) if asked > ASKED && (e.unserved() || matches!(e, NetError::Transport { .. })) => break,
                     Err(e) => return Err(e),
                 }
                 let Similarity::UpNext { count, left_out, allowed } = scope else { break };
@@ -471,6 +471,9 @@ mod tests {
         assert_eq!(partial.iter().take(4).map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s44", "s45", "s47", "s48"]);
         assert!(fake.asked().iter().any(|url| url.contains("count=100")));
 
+        fake.route("count=100", "malformed response");
+        assert_eq!(refill().iter().take(4).map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s44", "s45", "s47", "s48"]);
+        fake.unroute("count=100");
         fake.route("count=100", &rows(100));
         let got = refill();
         assert_eq!(got.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s44", "s45", "s47", "s48", "s50"]);
