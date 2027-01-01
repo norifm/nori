@@ -758,6 +758,11 @@ private struct SheetDepth: UIViewControllerRepresentable {
 }
 
 extension View {
+    /// One stage, as tall as what it holds, and never over the clock.
+    func sheetHeight(_ height: CGFloat) -> some View {
+        presentationDetents([.height(min(height, (UIApplication.shared.window.map { $0.bounds.height - $0.safeAreaInsets.top } ?? 800) - 8))])
+    }
+
     func sheetDepth() -> some View {
         background { SheetDepth().allowsHitTesting(false).accessibilityHidden(true) }
     }
@@ -792,8 +797,7 @@ struct SheetPage<Content: View>: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .background(look.raised.ignoresSafeArea())
-        // One stage, as tall as what it holds, and never over the clock.
-        .presentationDetents([.height(min(height, (UIApplication.shared.window.map { $0.bounds.height - $0.safeAreaInsets.top } ?? 800) - 8))])
+        .sheetHeight(height)
         .presentationDragIndicator(.hidden)
         .sheetDepth()
         .presentationCornerRadius(Radius.sheet)

@@ -543,13 +543,9 @@ internal fun Scan(
             allowed && resumed -> {
                 val found = { text: String -> if (text != taken) { taken = text; onFound(text) } }
                 val missing = @Composable { Text(w.noCamera, color = scheme.onSurfaceVariant) }
-                if (onPaste != null) {
-                    QrScanner(found, missing)
-                } else {
-                    Box(Modifier.widthIn(max = PairSquare).fillMaxWidth().aspectRatio(1f).background(scheme.surfaceContainer, CardShape), contentAlignment = Alignment.Center) {
-                        if (resume == null) QrScanner(found, missing, square = true)
-                        else TextAction(say.syncScan, resume, Modifier.testTag("scan-code"))
-                    }
+                Box(Modifier.widthIn(max = PairSquare).fillMaxWidth().aspectRatio(1f).background(scheme.surfaceContainer, CardShape), contentAlignment = Alignment.Center) {
+                    if (resume == null) QrScanner(found, missing)
+                    else TextAction(say.syncScan, resume, Modifier.testTag("scan-code"))
                 }
                 Text(w.hint, Modifier.padding(top = 12.dp), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
             }

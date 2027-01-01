@@ -4,12 +4,11 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.os.PersistableBundle
-import android.view.SurfaceHolder
-import android.view.SurfaceView
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.layout.fillMaxWidth
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -28,6 +27,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.nori.music.remote.QrCamera
@@ -43,33 +43,56 @@ internal fun Context.copyPrivateLink(link: String, copied: String) {
 }
 
 /**
- * The back camera's picture, upright, each frame read for a QR code: [onFound] hears every text read. The
- * camera runs only while this is on screen. Without a camera, [noCamera] shows in its place.
+ * The back camera's picture, upright and cropped to the square it is given, each frame read for a QR code:
+ * [onFound] hears every text read. The camera runs only while this is on screen. Without a camera, [noCamera]
+ * shows in its place.
  */
 @Composable
-internal fun QrScanner(onFound: (String) -> Unit, noCamera: @Composable () -> Unit, square: Boolean = false) {
+internal fun QrScanner(onFound: (String) -> Unit, noCamera: @Composable () -> Unit) {
     val context = LocalContext.current
     val found by rememberUpdatedState(onFound)
     val camera = remember { QrCamera(context) { found(it) } }
     DisposableEffect(camera) { onDispose { camera.close() } }
     val size = camera.size ?: return noCamera()
+    // Turning the screen over its side draws this again, to turn the picture with it.
+    val configuration = LocalConfiguration.current
     AndroidView(
+        // A SurfaceView's picture lies behind the window, where neither a scroller nor the sheet's edge clips it.
         factory = { c ->
-            SurfaceView(c).apply {
-                holder.setFixedSize(size.width, size.height)
-                holder.addCallback(object : SurfaceHolder.Callback {
-                    override fun surfaceCreated(h: SurfaceHolder) = camera.start(h.surface)
-                    override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-                    override fun surfaceDestroyed(h: SurfaceHolder) = camera.stop()
-                })
+            TextureView(c).apply {
+                addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> upright(size) }
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    private var preview: Surface? = null
+                    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+                        texture.setDefaultBufferSize(size.width, size.height)
+                        camera.start(Surface(texture).also { preview = it })
+                    }
+                    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
+                    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+                    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                        camera.stop()
+                        preview?.release()
+                        preview = null
+                        return true
+                    }
+                }
             }
         },
-        // The sensor lies landscape; a portrait screen shows its frame turned upright.
-        // Crop the preview to the code's square without stretching the camera frame.
-        modifier = if (square) Modifier.fillMaxSize().clip(CardShape).wrapContentHeight(unbounded = true)
-            .aspectRatio(size.height.toFloat() / size.width)
-        else Modifier.fillMaxWidth(0.75f).aspectRatio(size.height.toFloat() / size.width).clip(CardShape),
+        update = { configuration.orientation; it.upright(size) },
+        modifier = Modifier.fillMaxSize().clip(CardShape),
     )
+}
+
+/**
+ * The sensor lies landscape, and its [frame] comes turned for the phone held upright, stretched over this square.
+ * Undo the stretch by cropping the long side, and turn it back by as much as the screen is turned.
+ */
+private fun TextureView.upright(frame: android.util.Size) {
+    val (x, y) = width / 2f to height / 2f
+    setTransform(Matrix().apply {
+        postScale(1f, frame.width.toFloat() / frame.height, x, y)
+        postRotate(-90f * (display?.rotation ?: Surface.ROTATION_0), x, y)
+    })
 }
 
 internal val QrPadding = 18.dp
