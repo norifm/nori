@@ -24,6 +24,10 @@ export function fixture(albums, name, artist) {
 /** Album `name` by `artist` of `page`'s server. */
 export const album = async (page, name, artist) => fixture(await albumList(page), name, artist);
 
+export function deviceId(page) {
+  return page.evaluate(async () => window.unpack(await window.ask("devices", window.pack({}), window.pack([]), false)).me);
+}
+
 /** Cross Chrome's evaluation boundary with plain objects. Encode and decode records in the page. */
 export function callWorker(page, call, ...args) {
   return page.evaluate(async (method, args) => {

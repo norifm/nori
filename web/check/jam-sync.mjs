@@ -14,7 +14,7 @@ import fs from "node:fs";
 import puppeteer from "puppeteer-core";
 import { parseArgs } from "node:util";
 import { chrome } from "./chrome.mjs";
-import { album, callWorker } from "./fixtures.mjs";
+import { album, callWorker, deviceId } from "./fixtures.mjs";
 import { signIn } from "./signin.mjs";
 import { beside, loud, recording, tap } from "./tap.mjs";
 
@@ -151,7 +151,7 @@ if (scene === "mix") {
   await sleep(8000);
 } else {
   await sleep(6000);
-  const there = (await ask(desk, "devices", {})).me;
+  const there = await deviceId(desk);
   const plays = (page) => until(page, async () => { const n = await window.now(); return n?.state === "Playing" && !n.device; }).then(() => true, () => false);
   part("moved", 2);
   await ask(host, "pick", there);

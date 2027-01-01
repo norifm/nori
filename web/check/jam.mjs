@@ -18,7 +18,7 @@
 // second one the guest waits to be let in, and the host loads its tab again and hosts on.
 import puppeteer from "puppeteer-core";
 import { chrome } from "./chrome.mjs";
-import { album, callWorker } from "./fixtures.mjs";
+import { album, callWorker, deviceId } from "./fixtures.mjs";
 import { signIn } from "./signin.mjs";
 
 const [url, server] = process.argv.slice(2);
@@ -174,7 +174,7 @@ if (!only || only.includes("playon")) {
   // The other browser shows in the devices pane once the group has it; a click moves the music there.
   await pane(host, "devices");
   // The other browser by its id (the group also lists the late one, gone).
-  const there = (await ask(guest, "devices", {})).me;
+  const there = await deviceId(guest);
   await host.waitForSelector(`#devices [data-device="${there}"]`, { timeout: 60000 });
   const song = (await now(host)).song.title;
   const guestHeard = await heard(guest);

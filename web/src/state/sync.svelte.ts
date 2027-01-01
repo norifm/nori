@@ -108,8 +108,6 @@ class Sync {
   view = $state.raw<SyncView | null>(null);
   /** The Pair a device sheet is open. */
   pairing = $state(false);
-  /** Bumped when sync changed the saved profiles: the pages listing them read them again. */
-  profiles = $state(0);
 
   async read() {
     const v = unpack(await ask("sync_state", pack(W.kinds))) as SyncView;
@@ -159,7 +157,7 @@ class Sync {
         });
       } else if (said && event?.kind !== "Unpaired") ui.say(said);
       if ("profiles" in s) {
-        this.profiles++;
+        ui.profilesRev++;
         picturesCame();
         profilesChanged(s.profiles !== "Same");
       }

@@ -55,7 +55,6 @@
     void rev;
     void ui.settingsRev;
     void ui.profilesRev;
-    void sync.profiles;
     const index = searching;
     const names = unpack(await ask("settings_pages")) as string[];
     const name = route.arg;
