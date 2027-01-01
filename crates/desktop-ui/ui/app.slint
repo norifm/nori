@@ -14036,7 +14036,7 @@ export component AppWindow inherits Window {
     // Lines pass through the sharp band. Scrolled by hand, every line is sharp.
     out property <bool> stacked-player: root.width < 820px;
     out property <length> full-lyric-top: root.stacked-player ? 64px + full-screen.panel-height * 0.36 : root.height * 0.36;
-    out property <length> full-lyrics-width: full-lyrics.width;
+    out property <length> full-lyrics-width: full-lyrics.width - 2 * full-lyrics.aside;
     out property <length> full-lyrics-height: full-lyrics.height;
     out property <bool> full-lyrics-browsed: full-lyrics.browsing;
     // The page's area moved (the window was resized), or what the player window mirrors changed.
@@ -20425,13 +20425,17 @@ export component AppWindow inherits Window {
                 song: root.lyrics-song;
                 reading-time: root.lyrics-reading-time;
                 glide: root.lyric-glide;
-                x: full-screen.panel-x;
-                width: root.stacked-player ? root.width - 48px : root.width / 2 - 140px;
+                // Room on both sides for a held note's light (`HeldGlow`), which the scroller's edge would cut.
+                property <length> aside: 44px * 0.7 + 1px;
+                x: full-screen.panel-x - self.aside;
+                width: (root.stacked-player ? root.width - 48px : root.width / 2 - 140px) + 2 * self.aside;
                 y: root.stacked-player ? 64px : 48px;
                 height: root.stacked-player ? full-screen.panel-height : root.height - 48px - 56px;
                 content-height: full-sung.preferred-height;
                 full-sung := VerticalLayout {
                     width: parent.width;
+                    padding-left: full-lyrics.aside;
+                    padding-right: full-lyrics.aside;
                     padding-top: root.full-lyric-top - full-lyrics.y;
                     padding-bottom: root.height;
                     spacing: 36px;
