@@ -2421,17 +2421,20 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
     app
 }
 
-/// What stands over the page while it shows: an open dialog's pane, the downloads' card, a hint, the standing
-/// note, a swipe's arrow.
+/// Keep visible overlays sharp through the lyrics blur and the fades under the player and top bar.
 fn over_page(ui: &AppWindow) -> Vec<Raised> {
     let over = ui.global::<crate::OverPage>();
     let raised = |p: crate::Pane| Raised { rect: [p.x, p.y, p.width, p.height], radius: p.radius };
+    // The note slides offscreen after its text clears. Follow the pill through both animations.
+    let note = ui.get_note_pane();
     [
-        ui.get_dialog_open().then(|| raised(over.get_dialog())),
+        (note.y + note.height > 0.0).then(|| raised(note)),
+        ui.get_dialog_shown().then(|| raised(over.get_dialog())),
+        (!ui.get_standing_note().is_empty()).then(|| raised(over.get_standing())),
+        ui.get_jam_call_shown().then(|| raised(ui.get_jam_call_pane())),
         (ui.get_working() && !ui.get_work_in_bar()).then(|| raised(over.get_work())),
         // A pill's hint lies beside it, where the page fades under the pill.
         over.get_hint_shown().then(|| raised(over.get_hint())),
-        (!ui.get_standing_note().is_empty()).then(|| raised(over.get_standing())),
         (ui.get_history_pull() != 0.0 && !ui.get_history_accepted()).then(|| raised(over.get_arrow())),
     ]
     .into_iter()
@@ -16209,6 +16212,13 @@ pub(crate) mod tests {
         let raised = over_page(&ui);
         assert!(matches!(raised[..], [Raised { rect: [_, _, w, h], radius: 16.0 }] if w > 0.0 && h > 0.0), "the standing note stays sharp: {raised:?}");
         ui.set_standing_note("".into());
+        ui.set_note("Shuffle off".into());
+        draw_frames(&ui);
+        let raised = over_page(&ui);
+        assert!(matches!(raised[..], [Raised { rect: [x, y, w, 32.0], radius: 16.0 }] if x < 640.0 && x + w > 640.0 && y >= 48.0), "the passing note stays sharp across the lyrics edge: {raised:?}");
+        ui.set_note("".into());
+        draw_frames(&ui);
+        assert!(over_page(&ui).is_empty(), "the dismissed note leaves no sharp patch");
         ui.set_working(true);
         ui.global::<crate::Chrome>().set_player_x(16.);
         ui.window().take_snapshot().unwrap();
@@ -16224,6 +16234,45 @@ pub(crate) mod tests {
         ui.window().take_snapshot().unwrap();
         let raised = over_page(&ui);
         assert!(matches!(raised[..], [Raised { rect: [12.0, y, w, 64.0], radius: 18.0 }] if y > 0.0 && w > 0.0), "the downloads' card stays clear: {raised:?}");
+    }
+
+    #[test]
+    fn a_jam_request_stays_sharp_and_clickable_over_fullscreen_lyrics() {
+        let ui = testing_window();
+        ui.set_full_player(true);
+        ui.set_full_panel(Panel::Lyrics);
+        let jam = ui.global::<crate::Jam>();
+        jam.set_hosting(true);
+        jam.set_call(crate::JamCall { member: "guest".into(), title: "Alex wants to join".into(), ..Default::default() });
+        jam.set_calls(1);
+        ui.show().unwrap();
+        draw_frames(&ui);
+        let raised = over_page(&ui);
+        assert_eq!(raised.len(), 1, "the request stays sharp");
+        let [x, y, w, h] = raised[0].rect;
+        press(ui.window(), x + w / 2., y + h / 2., slint::platform::PointerEventButton::Left);
+        draw_frames(&ui);
+        assert_eq!(jam.get_page(), crate::JamPage::Jam);
+        assert!(matches!(over_page(&ui)[..], [Raised { radius: 24., .. }]), "only the Jam dialog remains");
+    }
+
+    #[test]
+    fn a_closing_jam_sheet_stays_sharp_until_it_disappears() {
+        let ui = testing_window();
+        let jam = ui.global::<crate::Jam>();
+        jam.set_hosting(true);
+        jam.set_page(crate::JamPage::Jam);
+        ui.show().unwrap();
+        draw_frames(&ui);
+        jam.set_page(crate::JamPage::None);
+        ui.window().take_snapshot().unwrap();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(80));
+        slint::platform::update_timers_and_animations();
+        ui.window().take_snapshot().unwrap();
+        assert!(!ui.get_dialog_open());
+        assert_eq!(over_page(&ui).len(), 1, "the Jam sheet stays sharp while fading out");
+        draw_frames(&ui);
+        assert!(over_page(&ui).is_empty());
     }
 
     #[test]
