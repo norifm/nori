@@ -152,7 +152,8 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
     target_dir = Path(environment.get("CARGO_TARGET_DIR", target_dir)).resolve()
     environment["CARGO_TARGET_DIR"] = str(target_dir)
     target = None
-    if cross:
+    # Keep executable-only flags out of host tools and proc-macro shared libraries.
+    if cross or target_platform == "linux-x86_64":
         target = f"{arch}-" + {"macos": "apple-darwin", "linux": "unknown-linux-gnu", "windows": "pc-windows-msvc"}[system]
     if cross and system == "linux":
         gnu = f"{arch}-linux-gnu"
@@ -168,6 +169,12 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
             run("rustup", "target", "add", target)
         if test and system == "linux" and not cross:
             test_linux(workspace, jobs, environment)
+        if target == "x86_64-unknown-linux-gnu":
+            # Direct calls within a PIE need fewer dynamic relocations. Packed
+            # relative relocations would require a newer glibc than Ubuntu 22.04.
+            flags = environment.get(triple_key, "")
+            if "relocation-model" not in flags:
+                environment[triple_key] = f"{flags} -C relocation-model=pie".strip()
         # Overlap installing the Flatpak runtime with the Rust build.
         if system == "linux" and compile_into is None and flatpak != "without" and shutil.which("flatpak"):
             flatpak_prep = subprocess.Popen(
