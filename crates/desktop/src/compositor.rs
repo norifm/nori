@@ -1126,7 +1126,7 @@ type Maximized = Rc<dyn Fn(bool)>;
 
 /// Memory freed goes back to the system: glibc keeps it for as long as anything above it is in use.
 /// Elsewhere the system's allocator sees to it.
-fn rest() {
+pub(super) fn trim_heap() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     nori_host::spawn("nori-tidy", nori_engine::arriving::give_memory_back);
 }
@@ -2169,7 +2169,7 @@ impl ApplicationHandler<Wake> for Runner {
                 if let Some(d) = self.draw.as_mut().filter(|_| self.shared.occluded.get()) {
                     d.release(&self.shared);
                 }
-                rest();
+                trim_heap();
             }
             Wake::Toggle(activation) => {
                 if self.focused && !self.shared.hidden.get() {

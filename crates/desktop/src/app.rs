@@ -199,6 +199,8 @@ const HISTORY_KEPT: usize = 200;
 struct History {
     back: Vec<(Where, Spot)>,
     ahead: Vec<(Where, Spot)>,
+    /// The last cards opened, newest last: a page shows what its card knew until it is read.
+    known: VecDeque<Card>,
 }
 
 impl History {
@@ -256,10 +258,21 @@ impl History {
         self.back.iter().rev().map(|(place, _)| place.view()).find(|v| *v != View::Page).unwrap_or(View::Home)
     }
 
-    /// Another profile: its places are not this one's.
+    fn remember_card(&mut self, card: Card) {
+        self.known.retain(|c| (c.kind, &c.id) != (card.kind, &card.id));
+        self.known.push_back(card);
+        if self.known.len() > KNOWN_CARDS {
+            self.known.pop_front();
+        }
+    }
+
+    fn known_card(&self, ask: &PageAsk) -> Option<&Card> {
+        self.known.iter().rev().find(|c| card_page(c).as_ref() == Some(ask))
+    }
+
+    /// Another profile can reuse the same IDs for different albums, artists and playlists.
     fn clear(&mut self) {
-        self.back.clear();
-        self.ahead.clear();
+        *self = Self::default();
     }
 }
 
@@ -1096,8 +1109,6 @@ struct Fade {
 const FADE: Duration = Duration::from_millis(340);
 /// How long the backdrop takes to cross-fade to another song's wash.
 const WASH_FADE: Duration = Duration::from_millis(800);
-/// How long the app rests before it gives back the memory it freed.
-const TIDY_AFTER: Duration = Duration::from_secs(5);
 
 impl Fade {
     fn start(&mut self, from: crate::look::Look) {
@@ -1109,6 +1120,35 @@ impl Fade {
         let Some((from, began)) = &self.from else { return (to.clone(), true) };
         let t = (began.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.0);
         (from.towards(to, t * t * (3.0 - 2.0 * t)), t >= 1.0)
+    }
+}
+
+/// How long the app rests before it gives back the memory it freed.
+const TIDY_AFTER: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct Tidy {
+    window: Timer,
+    heap: Timer,
+}
+
+impl Tidy {
+    fn visibility(&self, shown: bool, release: impl FnMut() + 'static) {
+        if shown {
+            self.window.stop();
+            self.after_change();
+        } else {
+            // Releasing the window also trims the heap. Queue updates must not postpone it.
+            self.heap.stop();
+            self.window.start(TimerMode::SingleShot, TIDY_AFTER, release);
+        }
+    }
+
+    fn after_change(&self) {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if !self.window.running() {
+            self.heap.start(TimerMode::SingleShot, TIDY_AFTER, crate::compositor::trim_heap);
+        }
     }
 }
 
@@ -1370,8 +1410,6 @@ pub struct App {
     /// A genre's or a decade's page shown as one of the Library's lists locked to it (`View::Albums`,
     /// `Artists` or `Songs` while this is set).
     scope: Option<Scope>,
-    /// The last cards opened, newest last: a page shows what its card knew until it is read.
-    known: VecDeque<Card>,
     /// The look worn (or fading in), and the cross-fade to it.
     look: Option<crate::look::Look>,
     fade: Fade,
@@ -1453,8 +1491,7 @@ pub struct App {
     work: Timer,
     /// Follows the library's sync, each second while it runs.
     library_timer: Timer,
-    /// Runs out once no page was opened for a while ([`App::tidy_memory`]).
-    tidy: Timer,
+    tidy: Tidy,
     search: Timer,
     /// The hosted jam's invite link its QR code was drawn for, and whether a jam is hosted.
     jam_link: String,
@@ -2164,7 +2201,6 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             history: History::default(),
             page_ask: None,
             scope: None,
-            known: VecDeque::new(),
             look: None,
             fade: Fade::default(),
             tick: Timer::default(),
@@ -2216,7 +2252,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             note_asks: Default::default(),
             work: Timer::default(),
             library_timer: Timer::default(),
-            tidy: Timer::default(),
+            tidy: Tidy::default(),
             search: Timer::default(),
             jam_link: String::new(),
             nearby_jams: Vec::new(),
@@ -2311,7 +2347,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             if !shown {
                 a.ui().invoke_dismiss_launch();
             }
-            a.tidy_memory();
+            let compositor = a.compositor.clone();
+            a.tidy.visibility(shown, move || compositor.rest());
             if let Some(s) = &a.session {
                 s.in_sight(shown);
             }
@@ -2328,7 +2365,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
         }
         // Before the window is made, so it starts with the frame it keeps.
         a.title_bar();
-        a.tidy_memory();
+        a.tidy.after_change();
         shortcuts(ui, &a.compositor);
         // Now Playing's lyrics: the line they are scrolled to sharp, the rest blurred by the compositor.
         let weak = ui.as_weak();
@@ -3689,7 +3726,6 @@ impl App {
                 self.history.clear();
                 self.compositor.end_transition();
                 // Reuse is local to one profile, even when two servers share IDs.
-                self.known.retain(|c| c.kind != 2);
                 self.lists = Lists::default();
                 self.library.clear();
                 self.stats_page = None;
@@ -4440,16 +4476,8 @@ impl App {
     /// it is read, as Android's pages do.
     fn open_card(&mut self, card: Card) {
         let Some(ask) = card_page(&card) else { return };
-        self.remember_card(card);
+        self.history.remember_card(card);
         self.open_page(ask);
-    }
-
-    fn remember_card(&mut self, card: Card) {
-        self.known.retain(|c| (c.kind, &c.id) != (card.kind, &card.id));
-        self.known.push_back(card);
-        if self.known.len() > KNOWN_CARDS {
-            self.known.pop_front();
-        }
     }
 
     fn open_page(&mut self, ask: PageAsk) {
@@ -4460,19 +4488,12 @@ impl App {
         self.show_page(ask, Spot::default());
     }
 
-    /// Once the app has rested a while, memory it freed goes back to the system, and a window off screen lets
-    /// go of what it was drawn with ([`Compositor::rest`]).
-    fn tidy_memory(&self) {
-        let compositor = self.compositor.clone();
-        self.tidy.start(TimerMode::SingleShot, TIDY_AFTER, move || compositor.rest());
-    }
-
     /// The page shown is left: no dialog or menu opened over it stays open over the next.
     fn page_left(&mut self) {
         if self.ui().get_view() == View::Support {
             nori_host::support::left();
         }
-        self.tidy_memory();
+        self.tidy.after_change();
         // The Folders tree's arrows are read only while it shows.
         if let Some(s) = &self.session {
             s.read_ahead(Vec::new());
@@ -4572,7 +4593,7 @@ impl App {
         (self.page_tint, self.page_tint_asked) = (None, None);
         self.page_colours(None);
         let notes = ui.get_page_playlist() && self.root.app.settings.in_effect(|p| p.playlist_notes);
-        if let Some(c) = self.known.iter().rev().find(|c| card_page(c).as_ref() == Some(&ask)).cloned() {
+        if let Some(c) = self.history.known_card(&ask).cloned() {
             self.show_known(&c);
             if notes {
                 ui.set_page_sub(c.playlist_note);
@@ -6732,7 +6753,7 @@ impl App {
             Some(Hit::Page) => {
                 // Record the results without briefly opening Search and requesting its browse page.
                 let Some(ask) = card_page(&card) else { return };
-                self.remember_card(card);
+                self.history.remember_card(card);
                 self.search_used();
                 let results = Where::Search(ui.get_search_query().into(), self.search_kind());
                 self.moved(results.clone());
@@ -8773,7 +8794,7 @@ impl App {
 
     /// A button of Settings › Plugins.
     fn plugin_act(&mut self, act: crate::settings::PluginAct) {
-        use crate::settings::PluginAct;
+        use crate::settings::{Getting, PluginAct};
         if matches!(act, PluginAct::DeviceOpen(_) | PluginAct::DeviceClose | PluginAct::DialogPage(..) | PluginAct::DialogBack) {
             self.plugged.dialog_act(act);
             return self.plugins_read();
@@ -8800,6 +8821,9 @@ impl App {
                 return self.confirm(&title, &note, words::allow(), PluginAct::AllowPipes(id));
             }
             PluginAct::Install | PluginAct::InstallFolder => {
+                if !self.plugged.begin_preview(Getting::Picking) {
+                    return;
+                }
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-plugin-preview", move || {
                     let picked = if act == PluginAct::InstallFolder {
@@ -8807,14 +8831,16 @@ impl App {
                     } else {
                         crate::picker::file(Some(tr("Install from file")), Some(("nori", &["noriplugin"])))
                     };
-                    let Some(file) = tx.picked(picked) else { return };
+                    let Some(file) = tx.picked(picked) else {
+                        return tx.send(Msg::PluginPickerClosed);
+                    };
                     let preview = match file.to_str() {
                         Some(path) => host.preview_file(path.into(), nori_words::language().into()),
                         None => Err(nori_plugins::Refusal::Unreadable("Non-UTF-8 plugin path".into())),
                     };
                     tx.send(Msg::PluginPreview(preview));
                 });
-                return;
+                return self.plugins_shown();
             }
             PluginAct::AddRepo => {
                 self.ask_sheet(tr("Add repo"), tr("This repo isn’t nori’s. Its plugins can do what their pages say; add it only if you trust it."), &PluginAct::AddRepo.name(), tr("Add"), Some(""), false);
@@ -8872,10 +8898,9 @@ impl App {
             PluginAct::Get(offer, version) => {
                 let crate::settings::Shelf::Read(offers) = &self.plugged.shelf else { return };
                 let Some((id, v)) = offers.offers.get(offer as usize).and_then(|o| Some((o.id.clone(), o.versions.get(version as usize)?.clone()))) else { return };
-                if self.plugged.getting.is_some() {
+                if !self.plugged.begin_preview(Getting::Package(id)) {
                     return;
                 }
-                self.plugged.getting = Some(id);
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-plugin-get", move || tx.send(Msg::PluginPreview(nori_core::transport::block_on(host.preview_version(v, nori_words::language().into())))));
                 return self.plugins_shown();
@@ -8906,7 +8931,7 @@ impl App {
             }
             PluginAct::InstallPreview | PluginAct::InstallAnyHost => {
                 let Some(p) = self.preview.take() else { return };
-                self.plugged.getting = Some(p.card.id.clone());
+                self.plugged.getting = Some(crate::settings::Getting::Package(p.card.id.clone()));
                 let tx = self.tx.clone();
                 nori_host::spawn("nori-plugin-install", move || tx.send(Msg::PluginInstalled(host.install_preview(p))));
                 return self.plugins_shown();
@@ -9824,6 +9849,10 @@ impl App {
                     Err(e) => self.say(&words::plugin_refused(&e), true),
                 }
             }
+            Msg::PluginPickerClosed => {
+                self.plugged.getting = None;
+                self.plugins_shown();
+            }
             // What it is and may reach, before it is installed.
             Msg::PluginPreview(Ok(p)) => {
                 self.plugged.getting = None;
@@ -10388,7 +10417,7 @@ impl App {
     /// Settles the queue shown on `rows`, and tells the list where the song playing is now: it makes only
     /// the rows in sight, so it cannot look for it.
     fn queue_settle(&self, rows: Rows) {
-        self.tidy_memory();
+        self.tidy.after_change();
         self.queue_rows.settle(rows);
         let playing = self.queue_rows.marks().iter().position(|r| r.playing);
         self.ui().set_queue_playing(playing.map_or(-1, |i| i as i32));
@@ -12673,7 +12702,7 @@ fn show_about(ui: &AppWindow, a: &nori_core::pages::ArtistAbout) {
     ui.set_page_similar(cards(a.similar.iter().map(artist_card)));
 }
 
-/// The last cards opened that [`App::known`] keeps.
+/// The last cards opened that [`History::known`] keeps.
 const KNOWN_CARDS: usize = 8;
 
 /// The page card `c` opens; none for a song's.
@@ -14741,6 +14770,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn queue_updates_do_not_postpone_hidden_window_release() {
+        i_slint_backend_testing::init_no_event_loop();
+        let tidy = Tidy::default();
+        let releases = Rc::new(Cell::new(0));
+        let visibility = |shown| {
+            let count = releases.clone();
+            tidy.visibility(shown, move || count.set(count.get() + 1));
+        };
+        let advance = i_slint_backend_testing::mock_elapsed_time;
+        visibility(false);
+        advance(TIDY_AFTER / 2);
+        tidy.after_change();
+        assert_eq!(releases.get(), 0);
+        advance(TIDY_AFTER / 2);
+        assert_eq!(releases.get(), 1);
+        tidy.after_change();
+        assert!(!tidy.window.running(), "later songs need no further window release");
+
+        visibility(true);
+        visibility(false);
+        advance(TIDY_AFTER / 2);
+        visibility(true);
+        advance(TIDY_AFTER / 2);
+        assert_eq!(releases.get(), 1, "reopening cancels the pending release");
+        visibility(false);
+        advance(TIDY_AFTER);
+        assert_eq!(releases.get(), 2);
+    }
+
+    #[test]
     fn download_refreshes_pause_off_screen() {
         i_slint_backend_testing::init_no_event_loop();
         let timer = Timer::default();
@@ -15052,6 +15111,27 @@ pub(crate) mod tests {
         assert_eq!(history.back.last().map(|(w, _)| w.clone()), Some(artist.clone()), "the folders shown again is no step");
         history.moved(Where::View(View::Login), top, &Where::View(View::Settings));
         assert_eq!(history.back.last().map(|(w, _)| w.clone()), Some(artist.clone()), "the sign-in is not returned to");
+    }
+
+    #[test]
+    fn switching_profiles_forgets_page_headers_even_when_ids_match() {
+        let mut history = History::default();
+        for kind in [0, 1, 2] {
+            history.remember_card(Card { kind, id: "42".into(), title: "First profile".into(), ..Default::default() });
+        }
+        let pages = [
+            PageAsk::Album("42".into(), None),
+            PageAsk::Artist("42".into(), None),
+            PageAsk::Playlist("42".into(), PlaylistAt::Source { source: None }),
+        ];
+        for page in &pages {
+            assert_eq!(history.known_card(page).unwrap().title, "First profile");
+        }
+        history.clear();
+        // Direct links from a song open the page without supplying a new card.
+        for page in &pages {
+            assert!(history.known_card(page).is_none(), "{page:?}");
+        }
     }
 
     /// A page lights the tab it was opened under, however deep: a mix or an album opened from Home keeps Home.

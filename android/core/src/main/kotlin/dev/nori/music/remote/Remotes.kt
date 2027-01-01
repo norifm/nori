@@ -68,12 +68,24 @@ internal fun CoroutineScope.followCast(
     targets: StateFlow<List<CastTarget>>,
     cast: StateFlow<Cast?>,
     outputs: (List<CastTarget>) -> Unit,
-    volume: () -> Unit,
+    localChanges: StateFlow<Long>,
+    volume: (UByte?) -> Unit,
 ): Job = launch(start = CoroutineStart.UNDISPATCHED) {
     launch(start = CoroutineStart.UNDISPATCHED) {
         targets.collect { dev.nori.music.logged("remote outputs") { outputs(it) } }
     }
-    cast.map { it?.volume }.distinctUntilChanged().collect { dev.nori.music.logged("remote volume", volume) }
+    // Only the cast collector chooses the source. A key or output change could otherwise
+    // sample a transient cast level that StateFlow conflates away before we see it.
+    var localWatch: Job? = null
+    cast.map { it?.volume }.distinctUntilChanged().collect { level ->
+        localWatch?.cancel()
+        localWatch = if (level == null) launch(start = CoroutineStart.UNDISPATCHED) {
+            localChanges.collect { dev.nori.music.logged("remote volume") { volume(null) } }
+        } else {
+            dev.nori.music.logged("remote volume") { volume(level) }
+            null
+        }
+    }
 }
 
 /**
@@ -291,15 +303,17 @@ class Remotes(private val context: Context, private val nori: Nori) {
     }
     private var keysWatched = false
 
+    private val localVolumeChanges = MutableStateFlow(0L)
+
     /** A new output can have a different volume. Read it on the worker since it takes two Binder calls. */
     fun volumeChanged() {
-        if (remote != null) work { remote?.readVolume() }
+        if (remote != null) localVolumeChanges.update { it + 1 }
     }
 
-    private fun Remote.readVolume() = volumeChanged(nori.plugins.cast.value?.volume ?: audio(context)?.let { a ->
+    private fun localVolume() = audio(context)?.let { a ->
         val max = a.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         if (max <= 0) null else (a.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max).toUByte()
-    })
+    }
 
     /** Whether the screen is on, while this device serves: with it off nothing shows anything here. */
     private val screen = object : android.content.BroadcastReceiver() {
@@ -339,7 +353,8 @@ class Remotes(private val context: Context, private val nori: Nori) {
             pluginChanges = CoroutineScope(calls + dev.nori.music.caught).followCast(
                 nori.plugins.castTargets, nori.plugins.cast,
                 outputs = { r.outputsChanged(it.map(::outputOf)) },
-                volume = { r.readVolume() },
+                localChanges = localVolumeChanges,
+                volume = { r.volumeChanged(it ?: localVolume()) },
             )
             engine?.remotePlayed(r)
             if (serving) r.serve(p.remoteControl)

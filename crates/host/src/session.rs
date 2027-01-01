@@ -1356,9 +1356,9 @@ impl Handle {
 
     /// Something else is about to play here: a queue with songs added by hand can be taken back
     /// (`Core::queue_replaced_at`). `handed`: the songs added by hand in a queue another device hands over.
-    fn queue_replaced(&self, handed: &[ItemKey]) {
+    fn queue_replaced(&self, handed: &[ItemKey], continues: bool) {
         let (heard, ms) = self.engine.status_with(|s| (s.index.zip(s.seq), played_ms(s)));
-        self.core.queue_replaced_at(heard, ms, handed);
+        self.core.queue_replaced_at(heard, ms, handed, continues);
     }
 
     /// A new group takes a copy of this library's queue in the pairing
@@ -3158,7 +3158,7 @@ impl Handle {
             Some(m) => m.queued.iter().filter_map(|&i| ids.get(i as usize).cloned()).collect(),
             None => Vec::new(),
         };
-        self.queue_replaced(&added);
+        self.queue_replaced(&added, goes_on);
         let change = q.handed(ids, index as u32, order, shuffle, repeat, marks);
         self.engine.set_repeat(repeat);
         self.engine.queue_changed();
@@ -3228,7 +3228,7 @@ impl Handle {
         if from.as_ref().is_some_and(|o| o.kind == nori_core::OriginKind::Album) {
             nori_core::alog::crash(nori_core::alog::CrashEvent::AlbumPlaybackStarting);
         }
-        self.queue_replaced(&[]);
+        self.queue_replaced(&[], keep);
         let change = self.core.session.start_songs(songs, (!shuffle).then_some(start as u32), from);
         self.edited();
         if !keep {

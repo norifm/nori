@@ -1107,20 +1107,20 @@ class PlaybackService : MediaLibraryService() {
             val hands = mediaItems.map { it.queuedAs() ?: Hand.NO }
             if (wrappedPlayer.mediaItemCount > 0) {
                 val added = mediaItems.filterIndexed { i, _ -> hands[i] == Hand.NEXT || hands[i] == Hand.LAST }
-                replacing(if (added.isEmpty()) emptyList() else added.keys())
+                replacing(if (added.isEmpty()) emptyList() else added.keys(), mediaItems.getOrNull(startIndex)?.isKept() == true)
             }
             install(mediaItems, startIndex, startPositionMs, hands = hands)
         }
 
         /** The queue held is about to go: one with songs added by hand can be restored, unless they are all among [handed], those of the new one. */
-        private fun replacing(handed: List<ItemKey>) {
+        private fun replacing(handed: List<ItemKey>, continues: Boolean) {
             // The queue that comes is the newer wish.
             restoring?.cancel()
-            holder?.core?.queueReplaced(heard(), place(), handed)
+            holder?.core?.queueReplaced(heard(), place(), handed, continues)
         }
 
         /** [replacing] for a queue about to be edited into another in place, its shuffle still as it was. */
-        fun replacedInPlace() { if (!player.receiving) replacing(emptyList()) }
+        fun replacedInPlace() { if (!player.receiving) replacing(emptyList(), continues = true) }
 
         /** The entry [place] is in: during a mix the player is already on the next one. */
         private fun heard(): ULong? = RustPlayerJni.heardEntry(player.handle).takeIf { it >= 0 }?.toULong()
@@ -1158,16 +1158,16 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
             claim()
-            replacing(op.marks?.let { m -> if (m.started) {
-                val auto = m.auto.toSet()
-                op.songs.mapIndexedNotNull { i, song -> song.key.takeUnless { i.toUInt() in auto } }
-            } else m.queued.mapNotNull { op.songs.getOrNull(it.toInt())?.key } }.orEmpty())
-            offlineBridge?.abandon()
             val made = items(op.songs).toMutableList()
             val at = op.index.toInt().coerceIn(0, made.lastIndex)
             // The song playing here with another list around it (a tap on it from afar): it goes on.
             val goesOn = op.play && !op.shuffle && playWhenReady && playbackState == Player.STATE_READY &&
                 currentMediaItem?.key == made[at].key && kotlin.math.abs(currentPosition - op.positionMs) < GOES_ON_MS
+            replacing(op.marks?.let { m -> if (m.started) {
+                val auto = m.auto.toSet()
+                op.songs.mapIndexedNotNull { i, song -> song.key.takeUnless { i.toUInt() in auto } }
+            } else m.queued.mapNotNull { op.songs.getOrNull(it.toInt())?.key } }.orEmpty(), goesOn)
+            offlineBridge?.abandon()
             if (goesOn) made[at] = made[at].kept()
             val from = if (goesOn) currentPosition else op.positionMs
             val c = nori.session.playlistHanded(ids(made), at.toUInt(), op.order, op.shuffle, op.repeat, op.marks)

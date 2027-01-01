@@ -352,8 +352,8 @@ fn run(t: &mut Table, n: usize) {
     s.register(songs.clone());
     s.set(ids.clone(), Some(0), false, None);
     s.take(1, vec![ids[5].clone()], vec![Hand::Next]);
-    t.row("previous: capture", || core.queue_replaced_at(None, 1000, &[]));
-    core.queue_replaced_at(None, 1000, &[]);
+    t.row("previous: capture", || core.queue_replaced_at(None, 1000, &[], false));
+    core.queue_replaced_at(None, 1000, &[], false);
     s.set(vec![ids[0].clone()], Some(0), false, None);
     core.playlist_save(0).unwrap();
     let previous = core.previous_id().unwrap();

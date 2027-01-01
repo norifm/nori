@@ -1499,6 +1499,12 @@ pub struct Icons {
     pub asked: HashSet<(String, Option<String>)>,
 }
 
+/// A local package has no known plugin id until its preview arrives.
+pub enum Getting {
+    Picking,
+    Package(String),
+}
+
 /// The plugins as Settings › Plugins shows them: installed, offered by the repos, and the repos.
 #[derive(Default)]
 pub struct Plugged {
@@ -1535,7 +1541,7 @@ pub struct Plugged {
     pub all_off: bool,
     /// The plugin whose package is on its way for its install sheet, or whose install is: no other
     /// version is got meanwhile.
-    pub getting: Option<String>,
+    pub getting: Option<Getting>,
     /// The account pictures decoded (the profiles', their channels'), by their address.
     pub pictures: HashMap<String, slint::Image>,
     /// The data directory, which keeps the pictures picked for profiles.
@@ -1543,6 +1549,16 @@ pub struct Plugged {
 }
 
 impl Plugged {
+    /// The system picker can leave the main window usable. Only one request may
+    /// be preparing the install sheet at a time.
+    pub fn begin_preview(&mut self, request: Getting) -> bool {
+        if self.getting.is_some() {
+            return false;
+        }
+        self.getting = Some(request);
+        true
+    }
+
     /// The address of the picture `sv`'s circle shows, which [`Plugged::pictures`] keeps it by: the one
     /// picked, else its account's beside its letter.
     pub fn picture_of(&self, sv: &SavedServer) -> Option<String> {
@@ -2047,7 +2063,7 @@ fn provider_choices(p: &Plugged, kinds: &Kinds) -> Vec<Row> {
 /// while a package is on its way ([`Plugged::getting`]), the one coming saying so.
 fn get_button(p: &Plugged, id: &str, button: &str, act: PluginAct) -> (String, String) {
     match &p.getting {
-        Some(getting) if getting == id => (tr("Installing…").into(), String::new()),
+        Some(Getting::Package(getting)) if getting == id => (tr("Installing…").into(), String::new()),
         Some(_) => (button.into(), String::new()),
         None => (button.into(), act.name()),
     }
@@ -3249,13 +3265,21 @@ mod tests {
         let mut p = Plugged {
             shelf: read(vec![offer("a.one", &official, OfferState::New), offer("b.two", &official, OfferState::Update)]),
             stack: vec![PluginPage::Browser],
-            getting: Some("a.one".into()),
             ..Default::default()
         };
         let offered = |p: &Plugged| -> Vec<(String, String, String)> {
             plugin_groups(p, false).into_iter().flat_map(|(_, rows)| rows).filter(|r| r.kind == PLUGIN).map(|r| (r.title, r.button, r.control)).collect()
         };
         let row = |id: &str, button: &str, control: &str| (id.to_string(), button.to_string(), control.to_string());
+        assert!(p.begin_preview(Getting::Picking));
+        assert!(!p.begin_preview(Getting::Picking));
+        assert!(!p.begin_preview(Getting::Package("a.one".into())));
+        assert_eq!(offered(&p), [row("a.one", words::install(), ""), row("b.two", tr("Update"), "")]);
+
+        // Canceling the picker lets the next request through.
+        p.getting = None;
+        assert!(p.begin_preview(Getting::Package("a.one".into())));
+        assert!(!p.begin_preview(Getting::Picking));
         assert_eq!(offered(&p), [row("a.one", words::installing(), ""), row("b.two", tr("Update"), "")]);
         p.stack = vec![PluginPage::Plugin("a.one".into())];
         let top = plugin_top(&p, false);

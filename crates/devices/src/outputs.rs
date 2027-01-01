@@ -178,6 +178,8 @@ pub struct PairedDevice {
     pub alias: String,
     /// Its output is attached.
     pub attached: bool,
+    /// The open track is routed to this output.
+    pub routed: bool,
 }
 
 /// The names the user gave Bluetooth outputs, by output key, as stored in the app's `settings`. Only for
@@ -193,13 +195,21 @@ pub fn outputs_labels(settings: Arc<Settings>) -> HashMap<String, String> {
 pub fn outputs_relabel(settings: Arc<Settings>, labels: HashMap<String, String>, known: Vec<String>, paired: Vec<PairedDevice>) -> Option<HashMap<String, String>> {
     let mut next = HashMap::new();
     for output in known {
-        let same: Vec<&PairedDevice> = paired.iter().filter(|d| outputs::key(OutputKind::Bluetooth, &d.name) == output).collect();
+        let mut same: Vec<&PairedDevice> = paired.iter().filter(|d| outputs::key(OutputKind::Bluetooth, &d.name) == output).collect();
         let stored = labels.get(&output);
-        // Two devices of one name share a key: the attached one names it, else the one that did last.
-        let device = same.iter().find(|d| d.attached).or_else(|| same.iter().find(|d| Some(d.alias.trim()) == stored.map(String::as_str))).or(same.first());
+        // Same-model headsets share a key. Prefer the actual route, then a single attached
+        // device. With no way to tell them apart, keep the last label (including no alias).
+        if same.iter().any(|d| d.attached) {
+            same.retain(|d| d.attached);
+        }
+        let device = match same.as_slice() {
+            [only] => Some(only),
+            _ => same.iter().find(|d| d.routed).or_else(|| same.iter().find(|d| Some(d.alias.trim()) == stored.map(String::as_str))),
+        };
         let label = match device {
             Some(d) => Some(d.alias.trim()).filter(|a| !a.is_empty() && *a != d.name.trim()),
-            None => stored.map(String::as_str),
+            None if same.is_empty() => stored.map(String::as_str),
+            None => None,
         };
         if let Some(label) = label {
             next.insert(output, label.to_string());
@@ -316,7 +326,7 @@ mod tests {
     }
 
     fn paired(name: &str, alias: &str, attached: bool) -> PairedDevice {
-        PairedDevice { name: name.into(), alias: alias.into(), attached }
+        PairedDevice { name: name.into(), alias: alias.into(), attached, routed: false }
     }
 
     #[test]
@@ -336,6 +346,23 @@ mod tests {
         let two = |first, second| vec![paired("Buds", "Gym", first), paired("Buds", "Office", second)];
         assert_eq!(relabel(&named("Gym"), two(false, true)), Some(named("Office")), "the attached one names it");
         assert_eq!(relabel(&named("Office"), two(false, false)), None, "and still does once it left");
+    }
+
+    #[test]
+    fn same_model_headsets_follow_the_route_and_disconnect() {
+        let key = "Bluetooth: Buds".to_string();
+        let update = |labels, devices| outputs_relabel(Settings::new(), labels, vec![key.clone()], devices);
+        let gym = paired("Buds", "Gym", true);
+        let office = paired("Buds", "Office", true);
+        let routed = PairedDevice { routed: true, ..office.clone() };
+        let labels = update(HashMap::new(), vec![gym.clone(), routed]).unwrap();
+        assert_eq!(labels[&key], "Office");
+        assert_eq!(update(labels.clone(), vec![gym.clone(), office]), None, "between tracks");
+        let labels = update(labels, vec![gym, paired("Buds", "Office", false)]).unwrap();
+        assert_eq!(labels[&key], "Gym", "only Gym remains attached");
+        let labels = update(labels, vec![paired("Buds", "Office", false), paired("Buds", "Buds", true)]).unwrap();
+        assert!(labels.is_empty(), "rename undone");
+        assert_eq!(update(labels, vec![paired("Buds", "Office", false), paired("Buds", "Buds", false)]), None, "still unnamed after disconnect");
     }
 
     #[test]

@@ -160,6 +160,8 @@ pub enum Msg {
     Offer(Option<nori_core::library::QueueOffer>),
     /// A plugin installed (its id), or why not.
     PluginInstalled(Result<String, nori_plugins::Refusal>),
+    /// The system picker was canceled or could not open.
+    PluginPickerClosed,
     /// A plugin's install sheet, or why it can't be installed.
     PluginPreview(Result<nori_plugins::PluginPreview, nori_plugins::Refusal>),
     /// The plugins' lines in song `song`'s details.

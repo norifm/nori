@@ -2622,6 +2622,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
             Command::Elsewhere(playing, ms) => {
                 if let (Some(ms), Some(p)) = (ms, self.parked.as_mut()) {
                     p.ms = ms.max(0);
+                    // Keep the device's position on return, even if a provider has a bookmark at a later time.
+                    p.resume = false;
                 }
                 playing.unwrap_or(was)
             }

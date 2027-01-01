@@ -1,6 +1,11 @@
 package dev.nori.music.app.ui
 
+import androidx.compose.runtime.BroadcastFrameClock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RowMovesTest {
@@ -41,6 +46,18 @@ class RowMovesTest {
         moves.stored("aab")
         moves.took("aab", 2, 0)
         assertEquals("baa", moves.shows("aab"))
+    }
+
+    @Test fun `finishing a drop leaves the next drag alone`() = runBlocking {
+        val clock = BroadcastFrameClock()
+        val drag = QueueDrag().apply { size = 3; lift(0); scrolled = 10f }
+        // Returning home after scrolling skips the spring and waits for layout.
+        val drop = launch(Dispatchers.Unconfined + clock) { drag.land(0) { _, _ -> error("unexpected move") } }
+        clock.sendFrame(0)
+        drag.lift(1)
+        clock.sendFrame(16_000_000)
+        assertTrue(drop.isCompleted)
+        assertEquals(1, drag.from)
     }
 
     @Test fun `a drop rests past the rows between, whatever their heights`() {

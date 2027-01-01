@@ -566,7 +566,7 @@ impl Cx {
         p.rehear();
     }
 
-    pub(crate) fn report(&self, playing: bool, position_ms: u64, volume: Option<u8>) {
+    pub(crate) fn report(&self, playing: bool, position_ms: Option<u64>, volume: Option<u8>) {
         if let Some(p) = self.plugins() {
             p.lan.report_cast(self.id, playing, position_ms, volume.map(|v| v.min(100)));
         }
