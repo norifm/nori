@@ -2563,6 +2563,22 @@ mod tests {
     }
 
     #[test]
+    fn a_null_scan_timestamp_still_reports_a_song_added_to_an_existing_album() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.route("getPlaylists", r#"{"subsonic-response":{"status":"ok","playlists":{"playlist":[]}}}"#);
+        fake.route("getAlbumList2", r#"{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al","name":"N"}]}}}"#);
+        fake.answer(r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":1,"lastScan":null}}}"#);
+        fake.answer(r#"{"subsonic-response":{"status":"ok","searchResult3":{"song":[{"id":"a","title":"x"}]}}}"#);
+        fake.answer(EMPTY_PAGE);
+        block(c.sync_library()).unwrap();
+
+        fake.answer(r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":1,"lastScan":null}}}"#);
+        assert!(!block(c.sync_asked()), "the recent index still matches");
+        fake.answer(r#"{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":2,"lastScan":null}}}"#);
+        assert!(block(c.sync_asked()), "the song count changed");
+    }
+
+    #[test]
     fn a_sync_is_due_once_the_servers_library_changes() {
         let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
         let doubt = || c.core.session.error(crate::model::PlaybackError::Source, false, false);

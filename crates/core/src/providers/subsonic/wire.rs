@@ -431,7 +431,7 @@ pub(crate) struct Response {
 struct ScanStatus {
     scanning: bool,
     count: u64,
-    last_scan: String,
+    last_scan: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -499,7 +499,7 @@ pub(super) fn from_navidrome(body: &[u8]) -> bool {
 /// and its count of songs.
 pub(super) fn scan_summary(body: &[u8]) -> Result<Option<(String, u64)>> {
     let s = parse(body)?.scan_status.unwrap_or_default();
-    Ok((!s.scanning).then(|| (s.last_scan.to_string(), s.count)))
+    Ok((!s.scanning).then(|| (s.last_scan.unwrap_or_default(), s.count)))
 }
 
 /// [`found`] in an answer of Navidrome's; None from another server.
