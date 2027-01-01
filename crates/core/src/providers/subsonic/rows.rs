@@ -75,6 +75,14 @@ impl RowEdit {
         self.of = ids.iter().filter(|id| **id == self.song).count() as u32;
     }
 
+    /// Keep the count at send time only if the removal could have taken effect.
+    /// A rejected request leaves the original edit pending, even if another copy disappears.
+    pub(crate) fn may_have_applied(&self, error: &NetError) -> bool {
+        !error.nothing_sent() && (self.to.is_some() || !matches!(error,
+            NetError::Http { status: 401 | 407 | 429 } | NetError::Api { code: 40..=44, .. }
+        ))
+    }
+
     pub(crate) fn remember_move(&mut self, ids: &[String], from: u32, to: u32) {
         let Some(place) = &mut self.to else { return };
         let (from, to) = (from as usize, to as usize);
@@ -308,7 +316,7 @@ impl Client {
         let (endpoint, params) = request(write).expect("a playlist's change");
         let sent = self.write_status(endpoint, &params, self.send(endpoint, params.clone(), repeatable, 0).await);
         // Even a protocol error can be queued if the follow-up ping fails.
-        if matches!(&sent, Err(e) if !e.nothing_sent()) {
+        if matches!(&sent, Err(e) if edit.may_have_applied(e)) {
             *queued = kept_params(&id, &edit);
         }
         sent
@@ -492,6 +500,22 @@ mod tests {
         block(c.flush_pending()).unwrap();
         assert_eq!(c.unsent().unwrap().waiting, 0);
         assert_eq!(fake.asked().len(), before + 1, "only read the playlist");
+    }
+
+    #[test]
+    fn a_rejected_removal_still_targets_the_original_after_an_extra_copy_goes() {
+        let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+        fake.answer(&list("aba"));
+        fake.answers.lock().push_back(Ok((429, vec![])));
+        take_out(&c, "ab", 0);
+        assert_eq!(c.unsent().unwrap().waiting, 1);
+
+        // Another device undid its append. Our removal never reached the playlist.
+        fake.answer(&list("ab"));
+        fake.answer(OK);
+        block(c.flush_pending()).unwrap();
+        assert_eq!(wrote(&fake), vec!["songIndexToRemove=0"; 2]);
+        assert!(!c.core.pending_any().unwrap());
     }
 
     #[test]

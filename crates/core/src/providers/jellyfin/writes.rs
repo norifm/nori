@@ -98,7 +98,7 @@ impl Jellyfin {
             (rows::ROW, _) => {
                 let (id, mut edit) = rows::parsed(params).ok_or(NetError::PlaylistChanged)?;
                 let sent = self.edit_row(client, &id, Row::Edit(&mut edit)).await.map_err(playlist_error);
-                if matches!(&sent, Err(e) if !e.nothing_sent() && e.outcome() != Outcome::Refused) {
+                if matches!(&sent, Err(e) if edit.may_have_applied(e) && e.outcome() != Outcome::Refused) {
                     *params = rows::kept_params(&id, &edit);
                 }
                 sent
@@ -342,6 +342,23 @@ mod tests {
         assert_eq!(write.method, Some(Post));
         assert!(write.url.ends_with("/Playlists/p"));
         assert_eq!(write.json, Some(json!({"Ids":["b","a"]}).to_string()));
+    }
+
+    #[test]
+    fn a_rejected_removal_still_targets_the_original_after_an_extra_copy_goes() {
+        let (c, fake) = logged_in();
+        fake.answer(&entries(&[("a", "1"), ("b", "2"), ("a", "3")]));
+        fake.answers.lock().push_back(Ok((429, vec![])));
+        let change = PlaylistChange::Edit { songs: vec!["a".into(), "b".into()], index: 0, edit: PlaylistEdit::Remove };
+        block(c.clone().playlist_change(playlist(), change)).unwrap();
+        assert_eq!(c.unsent().unwrap().waiting, 1);
+
+        fake.answer(&entries(&[("a", "1"), ("b", "2")]));
+        fake.answer("");
+        block(c.flush_pending()).unwrap();
+        assert_eq!(c.unsent().unwrap().waiting, 0);
+        let sent = fake.sent.lock();
+        assert_eq!(sent.iter().filter(|r| r.method == Some(Delete) && r.url.ends_with("entryIds=1")).count(), 2);
     }
 
     #[test]
