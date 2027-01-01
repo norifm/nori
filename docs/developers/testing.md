@@ -136,7 +136,11 @@ another the binaries and the other integration tests, and a third the library te
 results for the total.
 The second runner also runs the doctests and builds the examples. When the change selects
 specific crates, it only links their binary and integration tests. Each runner caches the targets
-it builds. Master can skip identical test programs that passed on master. PRs can also reuse
+it builds. Only the engine runner keeps incremental compiler data for the engine library and
+its integration tests. This lets small edits reuse parts of those targets without saving
+incremental data for the whole workspace.
+
+Master can skip identical test programs that passed on master. PRs can also reuse
 their own results. Manual runs start without test results. Linux jobs share Cargo downloads.
 For desktop-only changes, the Rust job runs nextest on `nori-testdir` and keeps the workspace doctests. Desktop tests and workspace Clippy run separately.
 
