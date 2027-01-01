@@ -1143,10 +1143,11 @@ job takes the latest available cache for its platform and Rust version. When the
 `cargo-cache-save` saves the result under the commit SHA. The release test jobs read the same caches.
 
 Release and nightly jobs reuse compiled dependencies from the same platform, target and Rust version.
-Only the workflow's own master commit can save them. The first build each UTC day uploads a
-three-day Actions artifact. The branch-scoped cache holds its run and artifact IDs, so the large
-archives no longer compete with Checks for cache space. If the artifact expires, the job builds
-from source. The release packaging steps select their files separately.
+Only the workflow's own master commit can refresh them. When a new revision rebuilds dependencies,
+it uploads a three-day artifact. This lets a release reuse the preflight build even if the nightly
+ran earlier that day. A relink alone skips the upload. The branch-scoped cache holds just the run
+and artifact IDs, leaving room for Checks. A missing or corrupt archive triggers a clean build
+and can be replaced on the same revision. Release jobs always relink the clients.
 
 `tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
 unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.

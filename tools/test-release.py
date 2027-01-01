@@ -174,7 +174,48 @@ class Release(unittest.TestCase):
                                *([] if iphone else ["--no-iphone"]), *([] if hosts else ["--no-hosts"])],
                               env=self.environment, capture_output=True, text=True)
 
-    @unittest.skipUnless(sys.platform == "linux" and shutil.which("zstd"), "Linux release runner")
+    @unittest.skipUnless(shutil.which("zstd"), "release cache needs zstd")
+    def test_release_cache_can_refresh_after_a_nightly_and_repair_a_broken_pointer(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "base", "--allow-empty"], cwd=self.root, check=True)
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip()
+        key = f"cargo-dist-iphone-Linux-ARM64-rust-{sha}"
+        runner = self.root / "runner"
+        runner.mkdir()
+        output = runner / "out"
+        bundle = runner / "nori-dist"
+        # A real, small archive with no dependencies.
+        with tarfile.open(fileobj=(archive := io.BytesIO()), mode="w") as tar:
+            target = tarfile.TarInfo("target")
+            target.type = tarfile.DIRTYPE
+            tar.addfile(target)
+        packed = subprocess.check_output(["zstd", "-q", "-c"], input=archive.getvalue())
+
+        def restore(matched, data=packed, ref="refs/heads/master", source=sha):
+            output.write_text("")
+            if data is not None:
+                bundle.mkdir()
+                (bundle / "state.json").write_text("{}")
+                (bundle / "target.tar.zst").write_bytes(data)
+            env = dict(os.environ, RUNNER_TEMP=str(runner), NORI_DIST_KEY=key, MATCHED_KEY=matched,
+                       GITHUB_OUTPUT=str(output), GITHUB_REF=ref, GITHUB_SHA=source)
+            env.pop("CARGO_TARGET_DIR", None)
+            subprocess.run([ROOT / "tools/host-release/dist-cache.sh", "restore"], cwd=self.root,
+                           env=env, capture_output=True, check=True)
+            if (self.root / "target").exists():
+                (self.root / "target").rmdir()
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+        self.assertEqual(restore("earlier-nightly"), {"restored": "true", "save": "true"})
+        same = key + ".123.1"
+        self.assertEqual(restore(same), {"restored": "true"})
+        for missing in (None, b"truncated"):
+            self.assertEqual(restore(same, missing), {"restored": "false", "save": "true"})
+        self.assertNotIn("save", restore("", ref="refs/pull/42/merge"))
+        self.assertNotIn("save", restore("", source="a" * 40))
+
+    @unittest.skipUnless(shutil.which("zstd"), "release cache needs zstd")
     def test_release_cache_restores_dependencies_without_an_old_executable(self):
         env = dict(os.environ, RUNNER_TEMP=str(self.root / "runner"))
         env.pop("CARGO_TARGET_DIR", None)
@@ -214,6 +255,14 @@ class Release(unittest.TestCase):
         self.assertFalse(gtk_unit.exists())
         self.assertEqual((skia / "libskia.a").read_bytes(), b"Skia")
         self.assertFalse((skia / "scratch.o").exists())
+
+        # A new final link alone shouldn't upload another copy of the same dependencies.
+        client = target / "aarch64-linux-android/dist/build/nori-android/5678/fingerprint"
+        client.mkdir(parents=True)
+        (client / "lib-nori_android").touch()
+        os.utime(client / "lib-nori_android", (2_000_000_000, 2_000_000_000))
+        cache("save")
+        self.assertFalse((Path(env["RUNNER_TEMP"]) / "nori-dist/target.tar.zst").exists())
 
         env["NORI_FLATPAK_CACHE"] = "1"
         binary.write_bytes(b"flatpak client")

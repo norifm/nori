@@ -32,6 +32,8 @@ class CacheRetention(unittest.TestCase):
         branch = "refs/pull/42/merge"
         older = [
             entry(branch, "cargo-desktop-test-Linux-X64-rust-abc", 9),
+            entry(branch, "cargo-dist-android-arm64-v8a-Linux-X64-rust-abc.123.1", 8),
+            entry(branch, "cargo-dist-android-arm64-v8a-Linux-X64-rust-def.124.1", 7),
             entry(branch, "nix-nori-desktop-old", 6),
             entry(branch, "nextest-windows-before", 3),
             entry(branch, "rust-fixtures-ffmpeg1-a", 20),
@@ -39,6 +41,8 @@ class CacheRetention(unittest.TestCase):
         ]
         keep = [
             entry(branch, "cargo-desktop-test-Linux-X64-rust-def", 2),
+            entry(branch, "cargo-dist-android-arm64-v8a-Linux-X64-rust-def.124.2", 1),
+            entry(branch, "cargo-dist-android-x86_64-Linux-X64-rust-def.124.1", 1),
             entry(branch, "cargo-desktop-test-Windows-X64-rust-jkl", 4),
             entry(branch, "nix-nori-cli-other", 8),
             entry(branch, "nix-nori-desktop-current", 4),

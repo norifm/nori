@@ -35,6 +35,8 @@ jobs:
         with:
           ref: ${{ inputs.source }}
           fetch-depth: ${{ inputs.publish && '0' || '1' }}
+          # Publication checks ancestry. Only the current revision needs file contents.
+          filter: ${{ inputs.publish && 'blob:none' || '' }}
       - name: Require a merged revision before building for publication
         if: inputs.publish
         run: git merge-base --is-ancestor HEAD origin/master || { echo "::error::Release source must be on master"; exit 1; }
@@ -454,6 +456,7 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.sha }}
           fetch-depth: 0
+          filter: blob:none
           path: source
       - uses: actions/checkout@v7
         with:

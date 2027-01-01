@@ -238,9 +238,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
           path: packages
@@ -249,6 +246,7 @@ jobs:
       - name: Replace the nightly release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.stamp.outputs.version }}
         run: |
           (cd packages && rm -f SHA256SUMS* && sha256sum -- * > SHA256SUMS)
