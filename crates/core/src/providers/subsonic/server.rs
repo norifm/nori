@@ -1282,8 +1282,9 @@ impl Client {
     /// Replays the profile's queued server writes and direct scrobbles. A group's direct
     /// accounts share one queue on the group, while each member owns its server writes.
     pub async fn flush_pending(&self) -> NetResult<()> {
-        let writes = self.flush_writes().await;
-        self.retry_scrobbles().await?;
+        // A self-hosted server may still be unreachable when direct accounts are back online.
+        let (writes, scrobbles) = futures_util::future::join(self.flush_writes(), self.retry_scrobbles()).await;
+        scrobbles?;
         writes
     }
 }
