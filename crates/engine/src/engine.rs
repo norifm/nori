@@ -3345,7 +3345,9 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E,
     fn take_over_beside(&mut self) {
         let Some(t) = self.h.takeover.take() else { return };
         let Some((i, us)) = self.trail(TRAIL_SAME_MS) else { return };
-        let from_ms = (us / 1000 + BESIDE_LEAD_MS).max(t.from_ms);
+        // The chip may have moved to another song or loop while the CPU reader opened.
+        // Its opening position only matters if jump_from can reuse that reader.
+        let from_ms = us / 1000 + BESIDE_LEAD_MS;
         self.p.app.log("offload given up: the CPU comes in beside it");
         self.p.sink.track.beside(Some(Beside::Heard(from_ms * 1000 - us)));
         self.p.jump_from(i, from_ms, (t.id, t.r, t.from_ms));

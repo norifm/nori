@@ -80,6 +80,7 @@ struct Phone {
     app: Live,
     out: Output,
     chip: Option<Chip>,
+    server: Arc<Slow>,
     /// The places the engine said the music went on at on another path.
     placed: Arc<Mutex<Vec<(usize, i64)>>>,
 }
@@ -88,6 +89,8 @@ struct Phone {
 struct Slow {
     songs: Songs,
     until_ns: i64,
+    /// When set, the first song gets a new URL that answers at this time.
+    reopen_ns: std::sync::OnceLock<i64>,
     clock: Virtual,
 }
 
@@ -95,6 +98,10 @@ impl nori_engine::ByteSource for Slow {
     fn open(&self, url: &str, from: u64) -> Result<nori_engine::Body, nori_engine::OpenError> {
         if url == "s1" && self.clock.now_ns() < self.until_ns {
             self.clock.delivery().at(self.until_ns);
+        }
+        if url == "s0-reopened" {
+            self.clock.delivery().at(*self.reopen_ns.get().expect("new URL"));
+            return self.songs.0.open("s0", from);
         }
         self.songs.0.open(url, from)
     }
@@ -105,7 +112,8 @@ struct SlowSongs(Arc<Slow>);
 impl nori_engine::Library for SlowSongs {
     fn locate(&mut self, id: &ItemKey) -> Result<nori_engine::Located, String> {
         let songs = Songs(self.0.songs.0.clone()).locate(id)?;
-        Ok(nori_engine::Located { source: nori_engine::Source::Url { url: id.id.to_string(), bytes: self.0.clone() }, ..songs })
+        let url = if id.id.as_str() == "s0" && self.0.reopen_ns.get().is_some() { "s0-reopened" } else { id.id.as_str() };
+        Ok(nori_engine::Located { source: nori_engine::Source::Url { url: url.to_string(), bytes: self.0.clone() }, ..songs })
     }
     fn about(&self, id: &ItemKey) -> nori_player::transitions::WindowSong {
         self.0.songs.about(id)
@@ -162,7 +170,8 @@ impl Phone {
         let until_ns = clock.now_ns() + slow_ms * MS;
         let placed: Arc<Mutex<Vec<(usize, i64)>>> = Arc::default();
         let said = placed.clone();
-        let library = SlowSongs(Arc::new(Slow { songs: Songs(wavs), until_ns, clock: clock.clone() }));
+        let server = Arc::new(Slow { songs: Songs(wavs), until_ns, reopen_ns: Default::default(), clock: clock.clone() });
+        let library = SlowSongs(server.clone());
         let engine = Engine::start_on(library, app.clone(), queue.clone(), Box::new(output), chip.clone().map(|c| Box::new(c) as Box<dyn OffloadOutput>), config, clock.clone(), move |e| {
             if let nori_engine::Event::Placed { index, ms } = e {
                 said.lock().push((index, ms));
@@ -170,7 +179,7 @@ impl Phone {
         });
         engine.queue_changed();
         engine.play_at(0, 0);
-        Phone { engine, time: Stepper::new(clock, Arc::new(Mutex::new(air))), queue, app, out, chip, placed }
+        Phone { engine, time: Stepper::new(clock, Arc::new(Mutex::new(air))), queue, app, out, chip, server, placed }
     }
 
     fn new(out: Output, songs: &[&[i16]]) -> Phone {
@@ -747,6 +756,27 @@ fn a_sound_change_takes_over_from_the_phones_decoder_in_step() {
         assert!((p.place() - (on as i64 + i64::from(RATE)) / 48).abs() < 60, "{what}: shows {}", p.place());
         p.engine.stop();
     }
+}
+
+#[test]
+fn a_sound_change_waiting_across_a_join_uses_the_new_songs_position() {
+    let songs = [music(10, 70), music(20, 71)];
+    let Some(made) = songs.iter().map(|s| coded(s)).collect::<Option<Vec<_>>>() else { return };
+    let (files, songs): (Vec<_>, Vec<_>) = made.into_iter().unzip();
+    let p = Phone::decoding(SPEAKER, files, as_shipped(), 3, 0, Some(songs.clone()));
+    p.run(9_000);
+    // The chip has the next song queued. The CPU's copy of the first arrives after the join.
+    p.server.reopen_ns.set(p.time.clock.now_ns() + 2_000 * MS).expect("first URL change");
+    p.engine.set_settings(Settings { sound: Sound { preamp_db: -6.0, ..Sound::default() }, ..as_shipped() });
+    p.run(1_700);
+    let chip = p.chip.as_ref().expect("phone decoder");
+    assert_eq!((p.engine.status().index, chip.tracks()), (Some(1), (1, true)));
+    p.run(3_300);
+    let heard = p.heard();
+    let at = heard.len() - 4_800;
+    let on = place_in(&heard, at, &songs[1], 10f64.powf(-6.0 / 20.0)).expect("the second song with the new sound");
+    assert!(on.abs_diff(4 * RATE as usize) < RATE as usize / 2, "the second song continued at frame {on}");
+    p.engine.stop();
 }
 
 #[test]
