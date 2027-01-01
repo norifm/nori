@@ -3461,7 +3461,8 @@ impl Remote {
             if stays {
                 return self.refused_by(d, Refusal::JamStaysHere);
             }
-            let connects = !cast && { let i = self.inner.lock(); i.apart.has(d) && i.plays(d) };
+            // A jam hosted here moves with its queue, even to a device left playing.
+            let connects = !cast && { let i = self.inner.lock(); !i.jams() && i.apart.has(d) && i.plays(d) };
             // First, for the profile it has open to find it when that opens here.
             self.choose_apart(d, false);
             if self.switch_first(d, AfterSwitch::Pick { cast }) {

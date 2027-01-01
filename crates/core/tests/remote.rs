@@ -6029,6 +6029,32 @@ fn casting_through_a_device_waits_for_it_to_take_the_queue_or_jam() {
     }
 }
 
+#[test]
+fn picking_a_device_left_playing_moves_the_jam_hosted_here_on_the_first_tap() {
+    let relay = Relay::new();
+    let phone = mine(&relay, DeviceKind::Phone, "Phone");
+    let desk = mine(&relay, DeviceKind::Desktop, "Desk");
+    desk.playing(&["house"], 0);
+    listed(&[&phone, &desk]);
+    let id = desk.remote.id();
+    phone.until("desk playing", |r| r.devices().into_iter().find(|d| d.id == id && d.page == Some(DevicePage::Connect)));
+    phone.remote.clone().pick(Some(id.clone()));
+    phone.until("desk controlled", |r| r.active());
+    phone.remote.clone().disconnect(id.clone());
+    assert!(phone.remote.active().is_none());
+
+    phone.playing(&["party"], 0);
+    let link = opened(&phone);
+    phone.remote.clone().pick(Some(id));
+    pauses(&phone);
+    plays_on(&desk);
+    desk.until("the same jam on the desk", |r| {
+        r.jam_view().filter(|v| v.hosting && v.device.is_none() && v.link.as_deref() == Some(link.as_str()))?
+            .queue.filter(|q| q.playing && q.entries.iter().any(|e| e.id == "party"))
+    });
+    relay.close();
+}
+
 /// Hosting, one of my devices hands the playback to another, which hosts the jam on: the same invite, guests,
 /// roles, requests and settings. It goes back the same way, taken from there or asked for by a third.
 #[test]
