@@ -5995,7 +5995,7 @@ impl Remote {
         let weak = Arc::downgrade(self);
         door.asked_first(move || {
             if let Some(r) = weak.upgrade() {
-                r.freshen();
+                r.freshen(&mut r.inner.lock());
             }
         });
         // My devices' profile sync comes through it too.
@@ -7585,14 +7585,13 @@ impl Remote {
     }
 
     /// Makes this device's state as it is now, if the player changed while nobody read it.
-    fn freshen(&self) {
-        let mut i = self.inner.lock();
+    fn freshen(&self, i: &mut Inner) {
         if !std::mem::take(&mut i.stale) {
             return;
         }
-        let state = self.state_now(&i);
+        let state = self.state_now(i);
         if i.unsaid || !i.published.as_ref().is_some_and(|(last, _)| same_but_time(last, &state)) {
-            self.renew(&mut i, state);
+            self.renew(i, state);
         }
     }
 
@@ -7680,9 +7679,9 @@ impl Remote {
     /// Tells `to` (a group id), or every device with this profile open, who this device is: with its
     /// state as last published while it serves. `ask`: the others that serve say theirs back.
     fn say_here(&self, to: Option<String>, ask: bool) {
-        self.freshen();
         let me = self.member();
         let mut i = self.inner.lock();
+        self.freshen(&mut i);
         let state = i.published.as_ref().filter(|_| i.serving).map(|(s, _)| self.published_state(DeviceState { library: i.library.clone(), ..s.clone() }));
         if let (Some(device), Some(s)) = (&to, &state) {
             if !i.routes.values().any(|d| d == device) {
@@ -7876,10 +7875,6 @@ impl Remote {
                 _ => {}
             }
         }
-        // Whether its introduction told a newcomer enough is judged by the state as it is now.
-        if matches!(said, GroupSaid::Here { .. }) {
-            self.freshen();
-        }
         let mut commands = Vec::new();
         let mut answer = false;
         let mut answered = None;
@@ -7924,6 +7919,9 @@ impl Remote {
                     }
                     returned = i.catalogs.announce(&device, catalogs);
                     i.catalogs.reached_at(&device, String::new(), Vec::new());
+                    // Refresh and register the reader under one lock so no update can be
+                    // deferred between checking the introduction and opening the route.
+                    self.freshen(&mut i);
                     let new = i.routes.insert(member.id.clone(), device.clone()).is_none();
                     // Read while it still counts as away: what waited for it was kept for this.
                     if new {
@@ -9015,9 +9013,9 @@ mod tests {
             remote.clone().played(Playing { playing: true, volume: Some(volume), ..Default::default() });
         }
         assert_eq!((volume(), seq()), (None, 0), "nobody there: nothing made");
-        remote.freshen();
+        remote.freshen(&mut remote.inner.lock());
         assert_eq!((volume(), seq()), (Some(49), 1), "asked, it is as it is now");
-        remote.freshen();
+        remote.freshen(&mut remote.inner.lock());
         assert_eq!(seq(), 1, "nothing changed since");
         followed(&remote);
         remote.clone().played(Playing { playing: true, volume: Some(7), ..Default::default() });
@@ -9773,7 +9771,7 @@ mod tests {
         for volume in [Some(80), Some(0), None] {
             remote.clone().volume_changed(volume);
             remote.clone().played_read(|last| Playing { playing: true, volume: last, ..Default::default() });
-            remote.freshen();
+            remote.freshen(&mut remote.inner.lock());
             assert_eq!(remote.inner.lock().published.as_ref().unwrap().0.volume, volume);
         }
         remote.stop();

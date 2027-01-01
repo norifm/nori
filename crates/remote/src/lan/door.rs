@@ -559,6 +559,13 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
             let since = query(target, "since").and_then(|v| v.parse::<u64>().ok());
             let hold = query(target, "hold") == Some("1");
             let came_ms = s.tasks.unix_ms();
+            // Count the reader before refreshing. Otherwise a change just after the refresh
+            // can be deferred as unread while this poll goes to sleep on the old sequence.
+            let waiting = since.filter(|_| hold);
+            let mine = guest.is_none() && waiting.is_some();
+            if mine {
+                *s.inside.lock().holding.entry(dev.clone()).or_default() += 1;
+            }
             if guest.is_none() {
                 let fresh = s.fresh.lock().clone();
                 if let Some(fresh) = fresh {
@@ -566,9 +573,17 @@ fn answer(s: &Arc<Shared>, conn: &TcpStream, method: &str, target: &str, body: &
                 }
             }
             let mut i = s.inside.lock();
-            if let (Some(since), true) = (since, hold) {
-                let mine = guest.is_none().then(|| dev.clone());
-                hold_poll(s, &mut i, conn, since, mine)?;
+            if let Some(since) = waiting {
+                let result = hold_poll(s, &mut i, conn, since);
+                if mine {
+                    if let Some(n) = i.holding.get_mut(&dev) {
+                        *n -= 1;
+                        if *n == 0 {
+                            i.holding.remove(&dev);
+                        }
+                    }
+                }
+                result?;
             }
             // A new key or a revoked membership can wake a held poll.
             if guest.is_none() && !s.signed_by(came_ms, &s.secret.lock(), method, target, body) {
@@ -664,19 +679,15 @@ fn asked(s: &Shared, ask: Ask) -> (&'static str, String) {
 }
 
 /// Holds a poll while the door has nothing past `since`, until it changes, closes, [`HOLD_MS`] pass on
-/// its tasks' clock or the controller speaks again, `dev` (one of my devices) counted as holding it
-/// meanwhile; None when it hung up. The hold's thread ends it at its time itself, whatever the tasks'
-/// executor is doing.
-fn hold_poll(s: &Arc<Shared>, i: &mut MutexGuard<Inside>, conn: &TcpStream, since: u64, dev: Option<String>) -> Option<()> {
+/// its tasks' clock or the controller speaks again. None when it hung up. The hold's thread ends it
+/// at its time itself, whatever the tasks' executor is doing.
+fn hold_poll(s: &Arc<Shared>, i: &mut MutexGuard<Inside>, conn: &TcpStream, since: u64) -> Option<()> {
     // Checked and held under one lock, so a change or close after this rings the hold.
     if i.seq > since || s.closed.load(Ordering::Acquire) {
         return Some(());
     }
     // Out of descriptors: hung up on, so the controller waits before it asks again.
     let (bell, ear) = alarm().ok()?;
-    if let Some(dev) = &dev {
-        *i.holding.entry(dev.clone()).or_default() += 1;
-    }
     let hold = i.holds_opened;
     i.holds_opened += 1;
     i.holds.insert(hold, (bell, s.tasks.waiting()));
@@ -697,14 +708,6 @@ fn hold_poll(s: &Arc<Shared>, i: &mut MutexGuard<Inside>, conn: &TcpStream, sinc
         woke = MutexGuard::unlocked(i, || wait(conn, &ear, until));
     }
     i.holds.remove(&hold);
-    if let Some(dev) = &dev {
-        if let Some(n) = i.holding.get_mut(dev) {
-            *n -= 1;
-            if *n == 0 {
-                i.holding.remove(dev);
-            }
-        }
-    }
     // Cancelled while the door's lock is held, so it cannot ring a later hold.
     drop(deadline);
     (woke != Woke::HungUp).then_some(())
@@ -889,8 +892,14 @@ mod tests {
         assert_eq!(status, 200);
         let seq = serde_json::from_str::<Answer>(&first).unwrap().seq;
         assert!(door.polling().is_empty(), "a poll answered at once holds nothing");
+        let shared = Arc::downgrade(&door.shared);
+        let (send, seen) = std::sync::mpsc::channel();
+        door.asked_first(move || {
+            send.send(shared.upgrade().unwrap().inside.lock().holding.contains_key("phone")).unwrap();
+        });
         let poll = std::thread::spawn(move || request(port, "pw", "GET", &format!("/rest/noriRemote.poll?dev=phone&since={seq}&hold=1"), ""));
         held(&door, 1);
+        assert!(seen.try_recv().unwrap(), "the reader already counts when playback is refreshed");
         assert_eq!(door.polling(), ["phone"]);
         door.publish(DeviceState { playing: true, ..Default::default() });
         let (status, body) = poll.join().unwrap();
