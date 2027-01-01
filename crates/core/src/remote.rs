@@ -2128,9 +2128,13 @@ impl Mirrored {
         let at = if rev == st.rev {
             rows.iter().position(|r| Some(r.index) == st.index)
         } else {
-            // From before an edit: the song playing, where it stood closest to where it is now.
+            // A held move can put another copy at the reported turn. Prefer the entry heard,
+            // keeping the nearest copy as a fallback for older players and replaced entries.
             st.entries.iter().chain(self.pages.iter().flatten()).find(|e| Some(e.index) == st.index).and_then(|now| {
-                rows.iter().enumerate().filter(|(_, r)| r.song.id == now.id && r.song.source == now.source).map(|(k, _)| k).min_by_key(|k| k.abs_diff(now.turn as usize))
+                rows.iter().enumerate()
+                    .filter(|(_, r)| r.song.id == now.id && r.song.source == now.source)
+                    .min_by_key(|(k, r)| (r.sequence != now.sequence, k.abs_diff(now.turn as usize)))
+                    .map(|(k, _)| k)
             })
         };
         let at = at.map(|p| p as u32);
@@ -10380,6 +10384,45 @@ mod tests {
         assert_eq!(m.placed(8, Op::Move { from: 20, to: 10, rev: 1 }), None);
         m.page(2, 41, rows(&twice)[41..].to_vec(), None, None, 0);
         assert_eq!(m.released(), [(8, None)], "do not guess which copy to move");
+    }
+
+    #[test]
+    fn two_played_songs_moved_back_keep_the_playing_copy_marked() {
+        for shuffle in [false, true] {
+            let mut rows: Vec<_> = (0..300).map(|turn| Entry {
+                index: if shuffle { 299 - turn } else { turn }, turn, sequence: Some(u64::from(turn) + 1),
+                id: format!("s{turn}"), ..Default::default()
+            }).collect();
+            rows[1].id = "s2".into();
+            let state = |rows: &[Entry], rev, at: usize| DeviceState {
+                instance: Some(1), seq: rev, rev, shuffle, index: Some(rows[at].index), playing: true,
+                len: 300, entries: rows[..41].to_vec(), ..Default::default()
+            };
+            let mut m = Mirrored::new("desk".into(), 0);
+            m.heard(&state(&rows, 1, 2), 0, "me", None);
+            m.page(1, 41, rows[41..].to_vec(), None, None, 0);
+
+            // Drop both played rows just after the second copy of s2, before the first answer.
+            let drag = |from: usize| Op::Move { from: rows[from].index, to: rows[2].index, rev: 1 };
+            let first = m.placed(1, drag(0)).unwrap();
+            m.foresee(1, &first, 0);
+            assert_eq!(m.placed(2, drag(1)), None);
+
+            // The player has applied only the first move. Its current turn is now 1, where
+            // the controller already shows the other copy while it waits for the pages.
+            rows[..3].rotate_left(1);
+            for (turn, row) in rows[..3].iter_mut().enumerate() {
+                row.turn = turn as u32;
+                if !shuffle {
+                    row.index = row.turn;
+                }
+            }
+            m.heard(&state(&rows, 2, 1), 0, "me", None);
+            assert!(m.released().is_empty());
+            let (view, shown) = m.view("Desk".into(), DeviceKind::Desktop, None).unwrap();
+            assert_eq!((shown[0].sequence, shown[1].sequence), (Some(3), Some(2)));
+            assert_eq!((view.at, view.next), (Some(0), Some(1)));
+        }
     }
 
     #[test]
