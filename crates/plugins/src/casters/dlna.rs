@@ -510,8 +510,8 @@ impl Casting {
     /// Tells nori what the renderer does: casting files, nori's place in the song follows it.
     fn report(&self, cx: &Cx) {
         match &self.feed {
-            Feed::Files(Some(track)) => cx.report(track.playing, track.at(), self.volume),
-            _ => cx.report(cx.now().playing, 0, self.volume),
+            Feed::Files(Some(track)) => cx.report(track.playing, Some(track.at()), self.volume),
+            _ => cx.report(cx.now().playing, Some(0), self.volume),
         }
     }
 }

@@ -1222,6 +1222,32 @@ fn a_chromecast_fetches_the_songs_files_and_noris_queue_follows_it() {
     assert_eq!(rig.played().as_deref(), Some("back"));
 }
 
+#[test]
+fn a_chromecast_pause_without_a_time_is_not_a_rewind() {
+    let rig = Rig::new("casters-chromecast-position");
+    rig.moment(0, true);
+    let device = Chromecast::start();
+    cast_to(&rig, &device);
+    device.heard("LOAD", 1);
+    let status = |s: Json| device.say.send(Some((MEDIA.into(), json!({ "type": "MEDIA_STATUS", "status": [s] })))).unwrap();
+    status(json!({ "mediaSessionId": 7, "playerState": "PLAYING", "currentTime": 5.0 }));
+    until("the player reported five seconds", || rig.session.cast().is_some_and(|c| c.position_ms == 5000));
+
+    let (send, received) = std::sync::mpsc::channel();
+    rig.plugins.set_cards(Box::new(move |card| {
+        if let Card::Elsewhere { playing: Some(false), position_ms } = card {
+            send.send(position_ms).unwrap();
+        }
+    }));
+    status(json!({ "mediaSessionId": 7, "playerState": "PAUSED" }));
+    assert_eq!(received.recv_timeout(nori_testdir::STUCK).unwrap(), None);
+    until("paused at the last known place", || rig.session.cast().is_some_and(|c| !c.playing && c.position_ms == 5000));
+    status(json!({ "mediaSessionId": 7, "playerState": "PAUSED", "currentTime": 0.0 }));
+    assert_eq!(received.recv_timeout(nori_testdir::STUCK).unwrap(), Some(0));
+    device.say.send(None).unwrap();
+    until("the cast ends", || rig.session.cast().is_none());
+}
+
 /// A provider plugin's song (such as YouTube Music) resolves its stream on demand and has no fixed
 /// HTTP `stream_url`: Chromecast relays it through nori's door with its resolved MIME type, full
 /// track metadata and cover art instead of dropping into `Feed::Sound` with no metadata.

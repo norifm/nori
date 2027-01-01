@@ -212,7 +212,7 @@ impl cast::Host for Host {
     }
 
     fn report(&mut self, playing: bool, position_ms: u64, volume: Option<u8>) {
-        self.lan.report_cast(&self.id, playing, position_ms, volume.map(|v| v.min(100)));
+        self.lan.report_cast(&self.id, playing, Some(position_ms), volume.map(|v| v.min(100)));
     }
 
     fn end(&mut self) {
