@@ -12,8 +12,12 @@ use parking_lot::Mutex;
 use crate::race::CACHE_PREFIX;
 use crate::{Core, ItemKey};
 
-/// Version 2 changes only the encoding. Placements from the same model in version 1 still apply.
-const VERSION: u32 = 2;
+/// Both placements and misses depend on the weights and alignment rules, so a new version hears every song again.
+/// Add the version it replaces to [`EARLIER`] if that was released.
+const VERSION: u32 = 11;
+
+/// Released versions with the same key and encoding, newest first. Version 1 had its own ([`Core::words_before`]).
+const EARLIER: [u32; 1] = [2];
 
 /// Hears songs for their lyrics.
 pub trait Ear: Send + Sync {
@@ -85,8 +89,17 @@ impl Drop for Waiting<'_> {
 
 /// What is kept replaces the lyrics, so the key covers every stored field.
 fn key(song: &ItemKey, lyrics: &Lyrics) -> Option<String> {
-    let print = fingerprint(&to_cache(lyrics).ok()?);
-    Some(format!("{CACHE_PREFIX}WORDS{VERSION}|{}|{print:016x}", song.text()))
+    Some(key_of(VERSION, song, &to_cache(lyrics).ok()?))
+}
+
+fn key_of(version: u32, song: &ItemKey, encoded: &[u8]) -> String {
+    format!("{CACHE_PREFIX}WORDS{version}|{}|{:016x}", song.text(), fingerprint(encoded))
+}
+
+/// `kept`, the words placed for `lyrics`, as they are shown; None for a damaged row.
+fn chart(lyrics: &Lyrics, kept: Lyrics) -> Option<Lyrics> {
+    let timing = if lyrics.word_timed { lyrics.timing } else { LyricsTiming::Automatic { ms: 0 } };
+    (kept.synced && kept.word_timed && !kept.lines.is_empty()).then_some(Lyrics { timing, ..kept })
 }
 
 fn fingerprint(bytes: &[u8]) -> u64 {
@@ -101,39 +114,9 @@ impl Core {
 
     /// Local corrections assume the supplied marks are on the recording's clock.
     /// Never stack them with a listener's adjustment or a separate whole-song shift.
-    fn align_lyrics(&self, lyrics: &Lyrics) -> bool {
+    pub(crate) fn align_lyrics(&self, lyrics: &Lyrics) -> bool {
         self.sync_lyrics() && !matches!(lyrics.timing, LyricsTiming::Yours { .. })
             && (!lyrics.word_timed || (lyrics.timing.offset_ms() == 0 && lyrics.timing != LyricsTiming::DoesNotFit))
-    }
-
-    /// Old keys hashed the JSON input, which cannot be reconstructed from the placed words.
-    /// Only compute that hash if this song has an old entry, and move hits without changing their age.
-    fn legacy_words(&self, song: &ItemKey, lyrics: &Lyrics, new_key: &str) -> Option<Vec<u8>> {
-        let prefix = format!("{CACHE_PREFIX}WORDS1|{}|", song.text());
-        let found = self.db.lock()
-            .prepare_cached("SELECT 1 FROM cache WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff' LIMIT 1").ok()?
-            .exists([&prefix]).ok()?;
-        if !found {
-            return None;
-        }
-        let mut input = b"nori-lyrics-1\n".to_vec();
-        serde_json::to_writer(&mut input, lyrics).ok()?;
-        let old_key = format!("{prefix}{:016x}", fingerprint(&input));
-        let old = self.cache_get(old_key.clone()).ok()??;
-        let new = if old.is_empty() {
-            Vec::new()
-        } else {
-            let placed: Lyrics = serde_json::from_slice(old.strip_prefix(b"nori-lyrics-1\n")?).ok()?;
-            if placed.lines.is_empty() {
-                return None;
-            }
-            to_cache(&placed).ok()?
-        };
-        let _ = self.db.lock().execute(
-            "UPDATE OR IGNORE cache SET key=?3, body=?4 WHERE server=sid() AND key=?1 AND body=?2",
-            rusqlite::params![old_key, old, new_key, new],
-        );
-        Some(new)
     }
 
     /// Songs are heard by `ear` from now on.
@@ -217,18 +200,46 @@ impl Core {
         if !self.align_lyrics(lyrics) {
             return None;
         }
-        self.placed_words(song, lyrics, &key(song, lyrics)?)
+        self.placed_words(lyrics, &key(song, lyrics)?)
     }
 
-    fn placed_words(&self, song: &ItemKey, lyrics: &Lyrics, key: &str) -> Option<Option<Lyrics>> {
-        let kept = self.cache_get(key.to_owned()).ok()?.or_else(|| self.legacy_words(song, lyrics, key))?;
+    fn placed_words(&self, lyrics: &Lyrics, key: &str) -> Option<Option<Lyrics>> {
+        let kept = self.cache_get(key.to_owned()).ok()??;
         if kept.is_empty() {
             return Some(None);
         }
-        let timing = if lyrics.word_timed { lyrics.timing } else { LyricsTiming::Automatic { ms: 0 } };
-        let placed = Lyrics { timing, ..from_cache(&kept).ok()? };
-        // A row that was damaged reads as none.
-        (placed.synced && placed.word_timed && !placed.lines.is_empty()).then_some(Some(placed))
+        chart(lyrics, from_cache(&kept).ok()?).map(Some)
+    }
+
+    /// The words earlier versions found for `lyrics`, newest first. They stand in until this version finds its own, and
+    /// do not keep the song from being heard. Their misses say nothing about this version.
+    pub(crate) fn words_before(&self, song: &ItemKey, lyrics: &Lyrics) -> Vec<Lyrics> {
+        if !self.align_lyrics(lyrics) {
+            return Vec::new();
+        }
+        let Ok(encoded) = to_cache(lyrics) else { return Vec::new() };
+        let read = |key: String| self.cache_get(key).ok().flatten();
+        let mut found: Vec<Lyrics> = EARLIER.iter()
+            .filter_map(|&version| chart(lyrics, from_cache(&read(key_of(version, song, &encoded))?).ok()?))
+            .collect();
+        found.extend(self.words_from_json(song, lyrics));
+        found
+    }
+
+    /// Version 1 kept JSON and hashed it for the key, which is only worth doing for a song that has such a row.
+    fn words_from_json(&self, song: &ItemKey, lyrics: &Lyrics) -> Option<Lyrics> {
+        const MARK: &[u8] = b"nori-lyrics-1\n";
+        let prefix = format!("{CACHE_PREFIX}WORDS1|{}|", song.text());
+        let any = self.db.lock()
+            .prepare_cached("SELECT 1 FROM cache WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff' LIMIT 1").ok()?
+            .exists([&prefix]).ok()?;
+        if !any {
+            return None;
+        }
+        let mut input = MARK.to_vec();
+        serde_json::to_writer(&mut input, lyrics).ok()?;
+        let kept = self.cache_get(key_of(1, song, &input)).ok()??;
+        chart(lyrics, serde_json::from_slice(kept.strip_prefix(MARK)?).ok()?)
     }
 
     /// Ready once `song` was heard for `lyrics`, at once when it was before or nobody can. Until then it must be on this
@@ -239,7 +250,7 @@ impl Core {
             return;
         }
         let Some(key) = key(song, lyrics) else { return };
-        if self.placed_words(song, lyrics, &key).is_some() {
+        if self.placed_words(lyrics, &key).is_some() {
             return;
         }
         let wanted = Wanted { song: song.clone(), lyrics: nori_lyrics::place::on_time(lyrics), key };
@@ -260,7 +271,7 @@ impl Core {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::future::Future;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
@@ -273,7 +284,7 @@ mod tests {
     use crate::race::{LyricsPick, LyricsShown};
     use crate::Song;
 
-    const LINES: [(f64, &str); 4] = [
+    pub(crate) const LINES: [(f64, &str); 4] = [
         (5., "I walked along the river bend"),
         (9., "my shadow was my only friend"),
         (30., "the morning found me far from home"),
@@ -281,7 +292,7 @@ mod tests {
     ];
 
     /// `lines` sung at their seconds, their words half a second apart.
-    fn heard(lines: &[(f64, &str)]) -> Sung {
+    pub(crate) fn heard(lines: &[(f64, &str)]) -> Sung {
         let mut letters = vec![[-6f32; KINDS]; (45. * RATE) as usize / 2 * 2];
         letters.iter_mut().for_each(|row| row[0] = -0.05);
         let mut events = vec![[-5f32; 2]; letters.len() / 2];
@@ -297,7 +308,7 @@ mod tests {
                 }
             }
         }
-        Sung { letters, events }
+        Sung { letters, events, ..Default::default() }
     }
 
     /// Is told that something is wanted, and hears nothing by itself.
@@ -412,30 +423,115 @@ mod tests {
         assert_eq!(*ear.0.lock(), 2);
     }
 
+    /// What earlier versions kept for `lyrics`: the key and encoding of each, newest first.
+    pub(crate) fn earlier(song: &ItemKey, lyrics: &Lyrics, chart: &Lyrics) -> [(String, Vec<u8>); 2] {
+        let json = |l: &Lyrics| format!("nori-lyrics-1\n{}", serde_json::to_string(l).unwrap()).into_bytes();
+        [
+            (format!("lyrics|WORDS2|{}|{:016x}", song.text(), fingerprint(&to_cache(lyrics).unwrap())), to_cache(chart).unwrap()),
+            (format!("lyrics|WORDS1|{}|{:016x}", song.text(), fingerprint(&json(lyrics))), json(chart)),
+        ]
+    }
+
+    /// The server's lyrics of song `id`, and a chart an earlier model made of them.
+    fn with_old_chart(c: &Arc<Client>, fake: &Fake, id: &str) -> (ItemKey, Lyrics, Lyrics) {
+        let id = on_server(c, fake, id, 0);
+        let seen = Arc::new(Seen::default());
+        assert!(poll(pin!(c.lyrics_for(id.clone(), seen.clone()))).is_pending());
+        let lyrics = seen.last();
+        let mut old = nori_lyrics::place::placed(&lyrics, &heard(&LINES)).unwrap();
+        old.lines[0].start_ms += 60;
+        old.lines[0].words[0].start_ms += 60;
+        (id, lyrics, old)
+    }
+
+    /// An earlier model's words show at once and until the song was heard anew, whatever becomes of that.
     #[test]
-    fn old_word_placements_and_misses_move_to_the_new_key_once() {
-        let (c, _, _) = setup();
-        let song = ItemKey::own("old");
-        let lyrics = nori_lyrics::formats::from_lines(true, LINES.iter().map(|(at, text)| ((*at * 1000.) as i64, text.to_string())).collect());
-        let placed = nori_lyrics::place::placed(&lyrics, &heard(&LINES)).unwrap();
-        let legacy = |l: &Lyrics| format!("nori-lyrics-1\n{}", serde_json::to_string(l).unwrap()).into_bytes();
-        let old = format!("lyrics|WORDS1|{}|{:016x}", song.text(), fingerprint(&legacy(&lyrics)));
-        let new = key(&song, &lyrics).unwrap();
+    fn an_old_chart_stands_in_until_a_new_one_is_found() {
+        let other = [(5., "completely different sentences here"), (9., "nobody knows what these words say"), (30., "quick brown foxes jumping past"), (34., "zebras hum through every evening")];
+        for format in 0..2 {
+            for outcome in ["found", "rejected", "failed"] {
+                let (c, fake, _ear) = setup();
+                let (id, lyrics, old) = with_old_chart(&c, &fake, "a");
+                let (old_key, body) = earlier(&id, &lyrics, &old)[format].clone();
+                c.core.cache_put(old_key.clone(), body.clone()).unwrap();
 
-        c.core.cache_put(old.clone(), b"nori-lyrics-1\n{".to_vec()).unwrap();
-        assert!(c.core.words_kept(&song, &lyrics).is_none());
-        assert!(c.core.cache_get(old.clone()).unwrap().is_some(), "unreadable rows stay intact");
+                let seen = Arc::new(Seen::default());
+                let mut view = pin!(c.lyrics_for(id.clone(), seen.clone()));
+                assert!(poll(view.as_mut()).is_pending(), "the song is heard anew");
+                assert!(seen.0.lock().iter().all(|p| p.lyrics.lines == old.lines), "the old words from the first");
+                let wanted = c.core.words_wanted().pop().unwrap();
+                match outcome {
+                    "found" => c.core.words_heard(&wanted, &heard(&LINES)),
+                    "rejected" => c.core.words_heard(&wanted, &heard(&other)),
+                    _ => c.core.words_failed(&wanted),
+                }
+                let _ = poll(view.as_mut());
+                assert!(c.core.words_wanted().is_empty());
+                let replaced = seen.last().lines != old.lines;
+                assert_eq!(replaced, outcome == "found", "{outcome}");
+                assert_eq!(seen.0.lock().len(), 1 + usize::from(replaced), "nothing is shown twice");
 
-        for body in [legacy(&placed), Vec::new()] {
-            c.core.cache_put(old.clone(), body.clone()).unwrap();
-            for _ in 0..2 {
-                let found = c.core.words_kept(&song, &lyrics).expect("no need to analyze the song again");
-                assert_eq!(found.as_ref().map(|l| &l.lines), (!body.is_empty()).then_some(&placed.lines));
-                assert!(c.core.cache_get(old.clone()).unwrap().is_none());
-                assert_eq!(c.core.cache_get(new.clone()).unwrap().unwrap().is_empty(), body.is_empty());
+                let again = Arc::new(Seen::default());
+                let _ = poll(pin!(c.lyrics_for(id, again.clone())));
+                assert_eq!(again.0.lock().iter().map(|p| &p.lyrics.lines).collect::<Vec<_>>(), [&seen.last().lines]);
+                assert!(c.core.words_wanted().is_empty(), "heard once per version");
+                assert_eq!(c.core.cache_get(old_key).unwrap(), Some(body), "the old row stays intact");
             }
-            c.core.lyrics_cache_clear();
         }
+    }
+
+    #[test]
+    fn old_misses_damage_and_other_lyrics_stand_in_for_nothing() {
+        let (c, fake, _ear) = setup();
+        let (id, lyrics, old) = with_old_chart(&c, &fake, "a");
+        let mut changed = lyrics.clone();
+        changed.lines[0].text.push_str(" again");
+        let other = ItemKey::own("b");
+        let rows = earlier(&id, &lyrics, &old).into_iter().flat_map(|(key, _)| [(key.clone(), Vec::new()), (key, b"nori-lyrics-1\n{".to_vec())]);
+        for (key, body) in rows.chain(earlier(&other, &lyrics, &old)).chain(earlier(&id, &changed, &old)) {
+            c.core.cache_put(key.clone(), body).unwrap();
+            let seen = Arc::new(Seen::default());
+            assert!(poll(pin!(c.lyrics_for(id.clone(), seen.clone()))).is_pending(), "{key}: the song is heard");
+            assert!(!seen.last().word_timed, "{key}");
+        }
+        // An unreadable newer row does not hide the one before it.
+        let [_, (key, body)] = earlier(&id, &lyrics, &old);
+        c.core.cache_put(key, body).unwrap();
+        let seen = Arc::new(Seen::default());
+        assert!(poll(pin!(c.lyrics_for(id, seen.clone()))).is_pending());
+        assert_eq!(seen.last().lines, old.lines);
+    }
+
+    /// The listener's offset belongs to the words it was set on, so those stay until it is reset.
+    #[test]
+    fn an_old_chart_the_listener_adjusted_stays() {
+        let (c, fake, _ear) = setup();
+        let (id, lyrics, old) = with_old_chart(&c, &fake, "a");
+        let (key, body) = earlier(&id, &lyrics, &old)[0].clone();
+        c.core.cache_put(key, body).unwrap();
+
+        // Adjusted while the song is heard.
+        let seen = Arc::new(Seen::default());
+        let mut view = pin!(c.lyrics_for(id.clone(), seen.clone()));
+        assert!(poll(view.as_mut()).is_pending());
+        let shown = seen.0.lock().last().unwrap().clone();
+        let nudged = c.core.lyrics_nudge(id.clone(), shown, 1);
+        let wanted = c.core.words_wanted().pop().unwrap();
+        c.core.words_heard(&wanted, &heard(&LINES));
+        let _ = poll(view.as_mut());
+        assert_eq!(seen.last(), nudged.lyrics);
+
+        // Adjusted before: nothing to hear the song for.
+        c.core.cache_drop(&wanted.key).unwrap();
+        let seen = Arc::new(Seen::default());
+        let _ = poll(pin!(c.lyrics_for(id.clone(), seen.clone())));
+        assert_eq!(seen.last(), nudged.lyrics);
+        let mut view = pin!(c.lyrics_for(id.clone(), seen.clone()));
+        let _ = poll(view.as_mut());
+        assert!(c.core.words_wanted().is_empty());
+
+        c.core.lyrics_nudge(id.clone(), nudged, 0);
+        assert!(poll(pin!(c.lyrics_for(id, seen))).is_pending(), "reset: heard anew");
     }
 
     /// Words that are not what is sung leave the lyrics as they were, and the song is not heard for them again.
@@ -500,12 +596,74 @@ mod tests {
         assert!(c.core.words_wanted().is_empty());
     }
 
+    struct Quiet;
+
+    impl crate::remote::RemotePlayer for Quiet {
+        fn apply(&self, _: nori_remote::wire::Op) {}
+        fn stop_cast(&self) {}
+    }
+
+    impl crate::remote::RemoteShown for Quiet {
+        fn changed(&self) {}
+        fn marks_changed(&self) {}
+        fn jam_ended(&self, _: Option<String>) {}
+        fn jam_called(&self, _: crate::remote::JamCall) {}
+    }
+
+    /// With remote control on the view follows each nudge. One taken back leaves the new words to come, whether the song
+    /// was heard before, between or after the two taps.
+    #[test]
+    fn a_nudge_taken_back_with_remote_on_still_gets_the_new_words() {
+        use crate::remote::{Remote, RemoteMe};
+        use nori_remote::wire::DeviceKind;
+        for stood_in in [true, false] {
+            for heard_at in 0..3 {
+                let (c, fake, _ear) = setup();
+                let (id, lyrics, old) = with_old_chart(&c, &fake, "a");
+                if stood_in {
+                    let (key, body) = earlier(&id, &lyrics, &old)[0].clone();
+                    c.core.cache_put(key, body).unwrap();
+                }
+                let new = nori_lyrics::place::placed(&lyrics, &heard(&LINES)).unwrap();
+                let _remote = Remote::new(c.clone(), RemoteMe { name: "Test".into(), kind: DeviceKind::Desktop }, Arc::new(Quiet), Arc::new(Quiet), None, None);
+                let seen = Arc::new(Seen::default());
+                let mut view = pin!(c.lyrics_for(id.clone(), seen.clone()));
+                assert!(poll(view.as_mut()).is_pending());
+                let before = seen.last();
+                let wanted = c.core.words_wanted().pop().unwrap();
+                for (step, dir) in [1, 0].into_iter().enumerate() {
+                    if heard_at == step {
+                        c.core.words_heard(&wanted, &heard(&LINES));
+                        if step == 1 {
+                            let _ = poll(view.as_mut());
+                            assert_eq!(seen.last().lines, before.lines, "adjusted words stay");
+                        }
+                    }
+                    let shown = seen.0.lock().last().unwrap().clone();
+                    c.core.lyrics_nudge(id.clone(), shown, dir);
+                    let _ = poll(view.as_mut());
+                }
+                if heard_at == 2 {
+                    assert_eq!(c.core.words_wanted().len(), 1);
+                    c.core.words_heard(&wanted, &heard(&LINES));
+                    let _ = poll(view.as_mut());
+                }
+                assert_eq!(seen.last().lines, new.lines, "old chart {stood_in}, heard at {heard_at}");
+                assert!(c.core.words_wanted().is_empty());
+                assert_eq!(c.core.lyrics_here(&id).unwrap().lyrics, seen.last(), "and sent to those following");
+            }
+        }
+    }
+
     /// The songs ahead of an open lyrics view are heard too, so their words are there from their first line on.
     #[test]
     fn the_next_songs_words_are_wanted_before_it_plays() {
         let (c, fake, _ear) = setup();
         *fake.metered.lock() = true;
-        let next = on_server(&c, &fake, "next", 0);
+        // Words an earlier model found do not keep the song from being heard.
+        let (next, lyrics, old) = with_old_chart(&c, &fake, "next");
+        let (key, body) = earlier(&next, &lyrics, &old)[0].clone();
+        c.core.cache_put(key, body).unwrap();
         c.core.session.register(vec![Song { id: "now".into(), title: "Now".into(), duration: 45, ..Default::default() }]);
         c.core.session.set(vec![ItemKey::own("now"), next.clone()], Some(0), false, None);
         let mut ahead = pin!(c.lyrics_prefetch());
@@ -516,6 +674,6 @@ mod tests {
         assert!(poll(ahead.as_mut()).is_ready());
         let seen = Arc::new(Seen::default());
         let _ = poll(pin!(c.lyrics_for(next, seen.clone())));
-        assert!(seen.0.lock().iter().all(|p| p.lyrics.word_timed), "with its words from the first");
+        assert!(seen.0.lock().iter().all(|p| p.lyrics.word_timed && p.lyrics.lines != old.lines), "with its words from the first");
     }
 }

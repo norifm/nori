@@ -83,6 +83,16 @@ the times they came with.
 output. The first layers and the letter and syllable scores keep eight bits. A song is heard only while its
 lyrics are shown, or right before it plays with them open, and only once for each version of its lyrics.
 
+For plain lyrics, [the word aligner](../lyrics/src/place/word_starts.rs) reuses the
+letter model's features. It scores alternative starts for each supplied word in context
+and keeps them in order. The three files for starts, releases and syllable cuts total
+238,016 bytes. [Syllable placement](../lyrics/src/place/syllables.rs) also uses a
+60,538-byte pronunciation table and scoring network. The table stores aggregate
+counts for common spellings and letter groups. It records no song IDs or word
+sequences. All models run locally. When the song matches the supplied text,
+the aligner estimates missing word times from the letter path and nearby
+attacks. A mismatched recording keeps the original lyrics.
+
 To check a new file, put the exporter's `letters.weights` and `letters.test.f32` in a folder and compare:
 
 ```sh

@@ -236,6 +236,12 @@ impl LetterModel {
         let mut h = self.features(x);
         let (before, after) = self.blocks.split_at(self.blocks.len() / 2);
         Block::apply_all::<WIDTH>(before, &mut h);
+        // The slow blocks can suppress a brief vocal inside an instrumental.
+        // Keep a compact sample of the local features before adding that context.
+        let local = &h[keep.start * WIDTH..keep.end * WIDTH];
+        out.acoustic.extend(local.as_chunks::<WIDTH>().0.iter().map(|row| {
+            std::array::from_fn(|i| (row[8 * i] * 3.).round() as i8)
+        }));
         let frames = h.len();
         h.resize(frames.next_multiple_of(SLOW * WIDTH), 0.);
         let mut low = self.less.apply(&h);
@@ -253,6 +259,20 @@ impl LetterModel {
         let kept = &mut h[keep.start * WIDTH..keep.end * WIDTH];
         for row in kept.as_chunks_mut::<WIDTH>().0 {
             row.iter_mut().zip(self.gain.iter().zip(&self.shift)).for_each(|(v, (gain, shift))| *v = (*v * gain + shift).max(0.));
+        }
+        // Quantize after the last activation, before projecting it to letters.
+        // Pool by song position so a cut after an odd frame doesn't shift the rest.
+        out.word_features.reserve(keep.len().div_ceil(2));
+        for (i, row) in kept.as_chunks::<WIDTH>().0.iter().enumerate() {
+            let compressed = row.map(|v| (v * 16.).round() as i8);
+            if (out.events.len() + i).is_multiple_of(2) {
+                out.word_features.push(compressed);
+            } else {
+                let first = out.word_features.last_mut().unwrap();
+                for (a, b) in first.iter_mut().zip(compressed) {
+                    *a = a.saturating_add(b);
+                }
+            }
         }
         // Each slow row has room for all four frames of logits, including the final partial group.
         const SCORES: usize = 2 * KINDS + 2;
@@ -311,6 +331,16 @@ impl LetterListener {
         self.spectrum.finish(&mut self.frames);
         while let left @ 1.. = self.frames.len() - self.answered {
             self.read(left.min(PIECE));
+        }
+        self.into_sung()
+    }
+
+    fn into_sung(mut self) -> Sung {
+        // Training repeats the last event to complete an odd pair.
+        if !self.sung.events.len().is_multiple_of(2) {
+            for v in self.sung.word_features.last_mut().unwrap() {
+                *v = v.saturating_add(*v);
+            }
         }
         self.sung
     }
@@ -423,6 +453,11 @@ mod tests {
         let mut all = Sung::default();
         model.run(&frames, 0..n, &mut all);
         assert_eq!((all.letters.len(), all.events.len()), (2 * n, n));
+        assert_eq!(all.acoustic.len(), n);
+        assert!(all.acoustic.iter().flatten().any(|&v| v != 0));
+        assert_eq!(all.word_features.len(), n.div_ceil(2));
+        assert!(all.word_features.iter().flatten().all(|&v| v >= 0));
+        assert!(all.word_features.iter().flatten().any(|&v| v > 0));
         for row in &all.letters {
             let mass: f32 = row.iter().map(|p| p.exp()).sum();
             assert!((mass - 1.0).abs() < 1e-5, "letter probabilities sum to {mass}");

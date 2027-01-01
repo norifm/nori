@@ -155,6 +155,7 @@
     <string name="settings_lyrics_sweep">Resaltado preferido</string>
     <string name="settings_lyrics_lines">Líneas</string>
     <string name="settings_lyrics_word_highlight">Palabras</string>
+    <string name="settings_lyrics_syllables">Sílabas</string>
     <string name="settings_lyrics_size">Tamaño del texto</string>
     <string name="settings_lyrics_size_small">Pequeño</string>
     <string name="settings_lyrics_size_medium">Media</string>

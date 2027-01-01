@@ -4,11 +4,11 @@ name = "nori-beat-model"
 version = "0.0.0"
 edition.workspace = true
 license.workspace = true
-description = "The weights of Nori's own AutoMix models"
+description = "The weights of Nori's AutoMix and lyrics models"
 publish = false
 
 [lib]
 name = "nori_beat_model"
-# Its bytes are checked where they are read (nori-mix's neural tests).
+# The model readers in nori-mix and nori-lyrics test the weights.
 test = false
 doctest = false

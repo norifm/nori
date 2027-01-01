@@ -28,6 +28,11 @@ Whisper (taught Nori's network for the words of lyrics, crates/beat-model: a lar
   Copyright (c) 2022 OpenAI. Radford et al., 2022, https://github.com/openai/whisper.
   MIT (full text: android/app/src/main/assets/licences/MIT.txt)
 
+Sylla-600M v1 (provided vocal activity targets for training Nori's letter model, crates/beat-model.
+  Nori runs its own model and includes no Sylla weights.)
+  Copyright (C) 2026 meowarex. https://huggingface.co/radiant-lyrics/sylla-600m-v1
+  GPL-3.0 (full text in android/app/src/main/assets/licences/GPL-3.0.txt)
+
 Linked into the Rust core (crates/core and the crates under it; every client unless named)
   SQLite — dedicated to the public domain (sqlite-wasm-rs builds it for the web)
   uniffi, with its JNI runtime copied into crates/uniffi-jni-runtime (the Android app) — Mozilla

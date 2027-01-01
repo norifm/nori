@@ -5637,6 +5637,7 @@ dependencies = [
  "futures-util",
  "miniz_oxide 0.9.1",
  "nori-audio",
+ "nori-beat-model",
  "nori-look",
  "nori-mix",
  "nori-model",

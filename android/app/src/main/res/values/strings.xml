@@ -187,6 +187,7 @@
     <string name="settings_lyrics_sweep">Prefer highlighting</string>
     <string name="settings_lyrics_lines">Lines</string>
     <string name="settings_lyrics_word_highlight">Words</string>
+    <string name="settings_lyrics_syllables">Syllables</string>
     <string name="settings_lyrics_size">Text size</string>
     <string name="settings_lyrics_size_small">Small</string>
     <string name="settings_lyrics_size_medium">Medium</string>

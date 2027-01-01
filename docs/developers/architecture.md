@@ -253,18 +253,24 @@ and the first 200 ms of the next.
 With **Sync lyrics automatically** on, `nori-lyrics` checks the timing against
 the voice. A manual adjustment takes precedence. Changing or resetting the
 adjustment updates the planner too. **Prefer highlighting** controls the display and the
-lookup. **Words** keeps looking for word timestamps and falls back to lines.
-**Lines** uses the best timed source and highlights whole lines. Both can use
-automatic timing, and both work with only the source timestamps when it is off.
+lookup. **Syllables** and **Words** keep looking for word timestamps and fall back
+to lines. **Words** joins syllables in the display copy so switching back restores
+their individual times. **Lines** uses the best timed source and highlights whole
+lines. All three use only the source timestamps when automatic timing is off.
 
 While automatic timing is on and a lyrics view is open, `nori-core` (`words.rs`)
 lists the songs it waits for. Once a whole song is on the device, the measurer
 hears it on a thread of the lowest priority and stops when the view closes.
 [A small network](../../crates/beat-model/README.md#the-words-of-a-songs-lyrics) writes down
 the letters it hears, and `nori-lyrics` (`place.rs`) looks for the lyrics in them.
-It adds missing times or corrects an isolated start when nearby word times agree
-and a much stronger word boundary coincides with a syllable onset. The cache
-keeps both corrections and decisions to leave the source alone. In the browser,
+For plain text it checks word starts, endings and syllable boundaries against
+the recording. Once the song and text match, it estimates any remaining word
+starts in order between the confirmed neighbors. These estimates cannot
+confirm a match or establish the timing of a repeated phrase.
+For word-timed lyrics it can correct an isolated start when nearby word times
+agree and a much stronger word boundary coincides with a syllable onset.
+The cache keeps both corrections and decisions to leave the source alone.
+Change the model version in `words.rs` when either decision can change. In the browser,
 the player's worker decodes the song from memory between the audio's turns and
 a second worker does the rest.
 

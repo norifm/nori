@@ -266,8 +266,9 @@ jobs:
         run: |
           (cd packages && rm -f SHA256SUMS* && sha256sum -- * > SHA256SUMS)
           gh release delete nightly --cleanup-tag --yes || true
+          # Every client shows these notes in its update banner, so they have to be true on all of them.
           gh release create nightly packages/* --prerelease --target "$GITHUB_SHA" --title "nori $VERSION" \
-            --notes "Master at ${GITHUB_SHA::7}, untested. The APK installs beside nori as \"nori nightly\"."
+            --notes "Master at ${GITHUB_SHA::7}, untested. Some builds install beside nori as \"nori nightly\"."
   first:
     timeout-minutes: 10
     needs: stamp

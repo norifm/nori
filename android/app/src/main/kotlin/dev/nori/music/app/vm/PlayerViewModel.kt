@@ -167,8 +167,10 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     ) { (_, core), timing -> core to timing }.flatMapLatest { (core, timing) ->
         val profile = followedLyrics?.takeIf { it.owner.get() === core && it.timing == timing }
             ?: ProfileLyrics(core, timing).also { followedLyrics = it }
-        profile.updates.follow(lyricsFound(profile)).map { LyricsDisplay(it, profile::edit) }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LyricsDisplay(LyricsNow.NoSong) { _, _ -> })
+        profile.updates.follow(lyricsFound(profile)).displayed(
+            nori.settings.effective.map { it.lyricsSweep && !it.lyricsSyllables }, profile::edit,
+        ) { logged("whole words") { dev.nori.music.ffi.lyrics.wholeWords(it) } }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LyricsDisplay(LyricsNow.NoSong, { _, _ -> }))
 
     /** The profile the lyrics view opened in, which hears of its end even if another is in use by then. */
     private var lyricsIn: dev.nori.music.ffi.Client? = null

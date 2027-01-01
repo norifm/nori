@@ -432,6 +432,7 @@ const DATA: &[Entry] = &[
         MIT,
     ),
     entry(EVERY, &[], "Whisper", "Teaching Nori's own network to hear where the words of lyrics are sung", "Copyright (c) 2022 OpenAI", "MIT", MIT),
+    entry(EVERY, &[], "Sylla-600M v1", "Teaching Nori's letter model when someone is singing", "Copyright (C) 2026 meowarex", "GPL-3.0", Some("GPL-3.0")),
 ];
 
 fn credits(client: CreditClient, group: &[Entry]) -> Vec<Credit> {

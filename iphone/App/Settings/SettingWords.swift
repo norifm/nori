@@ -248,7 +248,7 @@ enum SettingWords {
         switch name {
         case "crossfadeSec": return value == "0" ? L("Off") : LF("%@ s", value)
         case "castVolumeStep": return "\(value)%"
-        case "lyricsSweep": return value == "true" ? L("Words") : L("Lines")
+        case "lyricsSweep": return value == "syllables" ? L("Syllables") : value == "true" ? L("Words") : L("Lines")
         case "lyricsSize": return [L("Small"), L("Medium"), L("Large")][safe: Int(value) ?? 9] ?? value
         case "wifi", "mobile", "download":
             let parts = value.split(separator: ":", maxSplits: 1).map(String.init), rate = Int(parts.first ?? "") ?? 0

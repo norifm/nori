@@ -2268,13 +2268,19 @@ fn setting_line(line: &SLine<'_>, across: Option<usize>, w: usize, t: &Theme) ->
     }
     // A few options, all on view: the chosen one (a flags row's, those on) in ink, underlined; on a
     // selected flags row the cursor's option in brackets.
+    const TITLE_WIDTH: usize = 23;
     let (chips, cursor): (Option<Vec<(&str, bool)>>, _) = match row {
-        settings_view::Row::Choice { options, shown, chips: true, .. } => (Some(options.iter().map(|o| (o.0.as_str(), o.0 == *shown)).collect()), None),
+        // Fall back to the selected value when the row would clip the last option.
+        settings_view::Row::Choice { options, shown, chips: true, .. }
+            if 4 + TITLE_WIDTH + options.iter().map(|o| o.0.width() + 3).sum::<usize>() <= w =>
+        {
+            (Some(options.iter().map(|o| (o.0.as_str(), o.0 == *shown)).collect()), None)
+        }
         settings_view::Row::Flags { options, lit, .. } => (Some(options.iter().zip(lit).map(|(o, on)| (o.0.as_str(), *on)).collect()), across),
         _ => (None, None),
     };
     if let Some(chips) = chips {
-        let mut spans = vec![Span::styled(format!("    {}", pad(&title, 23)), text_style)];
+        let mut spans = vec![Span::styled(format!("    {}", pad(&title, TITLE_WIDTH)), text_style)];
         for (at, (label, on)) in chips.into_iter().enumerate() {
             let style = if on && live { bold().fg(t.ink).add_modifier(Modifier::UNDERLINED) } else { t.dim() };
             let (open, close) = if cursor == Some(at) { ("[", "]") } else { (" ", " ") };

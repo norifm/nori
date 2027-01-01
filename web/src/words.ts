@@ -829,7 +829,7 @@ export const W = localized({
     headphoneSound: { OFF: "Off", NATURAL: "Natural", WIDE: "Wide" },
     theme: { SYSTEM: "System", LIGHT: "Day", DARK: "Night", MIDNIGHT: "Midnight" },
     language: { SYSTEM: "System", ENGLISH: "English", SPANISH: "Español", POLISH: "Polski", CHINESE_SIMPLIFIED: "简体中文", CHINESE_TRADITIONAL: "繁體中文" },
-    lyricsSweep: { FALSE: "Lines", TRUE: "Words" },
+    lyricsSweep: { FALSE: "Lines", TRUE: "Words", SYLLABLES: "Syllables" },
     motion: { FULL: "Full", REDUCED: "Reduced", EINK: "E-ink" },
   } as Record<string, Record<string, string>>,
   choice: (name: string, v: string) => {
