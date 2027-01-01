@@ -4,10 +4,19 @@ inputs:
   target:
     description: Platform and architecture being built
     required: true
+  toolchain:
+    description: Identity of the compiler and SDK when building inside a sandbox
+    default: ''
+  cold:
+    description: Build from scratch and seed a fresh archive
+    default: 'false'
 outputs:
   save:
     description: Whether this job is building today's first copy from the workflow's master commit
     value: ${{ steps.restore.outputs.save }}
+  restored:
+    description: Whether an earlier build's archive was downloaded
+    value: ${{ steps.download.outcome == 'success' }}
 runs:
   using: composite
   steps:
@@ -17,11 +26,14 @@ runs:
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
+        TOOLCHAIN: ${{ inputs.toolchain }}
       run: |
-        prefix="cargo-dist-$TARGET-$RUNNER_OS-$RUNNER_ARCH-$(rustc -vV | sha256sum | cut -c1-16)"
+        if [[ -z "$TOOLCHAIN" ]]; then TOOLCHAIN=$(rustc -vV | sha256sum | cut -c1-16); fi
+        prefix="cargo-dist-$TARGET-$RUNNER_OS-$RUNNER_ARCH-$TOOLCHAIN"
         echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
         echo "NORI_DIST_KEY=$prefix-$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
     - id: ref
+      if: inputs.cold != 'true'
       uses: actions/cache/restore@v6
       with:
         path: ${{ runner.temp }}/nori-dist-ref

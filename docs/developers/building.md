@@ -996,8 +996,10 @@ To build this checkout, rather than the tag the manifest names, and check the re
 tools/flatpak-source-build.sh ~/nori-flatpak   # keep the folder and the next build reuses its downloads
 ```
 
-The **Flatpak source build** workflow runs the same script weekly and on pull requests that change the
-packaging.
+The **Flatpak source build** workflow builds from scratch every week. Pull requests that change
+the packaging can reuse compiled Rust and C++ outputs when the manifest and installed SDKs match.
+The archive lives in Actions artifacts. As with release builds, the cache holds only its location.
+On a miss, the PR builds from source and can reuse its own archive on later pushes.
 
 ### Nix flake
 

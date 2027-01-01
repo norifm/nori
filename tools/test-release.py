@@ -196,11 +196,33 @@ class Release(unittest.TestCase):
         (unit / "libdep.rlib").write_bytes(b"dependency")
         binary = target / "dist/nori-cli"
         binary.write_bytes(b"old executable")
+        gtk = target / "dist/nori-gtk"
+        gtk.write_bytes(b"old helper")
+        gtk_unit = target / "dist/build/nori-gtk/1234"
+        gtk_unit.mkdir(parents=True)
+        (gtk_unit / "nori-gtk").hardlink_to(gtk)
+        skia = target / "dist/build/skia-bindings/1234/out/skia"
+        skia.mkdir(parents=True)
+        (skia / "libskia.a").write_bytes(b"Skia")
+        (skia / "scratch.o").write_bytes(b"object")
         cache("save")
         shutil.rmtree(target)
         cache("restore")
         self.assertEqual((unit / "libdep.rlib").read_bytes(), b"dependency")
         self.assertFalse(binary.exists())
+        self.assertFalse(gtk.exists())
+        self.assertFalse(gtk_unit.exists())
+        self.assertEqual((skia / "libskia.a").read_bytes(), b"Skia")
+        self.assertFalse((skia / "scratch.o").exists())
+
+        env["NORI_FLATPAK_CACHE"] = "1"
+        binary.write_bytes(b"flatpak client")
+        (unit / "fingerprint/lib-dep").touch()
+        os.utime(Path(env["RUNNER_TEMP"]) / "nori-dist-restored", (1, 1))
+        cache("save")
+        shutil.rmtree(target)
+        cache("restore")
+        self.assertEqual(binary.read_bytes(), b"flatpak client")
 
         shutil.rmtree(target)
         bundle = Path(env["RUNNER_TEMP"]) / "nori-dist"

@@ -8,13 +8,17 @@ on:
   pull_request:
     paths:
       - .github/workflows/flatpak.yml
+      - .github/actions/dist-cache*/action.yml
       - crates/gtk/**
       - packaging/flatpak/fm.nori.nori.yml
       - packaging/linux/**
       - tools/flatpak.py
+      - tools/flatpak-source-build.sh
+      - tools/host-release/dist-cache.sh
       - vendor/i-slint-renderer-skia/**
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: flatpak-${{ github.ref }}
   cancel-in-progress: true
@@ -40,5 +44,44 @@ jobs:
           flatpak install --user -y --noninteractive flathub org.flatpak.Builder
       - name: Lint
         run: python3 tools/flatpak.py --lint
+      - name: Install the manifest's SDK and identify the build tools
+        id: sdk
+        run: |
+          work="$RUNNER_TEMP/flatpak"
+          mkdir -p "$work/state"
+          # Even a dependency-only install creates a disabled ccache. Keep it out of the build state.
+          dbus-run-session -- flatpak run --user --filesystem="$work" --filesystem="$PWD:ro" org.flatpak.Builder \
+            --user --install-deps-from=flathub --install-deps-only --state-dir="$work/deps" \
+            "$work/build" packaging/flatpak/fm.nori.nori.yml
+          # The host rustc is unrelated to the compiler, system headers and Skia sources inside the sandbox.
+          {
+            cat packaging/flatpak/fm.nori.nori.yml
+            flatpak list --user --runtime --columns=ref,active | grep -E '^org\.(gnome\.Sdk/|freedesktop\.Sdk\.Extension\.)' | sort
+          } | sha256sum | cut -c1-16 | sed 's/^/id=/' >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/dist-cache
+        id: dist
+        with:
+          target: flatpak
+          toolchain: ${{ steps.sdk.outputs.id }}
+          # A scheduled run must still prove the entire recipe builds with no prior outputs.
+          cold: ${{ github.event_name == 'schedule' }}
       - name: Build
-        run: dbus-run-session -- tools/flatpak-source-build.sh "$RUNNER_TEMP/flatpak"
+        run: |
+          work="$RUNNER_TEMP/flatpak"
+          # Keep GN's C++ objects beside the Rust units in the same archive.
+          if [[ -d target ]]; then
+            if [[ -d target/ccache ]]; then mv target/ccache "$work/state/"; fi
+            mkdir -p "$work/state/ccache"
+            mv target "$work/state/ccache/nori-target"
+          fi
+          dbus-run-session -- tools/flatpak-source-build.sh "$work" --ci
+          mv "$work/state/ccache/nori-target" target
+          mv "$work/state/ccache" target/ccache
+      # Keep the weekly master build available to PRs. A cold PR can seed its own isolated ref for later pushes.
+      - uses: ./.github/actions/dist-cache-save
+        if: steps.dist.outputs.save == 'true' || (github.event_name == 'pull_request' && steps.dist.outputs.restored != 'true')
+        continue-on-error: true
+        env:
+          NORI_FLATPAK_CACHE: '1'
+        with:
+          retention-days: ${{ github.event_name == 'pull_request' && 3 || 10 }}
