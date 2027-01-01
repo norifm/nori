@@ -34,6 +34,9 @@ def workspace_crate(spec):
     cargo_toml_env_vars(name = "cargo_env", src = "Cargo.toml", workspace = "//:Cargo.toml")
     features = _features(spec)
     data = [":resources"] + spec["resources"] + (["//:desktop_fonts"] if spec["name"] == "nori-desktop" else [])
+    # Wasmtime and the plugin SDK read the same WIT package during macro expansion.
+    if spec["name"] in ["nori-plugin-bindings", "nori-plugin-sdk"]:
+        data += ["//:plugin_wit"]
     sources = native.glob(["src/**/*.rs"])
     build_script = next_target(spec, "custom-build")
     if build_script:
@@ -41,7 +44,7 @@ def workspace_crate(spec):
         cargo_build_script(
             name = "raw_build_script" if normalized else "build_script",
             crate_root = build_script["root"],
-            srcs = [build_script["root"]],
+            srcs = native.glob(["*.rs", build_script["root"]]),
             edition = spec["edition"],
             pkg_name = spec["name"],
             version = spec["version"],
@@ -49,7 +52,7 @@ def workspace_crate(spec):
             rustc_env_files = [":cargo_env"],
             build_script_env_files = [":cargo_env"],
             build_script_env = select({"//tools/bazel:" + profile: {"CARGO_CFG_FEATURE": ",".join(values)} for profile, values in spec["features"].items()}),
-            data = [":files"] + (["//:workspace_sources"] if spec["name"] == "nori-android" else []) + (["//:desktop_fonts"] if spec["name"] == "nori-desktop" else []),
+            data = [":files"] + (["//:plugin_wit"] if spec["name"] == "nori-plugin-sdk" else []) + (["//:workspace_sources"] if spec["name"] == "nori-android" else []) + (["//:desktop_fonts"] if spec["name"] == "nori-desktop" else []),
             deps = _registry(spec, "build") + _local(spec, "build"),
             proc_macro_deps = _registry(spec, "build", True) + _local(spec, "build", True),
         )
@@ -100,7 +103,7 @@ def workspace_crate(spec):
             name = target["name"],
             crate_root = target["root"],
             crate_name = target["name"].replace("-", "_"),
-            srcs = native.glob(["tests/**/*.rs"]),
+            srcs = native.glob(["tests/**/*.rs", target["root"]]),
             edition = spec["edition"],
             rustc_env = {"CARGO_MANIFEST_DIR": native.package_name()},
             rustc_env_files = [":cargo_env"],

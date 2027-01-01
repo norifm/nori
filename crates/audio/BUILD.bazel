@@ -1,0 +1,23 @@
+# Generated from Cargo manifests by tools/bazel/generate.py.
+load("//tools/bazel:workspace.bzl", "workspace_crate")
+
+workspace_crate({'name': 'nori-audio',
+ 'edition': '2021',
+ 'version': '1.4.0-beta.5',
+ 'targets': [{'name': 'nori_audio', 'kind': 'lib', 'root': 'src/lib.rs', 'test': True}],
+ 'features': {'tests': ['default', 'neural-beats', 'serde', 'std'],
+              'desktop': ['default', 'neural-beats', 'serde', 'std'],
+              'desktop-tests': ['default', 'neural-beats', 'serde', 'std']},
+ 'local': [],
+ 'registry': [{'label': '@crates//:libm-0.2.16',
+               'kind': 'normal',
+               'macro': False,
+               'systems': ['macos', 'linux', 'android', 'ios', 'windows'],
+               'profiles': ['tests', 'desktop', 'desktop-tests']},
+              {'label': '@crates//:serde-1.0.230',
+               'kind': 'normal',
+               'macro': False,
+               'systems': ['macos', 'linux', 'android', 'ios', 'windows'],
+               'profiles': ['tests', 'desktop', 'desktop-tests']}],
+ 'resources': [],
+ 'aliases': {}})

@@ -50,11 +50,9 @@ rust_library(
         "@crates__pin-weak-1.1.0//:pin_weak",
         "@crates__raw-window-handle-0.6.2//:raw_window_handle",
         "@crates__scoped-tls-hkt-0.1.5//:scoped_tls_hkt",
-        "@crates__skia-safe-0.157.0//:skia_safe",
-        "@crates__spin_on-0.1.1//:spin_on",
+        "@crates__skia-safe-0.158.0//:skia_safe",
         "@crates__unicode-segmentation-1.14.0//:unicode_segmentation",
         "@crates__vtable-0.5.1//:vtable",
-        "@crates__wgpu-30.0.2//:wgpu",
     ] + select({
         "@rules_rust//rust/platform:aarch64-apple-darwin": [
             "@crates__glutin-0.32.3//:glutin",  # cfg(any(not(target_vendor = "apple"), target_os = "macos"))
@@ -65,8 +63,9 @@ rust_library(
             "@crates__objc2-metal-0.3.2//:objc2_metal",  # cfg(target_vendor = "apple")
             "@crates__objc2-quartz-core-0.3.2//:objc2_quartz_core",  # cfg(target_vendor = "apple")
             "@crates__read-fonts-0.41.0//:read_fonts",  # cfg(target_vendor = "apple")
+            "@crates__spin_on-0.1.1//:spin_on",  # aarch64-apple-darwin
+            "@crates__wgpu-30.0.2//:wgpu",  # aarch64-apple-darwin
             "@crates__wgpu-hal-30.0.2//:wgpu_hal",  # aarch64-apple-darwin
-            "@crates__write-fonts-0.50.0//:write_fonts",  # cfg(target_vendor = "apple")
         ],
         "@rules_rust//rust/platform:aarch64-unknown-linux-gnu": [
             "@crates__glutin-0.32.3//:glutin",  # cfg(any(not(target_vendor = "apple"), target_os = "macos"))
@@ -80,8 +79,9 @@ rust_library(
             "@crates__objc2-metal-0.3.2//:objc2_metal",  # cfg(target_vendor = "apple")
             "@crates__objc2-quartz-core-0.3.2//:objc2_quartz_core",  # cfg(target_vendor = "apple")
             "@crates__read-fonts-0.41.0//:read_fonts",  # cfg(target_vendor = "apple")
+            "@crates__spin_on-0.1.1//:spin_on",  # x86_64-apple-darwin
+            "@crates__wgpu-30.0.2//:wgpu",  # x86_64-apple-darwin
             "@crates__wgpu-hal-30.0.2//:wgpu_hal",  # x86_64-apple-darwin
-            "@crates__write-fonts-0.50.0//:write_fonts",  # cfg(target_vendor = "apple")
         ],
         "@rules_rust//rust/platform:x86_64-unknown-linux-gnu": [
             "@crates__glutin-0.32.3//:glutin",  # cfg(any(not(target_vendor = "apple"), target_os = "macos"))
@@ -93,16 +93,14 @@ rust_library(
     ],
     aliases = select({
         "@rules_rust//rust/platform:aarch64-apple-darwin": {
-            "@crates__wgpu-30.0.2//:wgpu": "wgpu_30",
+            "@crates__wgpu-30.0.2//:wgpu": "wgpu_30",  # aarch64-apple-darwin
             "@crates__wgpu-hal-30.0.2//:wgpu_hal": "wgpu_hal_30",  # aarch64-apple-darwin
         },
         "@rules_rust//rust/platform:x86_64-apple-darwin": {
-            "@crates__wgpu-30.0.2//:wgpu": "wgpu_30",
+            "@crates__wgpu-30.0.2//:wgpu": "wgpu_30",  # x86_64-apple-darwin
             "@crates__wgpu-hal-30.0.2//:wgpu_hal": "wgpu_hal_30",  # x86_64-apple-darwin
         },
-        "//conditions:default": {
-            "@crates__wgpu-30.0.2//:wgpu": "wgpu_30",
-        },
+        "//conditions:default": {},
     }),
     compile_data = glob(
         allow_empty = True,
@@ -116,10 +114,17 @@ rust_library(
             "WORKSPACE.bazel",
         ],
     ),
-    crate_features = [
-        "unstable-wgpu-30",
-        "wgpu-30",
-    ],
+    crate_features = select({
+        "@rules_rust//rust/platform:aarch64-apple-darwin": [
+            "unstable-wgpu-30",  # aarch64-apple-darwin
+            "wgpu-30",  # aarch64-apple-darwin
+        ],
+        "@rules_rust//rust/platform:x86_64-apple-darwin": [
+            "unstable-wgpu-30",  # x86_64-apple-darwin
+            "wgpu-30",  # x86_64-apple-darwin
+        ],
+        "//conditions:default": [],
+    }),
     crate_root = "lib.rs",
     edition = "2024",
     rustc_env = {
@@ -181,10 +186,17 @@ cargo_build_script(
             "WORKSPACE.bazel",
         ],
     ),
-    crate_features = [
-        "unstable-wgpu-30",
-        "wgpu-30",
-    ],
+    crate_features = select({
+        "@rules_rust//rust/platform:aarch64-apple-darwin": [
+            "unstable-wgpu-30",  # aarch64-apple-darwin
+            "wgpu-30",  # aarch64-apple-darwin
+        ],
+        "@rules_rust//rust/platform:x86_64-apple-darwin": [
+            "unstable-wgpu-30",  # x86_64-apple-darwin
+            "wgpu-30",  # x86_64-apple-darwin
+        ],
+        "//conditions:default": [],
+    }),
     crate_name = "build_script_build",
     crate_root = "build.rs",
     data = glob(

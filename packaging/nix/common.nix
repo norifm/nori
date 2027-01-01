@@ -31,6 +31,7 @@ in
 {
   version = cargoToml.workspace.package.version;
   inherit sources;
+  inherit ((builtins.fromTOML (builtins.readFile ../../.cargo/config.toml)).env) LIBSQLITE3_FLAGS;
 
   # Only what Cargo and the desktop/CLI crates read at build or install time.
   # Excludes .cargo/config.toml (which sets rustc-wrapper = "sccache") and unrelated clients.

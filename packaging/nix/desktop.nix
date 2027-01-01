@@ -121,6 +121,7 @@ rustPlatform.buildRustPackage {
   passthru = lib.optionalAttrs stdenv.hostPlatform.isLinux { inherit skia; };
 
   env = {
+    inherit (common) LIBSQLITE3_FLAGS;
     RUSTC_WRAPPER = "";
     CARGO_INCREMENTAL = "0";
   }
