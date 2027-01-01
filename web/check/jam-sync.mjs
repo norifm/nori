@@ -134,8 +134,8 @@ const parts = [];
 const part = (name, settleS = 0, stops = 0) => (step(name), parts.push({ name, at: wall(), settleS, stops }));
 part("before", 4);
 if (scene === "mix") {
-  // The host's own change of song.
-  const started = await until(host, async () => (await window.now()).mixing).then(() => true, () => false);
+  // The 100-second fixture can mix on its last hit, 40 seconds after the seek.
+  const started = await until(host, async () => (await window.now()).mixing, undefined, 45000).then(() => true, () => false);
   expect(started, "the host started mixing");
   part("mix");
   const finished = await until(host, async () => { const n = await window.now(); return n.index === 1 && !n.mixing; }, undefined, 25000).then(() => true, () => false);

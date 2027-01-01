@@ -323,7 +323,13 @@ await page.evaluate(async (id, entries, path, data) => {
   await window.ask("local_files", id, files);
 }, other, otherFiles, copy, copyBytes.toString("base64"));
 await ask("sync_index").catch(() => {});
-const songs = (await read({ kind: "songs", sort: "TITLE", offset: 0 })).songs ?? [];
+// A seeded server can put the matching recording beyond the first page.
+const songs = [];
+for (;;) {
+  const page = await read({ kind: "songs", sort: "TITLE", offset: songs.length });
+  songs.push(...page.songs);
+  if (page.exhausted || !page.songs.length) break;
+}
 const titlesOf = (member) => songs.filter((s) => s.source === member).map((s) => s.title).sort();
 const ownTitles = titlesOf(open.id);
 const otherTitles = titlesOf(other);

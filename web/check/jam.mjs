@@ -375,7 +375,8 @@ if (embedded || !only || only.includes("jam")) {
     // The host is told wherever it is in the app, and lets the guest in from there.
     const knock = await host.waitForFunction(() => document.querySelector("#jam-call")?.innerText.trim(), { timeout: 15000 }).then((t) => t.jsonValue(), () => null);
     expect(/ wants to join/.test(knock ?? ""), `the host is told who knocks (${knock})`);
-    await host.locator("#jam-call .solid").click();
+    // Rust ignores a second tap on the previous request for the first 400 ms (CALL_NEW_US).
+    await host.locator("#jam-call .solid").click({ delay: 400 });
     await until(guest, () => !document.querySelector(".library-wait") && !!document.querySelector("section[data-row] .shelf-cards"), null, 30000).catch(() => {});
     expect(await guest.evaluate(() => !document.querySelector(".library-wait") && !!document.querySelector("section[data-row] .shelf-cards")), "the guest's Home fills once the host lets it in");
 
