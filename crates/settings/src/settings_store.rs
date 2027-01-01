@@ -401,12 +401,12 @@ impl SettingsStore {
         if !prefs.profile_per_output {
             return Ok(prefs);
         }
-        let Some(name) = self.app_value(PLAYING_PROFILE)? else { return Ok(prefs) };
-        // Deleting the playing profile leaves its sound active until the next output change.
-        // The fallback still belongs to the speaker, even if there is no profile to update.
-        if let Some(profile) = sound_profiles.iter_mut().find(|p| p.name == name) {
-            profile.json = crate::settings::sound_json(&prefs.sound());
+        if let Some(name) = self.app_value(PLAYING_PROFILE)? {
+            if let Some(profile) = sound_profiles.iter_mut().find(|p| p.name == name) {
+                profile.json = crate::settings::sound_json(&prefs.sound());
+            }
         }
+        // Deleting the playing profile clears its name but leaves the speaker sound set aside.
         let loose = self.app_value(LOOSE_SOUND)?;
         Ok(match loose.as_deref().and_then(crate::settings::sound_from) {
             Some(sound) => prefs.with_sound(sound),

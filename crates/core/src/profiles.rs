@@ -262,7 +262,7 @@ impl Core {
         let unbind = || -> Result<(), CoreError> {
             self.profile_bind(output.clone(), None)?;
             if created && self.profiles()?.iter().any(|p| p.name == curve && p.outputs.is_empty()) {
-                self.profile_delete(curve.clone())?;
+                self.delete_sound_profile(&curve)?;
             }
             Ok(())
         };
@@ -433,6 +433,17 @@ impl Core {
         }
         self.set_loose(step.loose);
         step.effect
+    }
+
+    // Called with output_change held. A new profile with the same name must not inherit
+    // live edits. Keep the unbound sound until the next output change.
+    pub(super) fn delete_sound_profile(&self, name: &str) -> Result<(), CoreError> {
+        let mut c = self.db.lock();
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM profiles WHERE name=?1", [name])?;
+        tx.execute("DELETE FROM app_kv WHERE key=?1 AND value=?2", [PLAYING, name])?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn kv(&self, key: &str) -> Option<String> {
@@ -769,6 +780,36 @@ pub(crate) mod tests {
         settings.restore(&backup.values, &backup.sound_profiles, |_| Vec::new()).unwrap();
         assert_eq!(arrive(&c, SPEAKER), speaker);
         assert_eq!(arrive(&c, HEADPHONES), SoundSettings { eq_preamp_db: Some(-2.0), ..warm });
+    }
+
+    #[test]
+    fn restore_does_not_save_edits_into_a_pending_or_recreated_profile() {
+        const HEADPHONES: &str = "Bluetooth: Buds";
+        let dir = nori_testdir::TempDir::new("profile-restore-ownership");
+        let path = dir.join("nori.db").display().to_string();
+        let c = Core::new(path.clone(), "t".into(), Default::default()).unwrap();
+        let settings = &c.session.settings;
+        settings.put(StoredPrefs { profile_per_output: true, ..settings.open(&path).unwrap() });
+        let speaker = arrive(&c, SPEAKER);
+        let backup = settings.backed_up_profiles().unwrap();
+        let restore = || settings.restore(&backup.values, &backup.sound_profiles, |_| Vec::new()).unwrap();
+
+        let warm = SoundSettings { eq_enabled: true, eq_preamp_db: Some(-4.0), ..speaker.clone() };
+        c.profile_save(SoundProfile { name: "Warm".into(), json: sound_json(&warm), outputs: vec![HEADPHONES.into()] }).unwrap();
+        // Android has received the device step but hasn't applied it yet.
+        assert_eq!(c.device_arrive(HEADPHONES.into()).apply, Some(warm.clone()));
+        restore();
+        assert_eq!(arrive(&c, HEADPHONES), warm);
+
+        c.profile_delete("Warm".into()).unwrap();
+        c.profile_save_sound("Warm".into(), warm.clone()).unwrap();
+        settings.edit_level(settings::EqLevel::Preamp, -2.0).unwrap();
+        let during = settings.backed_up_profiles().unwrap();
+        assert_eq!(crate::settings_store::backed_prefs(&during.values).sound(), speaker);
+        assert_eq!(sound_from(&during.sound_profiles[0].json).unwrap(), warm);
+        restore();
+        assert_eq!(arrive(&c, SPEAKER), speaker);
+        assert_eq!(sound_from(&c.profiles().unwrap()[0].json).unwrap(), warm);
     }
 
     #[cfg(feature = "plugins")]
