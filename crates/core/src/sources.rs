@@ -1488,8 +1488,8 @@ impl Client {
         // before playlist_move_write turns it into the requested new order.
         let edit = if local { None } else { change.edit() };
         let edited = match edit {
-            Some((edit, _)) if c.core.provider().queues_writes() => {
-                c.playlist_row(&playlist.id, edit).await?;
+            Some((edit, shown)) if c.core.provider().queues_writes() => {
+                c.playlist_row(&playlist.id, edit, shown).await?;
                 true
             }
             Some((edit, shown)) => {

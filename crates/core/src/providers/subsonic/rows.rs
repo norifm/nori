@@ -23,6 +23,10 @@ pub(crate) struct RowEdit {
     /// Which of the song's rows, and how many it had then.
     nth: u32,
     of: u32,
+    /// The page the user edited can have fewer copies than the server at send time.
+    /// Only the preview may remove from this older order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removal_page: Option<u64>,
     /// Where a move puts it; None: taken out.
     to: Option<Place>,
 }
@@ -62,7 +66,7 @@ impl RowEdit {
             others.remove(from);
             Place { after: (at as usize).checked_sub(1).map(|before| nth(&others, before)), at, sent_order: None }
         });
-        Some(RowEdit { song, nth: n, of, to })
+        Some(RowEdit { song, nth: n, of, removal_page: None, to })
     }
 
     /// Another device may have added a copy since the page was opened. After a lost
@@ -95,6 +99,16 @@ impl RowEdit {
             }
         }
         Ok(self.locate(ids))
+    }
+
+    fn preview(&self, ids: &[String]) -> Option<(u32, Option<u32>)> {
+        self.within(ids).or_else(|| {
+            let page = self.removal_page?;
+            if self.to.is_some() || PlaylistRow::order(ids.iter().map(String::as_str)) != page {
+                return None;
+            }
+            Some((row_of(ids, &self.song, self.nth)? as u32, None))
+        })
     }
 
     pub(crate) fn within(&self, ids: &[String]) -> Option<(u32, Option<u32>)> {
@@ -161,7 +175,7 @@ impl Core {
         let waiting = self.rows_waiting(id);
         for edit in &waiting {
             let ids: Vec<String> = rows.iter().map(|r| song(r).to_string()).collect();
-            if let Some((from, to)) = edit.within(&ids) {
+            if let Some((from, to)) = edit.preview(&ids) {
                 let row = rows.remove(from as usize);
                 if let Some(to) = to {
                     rows.insert(to as usize, row);
@@ -181,7 +195,10 @@ pub(crate) fn parsed(params: &[(String, String)]) -> Option<(String, RowEdit)> {
 impl Client {
     /// Changes one row of server playlist `id`, or queues the change (reported as success) while the server
     /// can't be reached. One at a time: the next is worked out against the list this one leaves.
-    pub(crate) async fn playlist_row(&self, id: &str, edit: RowEdit) -> NetResult<()> {
+    pub(crate) async fn playlist_row(&self, id: &str, mut edit: RowEdit, shown: &[String]) -> NetResult<()> {
+        if edit.to.is_none() {
+            edit.removal_page = Some(PlaylistRow::order(shown.iter().map(String::as_str)));
+        }
         let _one = self.row_edits.lock().await;
         self.row_changed(id, &edit).await?;
         self.rows_written(id)
@@ -479,21 +496,34 @@ mod tests {
 
     #[test]
     fn a_lost_removal_reply_preserves_a_copy_added_before_the_request() {
-        for (now, writes) in [("ba", 1), ("aba", 2)] {
-            let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
-            fake.answer(&list("aba"));
-            fake.fail(FailureKind::Timeout);
-            take_out(&c, "ab", 0);
-            assert_eq!(c.unsent().unwrap().waiting, 1);
-            let mut preview = ids(now);
-            assert!(c.core.rows_edited("p", &mut preview, String::as_str));
-            assert_eq!(preview, ids("ba"));
+        for queued in [false, true] {
+            for (now, writes) in [("ba", 1), ("aba", 2)] {
+                let (c, fake) = client(NetProfile { url: "h".into(), ..Default::default() });
+                fake.answer(&list("ab"));
+                block(c.read_each(Read::PlaylistById { id: "p".into() }, |_| {})).unwrap();
+                if queued {
+                    fake.fail(FailureKind::Connect);
+                }
+                fake.answer(&list("aba"));
+                fake.fail(FailureKind::Timeout);
+                take_out(&c, "ab", 0);
+                if queued {
+                    block(c.flush_pending()).unwrap();
+                }
+                assert_eq!(c.unsent().unwrap().waiting, 1);
+                *fake.offline.lock() = true;
+                assert_eq!(shown(&c), "b", "the cached page still reflects the removal");
+                *fake.offline.lock() = false;
+                let mut preview = ids(now);
+                assert!(c.core.rows_edited("p", &mut preview, String::as_str));
+                assert_eq!(preview, ids("ba"));
 
-            fake.answer(&list(now));
-            fake.answer(OK);
-            block(c.flush_pending()).unwrap();
-            assert_eq!(wrote(&fake), vec!["songIndexToRemove=0"; writes]);
-            assert!(!c.core.pending_any().unwrap());
+                fake.answer(&list(now));
+                fake.answer(OK);
+                block(c.flush_pending()).unwrap();
+                assert_eq!(wrote(&fake), vec!["songIndexToRemove=0"; writes]);
+                assert!(!c.core.pending_any().unwrap());
+            }
         }
     }
 
