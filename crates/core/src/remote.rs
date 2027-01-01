@@ -3281,6 +3281,10 @@ impl RemoteRoom for GroupRoom {
         if let Some(r) = self.0.upgrade() {
             let peers = {
                 let i = r.inner.lock();
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(door) = &i.door {
+                    door.rename(r.my_name());
+                }
                 i.peers.iter().filter(|p| p.since.is_some())
                     .filter(|p| targets == LanTargets::Everyone || !i.routes.contains_key(&p.member.id))
                     .map(|p| (p.member.id.clone(), p.base())).collect::<Vec<_>>()
@@ -6193,7 +6197,7 @@ impl Remote {
             }
             let mut commands = Vec::new();
             let mut returned = Vec::new();
-            let (from, base, first) = {
+            let (from, base, greet) = {
                 let mut i = self.inner.lock();
                 // A picker can close and reopen while the previous poll is on the wire.
                 let Some(p) = i.peers.iter_mut().find(|p| p.poller == Some(poller)) else { return };
@@ -6209,12 +6213,18 @@ impl Remote {
                     self.shown.changed();
                     return;
                 };
-                let first = p.since.replace(a.seq).is_none();
+                let mut greet = p.since.replace(a.seq).is_none();
                 if let Some((t2, t3)) = a.timing_us {
                     p.clock.add(clock::Exchange { t1: sent, t2, t3, t4: received });
                 }
                 let mut played = false;
                 if let Some(m) = a.rooms.into_iter().flat_map(|r| r.members).next() {
+                    // The serving device may not be polling us. Exchange the stamped names
+                    // again when its poll answer changes, even with no playback changes.
+                    if m.name != p.member.name {
+                        p.member.name = m.name;
+                        greet = true;
+                    }
                     if m.state != p.member.state {
                         p.received = received;
                         if let Some(library) = m.state.as_ref().filter(|s| !s.library.is_empty() && p.member.state.as_ref().is_none_or(|old| old.library.is_empty())) {
@@ -6235,11 +6245,11 @@ impl Remote {
                 }
                 commands.extend(a.events.into_iter().filter_map(|e| heard(&mut i, &from, e.body, received)));
                 returned.retain(|source| i.catalogs.owner(source).is_none());
-                (from, base, first)
+                (from, base, greet)
             };
             self.catalogs_returned(&returned);
             self.library_ready.notify();
-            if first {
+            if greet {
                 self.sync_through(from.clone(), base.clone());
             }
             for (id, op, jam) in commands {
