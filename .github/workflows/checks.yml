@@ -109,8 +109,6 @@ jobs:
         run: |
           rustup update stable --no-self-update
           rustup default stable
-          # The plugin host tests build their fixture for wasm32-wasip2.
-          rustup target add wasm32-wasip2
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -119,19 +117,6 @@ jobs:
           parallel: true
           packages: checks
       - wait: rust
-      # Shared with the release workflow's tests, which only read it.
-      - parallel:
-          - uses: ./.github/actions/cargo-cache
-            with:
-              name: >-
-                ${{ matrix.shard == 3 && 'workspace-lib'
-                    || matrix.shard == 1 && 'workspace-engine'
-                    || 'workspace-test' }}
-          - uses: taiki-e/install-action@v2
-            with:
-              tool: cargo-nextest
-      - if: env.NORI_APT_PENDING == 'true'
-        run: .github/actions/background.sh wait apt
       - id: producers
         env:
           SHARD: ${{ matrix.shard }}
@@ -143,20 +128,11 @@ jobs:
           else
             target=tests-$SHARD
           fi
-          if [[ $SHARD == 1 ]]; then
-            echo "ffmpeg=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-          fi
           echo "plugins=plugin-fixture-rust-$target-$rust-$PLUGIN_INPUTS." >> "$GITHUB_OUTPUT"
-      # Only the engine integration binary reads these samples. Focused runs exclude it.
-      - id: audio
-        if: matrix.shard == 1
-        uses: actions/cache/restore@v6
-        with:
-          path: target/test-fixtures/ffmpeg
-          key: rust-fixtures-${{ steps.producers.outputs.ffmpeg }}-${{ hashFiles('crates/engine/tests/common/mod.rs', 'crates/engine/tests/apart.rs', 'crates/engine/tests/core.rs', 'crates/engine/tests/decoders.rs', 'crates/engine/tests/entered.rs', 'crates/engine/tests/estimated.rs', 'crates/engine/tests/fixtures.rs', 'crates/engine/tests/later.rs', 'crates/engine/tests/mp4.rs', 'crates/engine/tests/paths.rs', 'crates/engine/tests/pushed.rs', 'crates/engine/tests/radio.rs', 'crates/engine/tests/surround.rs', 'crates/engine/tests/transcode.rs') }}
       # The plugin has its own lockfile. Reuse its wasm across workspace lockfile
       # changes. The test host checks Wasmtime compatibility before using compiled copies.
       - id: plugins
+        background: true
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -164,6 +140,32 @@ jobs:
             ~/.cache/nori-tests/plugin-fixture/cwasm
           key: ${{ steps.producers.outputs.plugins }}${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ steps.producers.outputs.plugins }}
+      # Shared with the release workflow's tests, which only read it.
+      - parallel:
+          # Only the tests need the WASI target to build their plugin fixture.
+          - &install-wasi
+            run: rustup target add wasm32-wasip2
+          - uses: ./.github/actions/cargo-cache
+            with:
+              name: >-
+                ${{ matrix.shard == 3 && 'workspace-lib'
+                    || matrix.shard == 1 && 'workspace-engine'
+                    || 'workspace-test' }}
+          - uses: taiki-e/install-action@v2
+            with:
+              tool: cargo-nextest
+      - if: env.NORI_APT_PENDING == 'true'
+        run: .github/actions/background.sh wait apt
+      - id: ffmpeg
+        if: matrix.shard == 1
+        run: echo "version=$(ffmpeg -version | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      # Only the engine integration binary reads these samples. Focused runs exclude it.
+      - id: audio
+        if: matrix.shard == 1
+        uses: actions/cache/restore@v6
+        with:
+          path: target/test-fixtures/ffmpeg
+          key: rust-fixtures-${{ steps.ffmpeg.outputs.version }}-${{ hashFiles('crates/engine/tests/common/mod.rs', 'crates/engine/tests/apart.rs', 'crates/engine/tests/core.rs', 'crates/engine/tests/decoders.rs', 'crates/engine/tests/entered.rs', 'crates/engine/tests/estimated.rs', 'crates/engine/tests/fixtures.rs', 'crates/engine/tests/later.rs', 'crates/engine/tests/mp4.rs', 'crates/engine/tests/paths.rs', 'crates/engine/tests/pushed.rs', 'crates/engine/tests/radio.rs', 'crates/engine/tests/surround.rs', 'crates/engine/tests/transcode.rs') }}
       # Master only sees its own records. Manual runs always start without them.
       - if: strategy.job-total > 1 && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master'))
         uses: actions/cache/restore@v6
@@ -171,6 +173,7 @@ jobs:
           path: ~/tested.json
           key: tested-rust${{ matrix.shard }}-${{ github.sha }}
           restore-keys: tested-rust${{ matrix.shard }}-
+      - wait: plugins
       # Build and save exactly the targets nextest lists on each runner.
       - env:
           TESTS: ${{ needs.changes.outputs.tests }}
@@ -181,14 +184,15 @@ jobs:
           if [[ $SHARDS -gt 1 ]]; then
             export NORI_TESTED="$HOME/tested.json" NORI_TEST_SHARD="$SHARD"
           fi
-          if [[ $SHARDS == 2 ]]; then export NORI_FOCUSED="$TESTS"; fi
+          # A change reaching the engine still has a package filter on three runners.
+          export NORI_FOCUSED="$TESTS"
           # A desktop-only edit still needs workspace doctests, but the only remaining
           # nextest package has no dependencies. Avoid compiling unrelated test binaries.
           if [[ $TESTS == 'package(nori-testdir)' ]]; then
             TMPDIR=/dev/shm .github/actions/nextest.sh -p nori-testdir
             cargo test "${workspace[@]}" --doc --exclude nori-android --exclude nori-ios
           else
-            # Once the integration binaries are built, run them alongside the remaining Cargo checks.
+            # The integration runner also checks examples and docs after nextest.
             if [[ $SHARD == 2 ]]; then
               export NORI_WORKSPACE_CHECKS=docs
               if [[ $SHARDS == 3 ]]; then export NORI_WORKSPACE_CHECKS=examples-and-docs; fi
@@ -202,8 +206,8 @@ jobs:
           key: tested-rust${{ matrix.shard }}-${{ github.sha }}
       - uses: ./.github/actions/cargo-cache-save
         with:
-          # A focused run builds a part of the workspace.
-          complete: ${{ strategy.job-total == 3 || matrix.shard == 3 }}
+          # Only the integration runner omits targets when given a package filter.
+          complete: ${{ matrix.shard != 2 || needs.changes.outputs.tests == '' }}
       # A focused run would leave a partial, immutable cache for later full runs.
       - if: matrix.shard == 1 && needs.changes.outputs.tests == '' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/')) && steps.audio.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
@@ -247,6 +251,7 @@ jobs:
           key: ${{ steps.plugin-key.outputs.prefix }}${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ steps.plugin-key.outputs.prefix }}
       - parallel:
+          - *install-wasi
           - uses: ./.github/actions/cargo-cache
             with:
               name: desktop-test

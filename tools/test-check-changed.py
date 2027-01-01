@@ -139,6 +139,31 @@ class TestKeys(unittest.TestCase):
         self.assertEqual(added, edited, "changing a file must invalidate the same keys as adding it")
         return edited
 
+    @unittest.skipUnless(shutil.which("ruby"), "workflow parsing requires Ruby")
+    def test_ci_reuses_programs_across_unrelated_job_edits(self):
+        path = Path(".github/workflows/checks.yml")
+
+        def keys(web="bundle", rust="test", tool="stable"):
+            path.write_text(f"""env: {{TOOL: {tool}}}
+jobs:
+  changes:
+    steps: [{{id: touched}}]
+  web:
+    steps: [{{run: {web}}}]
+  rust:
+    steps: [{{run: {rust}}}]
+""")
+            inputs = tested.Inputs(self.PACKAGES, [])
+            return {name: inputs.key(name, self.DEPENDENCIES, inputs.read) for name in self.DEPENDENCIES}
+
+        with TemporaryDirectory() as root, chdir(root), patch.dict(os.environ, NORI_TESTED="tested.json"), \
+                patch("tested.git_paths", return_value=[str(path)]):
+            path.parent.mkdir(parents=True)
+            before, after = keys(), keys(web="changed")
+            self.assertEqual({name for name in before if before[name] != after[name]}, {ALWAYS})
+            for changed in (keys(rust="changed"), keys(tool="nightly")):
+                self.assertTrue(all(before[name] != changed[name] for name in before))
+
     def test_an_edit_expires_the_crates_that_build_with_it(self):
         everything = set(self.DEPENDENCIES)
         for path, crates in {

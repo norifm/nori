@@ -83,6 +83,12 @@ jobs:
           fi
           time tools/test-avd.sh
           sudo chmod a+rw /dev/kvm
+      - id: dev-music
+        background: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .dev/music
+          key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
       - name: Prepare resources while waiting for Kotlin bindings
         id: bindings
         shell: bash
@@ -103,6 +109,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/actions/wait-artifacts.sh "$RUNNER_TEMP/core" '(^|/ )core$' android-core-debug
+      - wait: dev-music
+      - if: steps.dev-music.outputs.cache-hit != 'true'
+        uses: ./.github/actions/apt
+        with:
+          packages: ffmpeg
+      - name: Prepare the music
+        id: music
+        background: true
+        run: tools/dev-server.sh
       - name: Compile the app while waiting for the native library
         shell: bash
         run: |
@@ -145,17 +160,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 1
-      - id: dev-music
-        uses: actions/cache/restore@v6
-        with:
-          path: .dev/music
-          key: dev-music-${{ hashFiles('tools/dev-server.sh') }}
-      - if: steps.dev-music.outputs.cache-hit != 'true'
-        uses: ./.github/actions/apt
-        with:
-          packages: ffmpeg
-      - name: Prepare the music
-        run: tools/dev-server.sh
+      - wait: music
       - wait: ui-dump
       - name: Check startup, search and playback on the test emulator
         env:

@@ -137,15 +137,15 @@ def runner_jobs(jobs, tests):
     return jobs, False
 
 
-def workflow_inputs(revision, entry):
+def workflow_inputs(revision, entry, jobs):
     # Resolve YAML aliases before separating jobs. Fall back to the whole file
     # if we cannot tell which settings apply to each build.
     try:
-        settings = workflow(revision)
+        settings = parse_workflow(entry) if revision is None else workflow(revision)
         definitions = settings.pop("jobs")
-        return {job: json.dumps([settings, definitions[job]], sort_keys=True).encode() for job in MAC_JOBS}
+        return {job: json.dumps([settings, definitions[job]], sort_keys=True).encode() for job in jobs}
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError, StopIteration):
-        return dict.fromkeys(MAC_JOBS, entry)
+        return dict.fromkeys(jobs, entry)
 
 
 def fingerprints(dirs, users, revision="HEAD"):
@@ -155,7 +155,7 @@ def fingerprints(dirs, users, revision="HEAD"):
     for entry in filter(None, listing.split(b"\0")):
         path = os.fsdecode(entry.split(b"\t", 1)[1])
         if path == CHECKS:
-            for job, inputs in workflow_inputs(revision, entry).items():
+            for job, inputs in workflow_inputs(revision, entry, MAC_JOBS).items():
                 digests[job].update(inputs + b"\0")
             continue
         jobs = select([path], dirs, users)[0]
@@ -202,8 +202,11 @@ def to_run(jobs, records):
 
 
 def workflow(revision):
+    return parse_workflow(subprocess.check_output(["git", "show", f"{revision}:{CHECKS}"]))
+
+
+def parse_workflow(source):
     # The runner already uses Ruby's YAML parser for issue forms.
-    source = subprocess.check_output(["git", "show", f"{revision}:{CHECKS}"])
     parsed = subprocess.check_output([
         "ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))",
     ], input=source)

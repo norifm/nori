@@ -18,11 +18,6 @@ use nori_engine::testing::Still;
 use nori_engine::{Body, ByteSource, Config, Engine, Fetching, Store};
 use parking_lot::Mutex;
 
-
-fn beat_wav(seed: u32) -> Vec<u8> {
-    common::wav(44_100, &common::beat(220.0 + seed as f64))
-}
-
 /// Serves songs by the id in the URL and counts bytes sent. The `slow` song comes 256 KB per read and
 /// its first body stops at [`HELD_AT`] (saying so in `held`) until its request is called off: the player
 /// took it over from the fetching ahead.
@@ -112,7 +107,7 @@ impl Rig {
 
     /// `measures`: songs on the device are measured and listened to, too. Not so on the web.
     fn made(name: &str, ids: &[&str], measures: bool) -> Rig {
-        Rig::of(name, ids, measures, |k| (40, "wav", beat_wav(k * 17)))
+        Rig::of(name, ids, measures, |k| (common::MEASUREMENT_SECONDS, "wav", common::measurement_wav(220.0 + (k * 17) as f64)))
     }
 
     /// `song`: how long the song at an index is, s, its suffix and its bytes.

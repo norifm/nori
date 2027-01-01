@@ -14,8 +14,7 @@ const DOWN: &str = "singer is turned down";
 
 /// "a", three minutes long, into "b" over six seconds, whose singer waits for four.
 fn player(done: Option<bool>) -> Player {
-    let quiet = |secs: f64| sine(220.0, 0.2, secs);
-    let mut p = Player::with_prefs(vec![track("a", &quiet(180.0)), track("b", &quiet(30.0)), track("c", &quiet(30.0))], crossfade(6));
+    let mut p = Player::with_prefs(quiet_tracks(), crossfade(6));
     p.app.held_back = Some(HeldBack { part: Part::Voice, from_ms: 0, at_ms: 4_000, db: -60.0 });
     p.tracks.apart = done;
     p.replan();

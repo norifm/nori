@@ -31,6 +31,14 @@ pub fn sine(hz: f64, amp: f64, secs: f64) -> Vec<i16> {
         .collect()
 }
 
+/// A 220 Hz tone repeats every second. Keep the full buffers so reads and
+/// seeks still cross the same frame boundaries as a freshly generated song.
+pub fn quiet_tracks() -> Vec<Track> {
+    let second = sine(220.0, 0.2, 1.0);
+    let short = Audio::pcm(RATE, 2, &second.repeat(30));
+    vec![track("a", &second.repeat(180)), Track::new("b", short.clone()), Track::new("c", short)]
+}
+
 /// A stereo sine with both sides the same: a centred voice.
 pub fn centred(hz: f64, amp: f64, secs: f64) -> Vec<i16> {
     (0..frames(secs)).flat_map(|i| [((amp * (TAU * hz * i as f64 / RATE as f64).sin()) * 32767.0).round() as i16; 2]).collect()

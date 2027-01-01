@@ -8,7 +8,13 @@ cargo metadata --locked --format-version=1 --all-features --no-deps > "$metadata
 # nextest's metadata so a failed listing can't silently drop integration tests.
 targets=()
 case "${NORI_TEST_SHARD:-}" in
-  1) targets=(--test engine) ;;
+  1)
+    # A small engine edit otherwise recompiles the entire integration binary.
+    # CARGO_INCREMENTAL overrides even package settings, so scope this to the
+    # engine library and its tests. Keep all their dependencies nonincremental.
+    unset CARGO_INCREMENTAL
+    targets=(--test engine --config profile.test.incremental=false --config profile.test.package.nori-engine.incremental=true)
+    ;;
   2)
     # Keep workspace feature resolution, but leave unrelated binaries unlinked.
     # Checks passes exact package names. Release builds have no filter.

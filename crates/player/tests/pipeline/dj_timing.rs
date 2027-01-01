@@ -1182,7 +1182,8 @@ fn landings() -> Vec<(Case, f64)> {
 const BASS_HZ: [f64; 2] = [60.0, 80.0];
 const BODY_HZ: [f64; 2] = [1_100.0, 1_700.0];
 
-fn play_basses(c: &Case) -> Played {
+// Every cut is a prefix of the same song. Generate both signals once per plan.
+fn bass_player(c: &Case) -> impl Fn(f64) -> Played + '_ {
     let song = |channel: usize, secs: f64| -> Vec<i16> {
         let tau = std::f64::consts::TAU;
         (0..(secs * RATE as f64) as usize).flat_map(|f| {
@@ -1192,7 +1193,14 @@ fn play_basses(c: &Case) -> Played {
             frame
         }).collect()
     };
-    play_songs(c, [&song(0, c.a_secs), &song(1, c.plan.duration_ms as f64 / 1000.0 + 6.0)], [vec![], vec![]])
+    let len = c.plan.duration_ms as f64 / 1000.0;
+    let end_at = |end| OUT_START_S + c.out.song(end);
+    let a = song(0, end_at(len + 1.0));
+    let b = song(1, len + 6.0);
+    move |end| {
+        let frames = (end_at(end) * RATE as f64) as usize;
+        play_songs(c, [&a[..frames * 2], &b], [vec![], vec![]])
+    }
 }
 
 /// When the new song's bass is there: the last moment it is not within 3 dB of full.
@@ -1221,14 +1229,14 @@ fn rough(whole: &Played, cut: &Played, from: f64, to: f64) -> bool {
 fn a_bass_handoff_the_file_still_reaches_keeps_its_beat() {
     let lines = par_map(&landings(), |(c, hit)| {
         let (heard, len) = (c.plan.out_heard_until_ms() / 1000.0, c.plan.duration_ms as f64 / 1000.0);
-        let over = |end: f64| c.clone().with(|c| c.a_secs = OUT_START_S + c.out.song(end));
-        let whole = play_basses(&over(len + 1.0));
+        let play_until = bass_player(c);
+        let whole = play_until(len + 1.0);
         let planned = bass_lands(&whole, len);
         // One in its fade already has less time to go.
         let fading = (c.plan.out_fade_start_ms as f64) < hit * 1000.0 - 1.0;
         let ends = [*hit, hit + 0.01, hit + 0.2, hit + 1.0, heard - 4.0, heard - 0.5].into_iter().filter(|end| (*hit..heard - 0.002).contains(end));
         ends.map(|end| {
-            let cut = play_basses(&over(end));
+            let cut = play_until(end);
             let lands = bass_lands(&cut, len);
             let upto = |p: &Played, channel| between(p, channel, 0.0, hit - 0.03);
             let off = (0..2).flat_map(|ch| upto(&whole, ch).into_iter().zip(upto(&cut, ch))).map(|(a, b)| (a as i32 - b as i32).abs()).max().unwrap();
@@ -1247,13 +1255,13 @@ fn a_bass_handoff_the_file_still_reaches_keeps_its_beat() {
 fn a_bass_handoff_the_file_does_not_reach_is_over_with_it() {
     let lines = par_map(&landings(), |(c, hit)| {
         let len = c.plan.duration_ms as f64 / 1000.0;
-        let over = |end: f64| c.clone().with(|c| c.a_secs = OUT_START_S + c.out.song(end));
-        let whole = play_basses(&over(len + 1.0));
+        let play_until = bass_player(c);
+        let whole = play_until(len + 1.0);
         let planned = bass_lands(&whole, len);
         // Rolled out, the old song needs no more of the file than the beat that goes round.
         let first = c.plan.roll.filter(|r| !r.incoming).map_or(*hit, |r| (r.start_ms as f64 + 0.6 * r.beat_ms) / 1000.0);
         [first - 0.001, first - 0.1, first - 1.0, first - 4.0].into_iter().filter(|&end| end > 0.5).map(|end| {
-            let cut = play_basses(&over(end));
+            let cut = play_until(end);
             let lands = bass_lands(&cut, len);
             let ok = lands < end + 0.05 && planned - lands < 2.0 * (hit - end) + 0.05 && !rough(&whole, &cut, end - 0.5, len);
             (ok, format!("{} {}, on {hit:.3}, file over at {end:.3}: bass there at {lands:.2}, planned {planned:.2}", if ok { "  " } else { "!!" }, c.name))
