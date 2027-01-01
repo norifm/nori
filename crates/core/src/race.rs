@@ -93,8 +93,55 @@ struct Displayed {
     pick: LyricsPick,
     /// The lyrics as their source has them, before the voices were arranged for the screen: what is heard and checked.
     source: nori_model::Lyrics,
-    /// The service marks before alignment, for a whole-song check that finishes later.
-    original: Option<nori_model::Lyrics>,
+    /// The service marks the song's own words stand in for.
+    original: Option<Original>,
+}
+
+struct Original {
+    lyrics: nori_model::Lyrics,
+    /// This version's model found the words shown: nothing is left to hear.
+    current: bool,
+}
+
+/// The song's own words for some service marks.
+struct Chart {
+    lyrics: Lyrics,
+    yours: Option<Yours>,
+    current: bool,
+}
+
+/// The offset the listener gave some words.
+#[derive(Debug, PartialEq)]
+struct Yours {
+    ms: i64,
+    /// Set on exactly these words. Words moved within their lines share its key, and offsets kept before they named
+    /// their words cannot tell.
+    exact: bool,
+}
+
+// Line starts and text already identify the offset. Distinguish only the word
+// boundaries here so adding fields to the cache encoding cannot invalidate it.
+fn offset_words(lyrics: &Lyrics, ms: i64) -> String {
+    let boundaries = lyrics.lines.iter().enumerate().flat_map(|(i, line)| {
+        line.words.iter().flat_map(move |w| [i as i64, w.start_ms, w.end_ms, i64::from(w.start), i64::from(w.end)])
+    });
+    let hash = boundaries.flat_map(i64::to_le_bytes).fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    format!("{ms} {hash:016x}")
+}
+
+impl Displayed {
+    /// What to hear the song for: the service's marks, also when an earlier model's words stand in for them. None once
+    /// this version found the words, or when the listener adjusted those that stand in.
+    fn to_hear(&self) -> Option<LyricsPick> {
+        let lyrics = match &self.original {
+            Some(o) if o.current || matches!(self.pick.lyrics.timing, nori_model::LyricsTiming::Yours { .. }) => return None,
+            Some(o) => &o.lyrics,
+            None => &self.source,
+        };
+        Some(LyricsPick { lyrics: lyrics.clone(), origin: self.pick.origin.clone() })
+    }
 }
 
 impl Screen {
@@ -102,8 +149,37 @@ impl Screen {
         Screen { to, last: parking_lot::Mutex::new(None), core, song_id, own, sent: AtomicBool::new(false) }
     }
 
+    /// The words the song gave for `pick`, whose own offset is `yours`: those the listener adjusted, else this version's,
+    /// else an earlier one's. `adjusted`: the listener gave some words of this song an offset.
+    fn aligned(&self, pick: &mut LyricsPick, yours: Option<&Yours>, adjusted: bool) -> Option<Chart> {
+        let fits = self.core.align_lyrics(&pick.lyrics);
+        if yours.is_some_and(|y| y.exact) || !(fits || adjusted) {
+            return None;
+        }
+        // A shift of the whole source is not for its chart, but does not take away one the listener adjusted.
+        let shift = (!fits).then(|| std::mem::take(&mut pick.lyrics.timing));
+        let now = self.core.words_kept(&self.song_id, &pick.lyrics).flatten();
+        let before = if now.is_none() || adjusted { self.core.words_before(&self.song_id, &pick.lyrics) } else { Vec::new() };
+        if let Some(shift) = shift {
+            pick.lyrics.timing = shift;
+        }
+        let mut charts: Vec<Chart> = now.into_iter().map(|l| (l, true)).chain(before.into_iter().map(|l| (l, false))).map(|(mut lyrics, current)| {
+            nori_lyrics::stretched::mend(&mut lyrics);
+            let chart = LyricsPick { lyrics, origin: pick.origin.clone() };
+            let yours = adjusted.then(|| self.core.lyrics_yours(&self.song_id, &chart)).flatten();
+            Chart { lyrics: chart.lyrics, yours, current }
+        }).collect();
+        let exact = charts.iter().position(|c| c.yours.as_ref().is_some_and(|y| y.exact));
+        // An offset of the source's that names no words here stays with the source.
+        let at = exact.or_else(|| {
+            let any = yours.is_none().then(|| charts.iter().position(|c| c.yours.is_some()));
+            any?.or((fits && !charts.is_empty()).then_some(0))
+        })?;
+        Some(charts.swap_remove(at))
+    }
+
     /// Passes `pick` on with its voices arranged, unless it is what is shown or none after some; what was passed on.
-    fn put(&self, mut pick: LyricsPick, original: Option<nori_model::Lyrics>) -> Option<LyricsPick> {
+    fn put(&self, mut pick: LyricsPick, original: Option<Original>) -> Option<LyricsPick> {
         let source = pick.lyrics.clone();
         nori_lyrics::voices::arrange(&mut pick.lyrics);
         let mut last = self.last.lock();
@@ -114,6 +190,36 @@ impl Screen {
         drop(last);
         self.to.show(pick.clone());
         Some(pick)
+    }
+
+    /// Shows what is shown for this device's playback. A nudge changes only its timing: the service's marks stay known, as
+    /// the song may still be heard for them.
+    fn follow(&self, pick: LyricsPick) {
+        let mut last = self.last.lock();
+        let Some(shown) = last.as_mut() else {
+            drop(last);
+            self.put(pick, None);
+            return;
+        };
+        let before = std::mem::replace(&mut shown.pick.lyrics.timing, pick.lyrics.timing);
+        if shown.pick != pick {
+            shown.pick.lyrics.timing = before;
+            drop(last);
+            self.put(pick, None);
+            return;
+        }
+        if before == pick.lyrics.timing {
+            return;
+        }
+        shown.source.timing = pick.lyrics.timing;
+        // Taken back: words found while the offset held are shown now.
+        let free = !matches!(pick.lyrics.timing, nori_model::LyricsTiming::Yours { .. });
+        let marks = free.then(|| shown.to_hear()).flatten();
+        drop(last);
+        self.to.show(pick);
+        if let Some(marks) = marks {
+            self.show(marks);
+        }
     }
 
     /// Shows the lyrics the device playing the song sent, from now on instead of its own lookup's.
@@ -140,18 +246,18 @@ impl LyricsShown for Screen {
             pick.lyrics.timing = nori_model::LyricsTiming::NotChecked;
         }
         // A manual offset for the source belongs to its original line starts.
-        let mut yours = self.core.lyrics_yours(&self.song_id, &pick);
+        let adjusted = self.core.lyrics_adjusted(&self.song_id);
+        let mut yours = adjusted.then(|| self.core.lyrics_yours(&self.song_id, &pick)).flatten();
         // Use the same source marks for cache reads and for the request made from the display.
         nori_lyrics::stretched::mend(&mut pick.lyrics);
         let mut original = None;
-        if auto && yours.is_none() {
-            if let Some(Some(lyrics)) = self.core.words_kept(&self.song_id, &pick.lyrics) {
-                original = Some(std::mem::replace(&mut pick.lyrics, lyrics));
-                nori_lyrics::stretched::mend(&mut pick.lyrics);
-                yours = self.core.lyrics_yours(&self.song_id, &pick);
+        if auto {
+            if let Some(chart) = self.aligned(&mut pick, yours.as_ref(), adjusted) {
+                original = Some(Original { lyrics: std::mem::replace(&mut pick.lyrics, chart.lyrics), current: chart.current });
+                yours = chart.yours;
             }
         }
-        pick.lyrics.timing = nori_lyrics::timing::with_yours(pick.lyrics.timing, yours);
+        pick.lyrics.timing = nori_lyrics::timing::with_yours(pick.lyrics.timing, yours.map(|y| y.ms));
         if let Some(pick) = self.put(pick, original) {
             self.core.apply_lyrics(&self.song_id, &pick, LyricsUpdate::Answer { own: self.own });
             if self.own {
@@ -398,7 +504,7 @@ impl Client {
                     Some(None) => {}
                     None if screen.own => {
                         if let Some(pick) = self.core.lyrics_here(&id) {
-                            screen.put(pick, None);
+                            screen.follow(pick);
                         }
                     }
                     None => {}
@@ -425,7 +531,7 @@ impl Client {
     async fn lyrics_warm(&self, id: ItemKey) -> NetResult<Option<LyricsPick>> {
         let screen = Screen::new(Arc::new(Unseen), self.core.clone(), id.clone(), false);
         self.lyrics_in_source(&id, &self.lyrics_asked(), &screen).await?;
-        Ok(screen.last.into_inner().filter(|d| d.original.is_none()).map(|d| LyricsPick { lyrics: d.source, origin: d.pick.origin }))
+        Ok(screen.last.into_inner().and_then(|d| d.to_hear()))
     }
 
     /// Song `id`'s lyrics looked up with the services `asked` and shown to `shown` up to the check against
@@ -453,7 +559,7 @@ impl Client {
     async fn lyrics_checked(&self, id: &ItemKey, screen: &Screen) {
         if !self.core.sync_lyrics() { return; }
         let last = screen.last.lock().as_ref().map(|d| {
-            let lyrics = d.original.as_ref().filter(|l| l.word_timed).unwrap_or(&d.source);
+            let lyrics = d.original.as_ref().map(|o| &o.lyrics).filter(|l| l.word_timed).unwrap_or(&d.source);
             LyricsPick { lyrics: lyrics.clone(), origin: d.pick.origin.clone() }
         });
         let Some(mut pick) = last.filter(|p| p.lyrics.synced) else { return };
@@ -468,7 +574,7 @@ impl Client {
 
     /// Shows what the lookup showed last again once its words were heard in the song (words.rs).
     async fn words_heard_for(&self, id: &ItemKey, screen: &Screen) {
-        let shown = || screen.last.lock().as_ref().filter(|_| !screen.sent.load(Ordering::Relaxed)).filter(|d| d.original.is_none()).map(|d| LyricsPick { lyrics: d.source.clone(), origin: d.pick.origin.clone() });
+        let shown = || screen.last.lock().as_ref().filter(|_| !screen.sent.load(Ordering::Relaxed)).and_then(Displayed::to_hear);
         let Some(pick) = shown() else { return };
         self.core.words_asked(id, &pick.lyrics).await;
         // As they are now: they may have been checked against the voice meanwhile.
@@ -566,12 +672,21 @@ impl Client {
 pub(crate) const DOWNLOADED_SERVER_KEPT_MS: i64 = MISS_KEPT_MS;
 
 impl Core {
+    /// Whether the listener gave any words of song `song_id` an offset.
+    fn lyrics_adjusted(&self, song_id: &ItemKey) -> bool {
+        let prefix = format!("lyrics_timing:{}:", song_id.text());
+        self.db.lock()
+            .prepare_cached("SELECT 1 FROM kv WHERE server=sid() AND key >= ?1 AND key < ?1 || x'ff' LIMIT 1")
+            .and_then(|mut s| s.exists([prefix]))
+            .unwrap_or(true)
+    }
+
     /// The offset the listener gave `pick`'s words of song `song_id`, if they did.
-    fn lyrics_yours(&self, song_id: &ItemKey, pick: &LyricsPick) -> Option<i64> {
+    fn lyrics_yours(&self, song_id: &ItemKey, pick: &LyricsPick) -> Option<Yours> {
         let key = |lyrics: &Lyrics| nori_lyrics::timing::key(&song_id.text(), &pick.origin, lyrics);
-        let mut shown = pick.lyrics.clone();
-        nori_lyrics::voices::arrange(&mut shown);
-        let (shown, before) = (key(&shown), key(&pick.lyrics));
+        let mut words = pick.clone();
+        nori_lyrics::voices::arrange(&mut words.lyrics);
+        let (shown, before) = (key(&words.lyrics), key(&pick.lyrics));
         let c = self.db.lock();
         let kept = |key: &str| crate::db::kv_get(&c, key).ok().flatten();
         let yours = kept(&shown).or_else(|| {
@@ -582,7 +697,27 @@ impl Core {
             }
             Some(yours)
         });
-        yours.and_then(|v| v.parse().ok())
+        let ms = yours?.parse().ok()?;
+        let stamp = kept(&format!("{shown}.words"));
+        drop(c);
+        Some(Yours { ms, exact: stamp.is_some_and(|s| s == offset_words(&words.lyrics, ms)) })
+    }
+
+    fn keep_offset(&self, song_id: &ItemKey, pick: &LyricsPick) -> rusqlite::Result<()> {
+        // Older players read and write a plain integer. Bind the optional
+        // word identity to its value so a later edit there takes precedence.
+        let key = nori_lyrics::timing::key(&song_id.text(), &pick.origin, &pick.lyrics);
+        let words = format!("{key}.words");
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        if let nori_model::LyricsTiming::Yours { ms, .. } = pick.lyrics.timing {
+            crate::db::kv_put(&tx, &key, &ms.to_string())?;
+            crate::db::kv_put(&tx, &words, &offset_words(&pick.lyrics, ms))?;
+        } else {
+            crate::db::kv_delete(&tx, &key)?;
+            crate::db::kv_delete(&tx, &words)?;
+        }
+        tx.commit()
     }
 }
 
@@ -603,15 +738,7 @@ impl Core {
             None => {}
         }
         pick.lyrics.timing = nori_lyrics::timing::nudged(pick.lyrics.timing, dir);
-        let key = nori_lyrics::timing::key(&song_id.text(), &pick.origin, &pick.lyrics);
-        let kept = {
-            let c = self.db.lock();
-            match pick.lyrics.timing {
-                nori_model::LyricsTiming::Yours { ms, .. } => crate::db::kv_put(&c, &key, &ms.to_string()),
-                _ => crate::db::kv_delete(&c, &key),
-            }
-        };
-        if let Err(e) = kept {
+        if let Err(e) = self.keep_offset(&song_id, &pick) {
             crate::alog::info(&format!("lyrics: timing not kept: {e}"));
         }
         let changed = match self.lyrics_here.retime(&song_id, &mut pick) {
@@ -1084,6 +1211,128 @@ pub(crate) mod tests {
         (c, id, screen)
     }
 
+    /// A word-timed source one of whose words is off, what an earlier model made of it, and where its words are sung.
+    fn corrected_words(word: usize) -> (Lyrics, Lyrics, Lyrics) {
+        use crate::words::tests::{heard, LINES};
+        let text = nori_lyrics::formats::from_lines(true, LINES.iter().map(|(s, l)| ((*s * 1000.) as i64, l.to_string())).collect());
+        let mut sung = nori_lyrics::place::placed(&text, &heard(&LINES)).unwrap();
+        sung.timing = LyricsTiming::NotChecked;
+        let moved = |ms: i64| {
+            let mut l = sung.clone();
+            let line = &mut l.lines[0];
+            line.words[word].start_ms += ms;
+            match word {
+                0 => line.start_ms += ms,
+                _ => line.words[word - 1].end_ms = line.words[word - 1].end_ms.min(line.words[word].start_ms),
+            }
+            l
+        };
+        (moved(-400), moved(-30), sung)
+    }
+
+    fn server(lyrics: &Lyrics) -> LyricsPick {
+        LyricsPick { lyrics: lyrics.clone(), origin: LyricsOrigin::Server }
+    }
+
+    /// A view's own copy, as with remote control off: nudges reach the store but not the lookup.
+    fn word_view() -> (Arc<Client>, ItemKey, Arc<Screen>, super::Screen) {
+        let (c, id, _) = vocal_view();
+        let seen = Arc::new(Screen::default());
+        let screen = super::Screen::new(seen.clone(), c.core.clone(), id.clone(), true);
+        (c, id, seen, screen)
+    }
+
+    /// Moving a word within its line leaves the chart and its source one key for the listener's offset.
+    #[test]
+    fn an_offset_stays_with_the_words_it_was_set_on() {
+        use crate::words::tests::earlier;
+        let (source, old, new) = corrected_words(2);
+        let key = |l: &Lyrics| nori_lyrics::timing::key("a", &LyricsOrigin::Server, l);
+        assert_eq!(key(&source), key(&old));
+        for current in [Some(&new), None] {
+            for on_source in [false, true] {
+                let (c, id, seen, screen) = word_view();
+                let keep = |version: u32, chart: &Lyrics| {
+                    let (key, body) = earlier(&id, &source, chart)[0].clone();
+                    c.core.cache_put(key.replace("WORDS2", &format!("WORDS{version}")), body).unwrap();
+                };
+                if !on_source { keep(2, &old); }
+                screen.show(server(&source));
+                let shown = seen.0.lock().last().unwrap().clone();
+                assert_eq!(shown.lyrics.lines, if on_source { &source } else { &old }.lines);
+                let nudged = c.core.lyrics_nudge(id.clone(), shown, 1);
+                keep(2, &old);
+                if let Some(new) = current { keep(11, new); }
+
+                // Shown again as its hearing ends, and by the next view.
+                screen.show(server(&source));
+                assert_eq!(seen.0.lock().last(), Some(&nudged));
+                let again = Arc::new(Screen::default());
+                super::Screen::new(again.clone(), c.core.clone(), id.clone(), true).show(server(&source));
+                assert_eq!(again.0.lock().last(), Some(&nudged));
+
+                c.core.lyrics_nudge(id.clone(), nudged, 0);
+                screen.show(server(&source));
+                assert_eq!(seen.0.lock().last().unwrap().lyrics.lines, current.unwrap_or(&old).lines);
+            }
+        }
+    }
+
+    #[test]
+    fn word_offsets_are_readable_by_older_players() {
+        let (source, old, _) = corrected_words(2);
+        let (c, id, _, _) = word_view();
+        let key = nori_lyrics::timing::key(&id.text(), &LyricsOrigin::Server, &source);
+        let edited = c.core.lyrics_nudge(id.clone(), server(&old), 1);
+        let ms = edited.lyrics.timing.offset_ms();
+        let stored = || crate::db::kv_get(&c.core.db.lock(), &key).unwrap();
+        assert_eq!(stored().as_deref().and_then(|v| v.parse::<i64>().ok()), Some(ms));
+
+        // An older device can update the number without knowing which version of the words it named.
+        crate::db::kv_put(&c.core.db.lock(), &key, "-150").unwrap();
+        assert_eq!(c.core.lyrics_yours(&id, &server(&old)), Some(Yours { ms: -150, exact: false }));
+        c.core.lyrics_nudge(id.clone(), edited, 0);
+        assert!(stored().is_none());
+        assert!(!c.core.lyrics_adjusted(&id));
+    }
+
+    /// An offset kept before it named its words is the source's where both have one key, as it always was.
+    #[test]
+    fn an_offset_from_before_stays_with_the_source() {
+        use crate::words::tests::earlier;
+        let (source, old, _) = corrected_words(2);
+        let (c, id, seen, screen) = word_view();
+        let (key, body) = earlier(&id, &source, &old)[0].clone();
+        c.core.cache_put(key, body).unwrap();
+        crate::db::kv_put(&c.core.db.lock(), &nori_lyrics::timing::key(&id.text(), &LyricsOrigin::Server, &source), "150").unwrap();
+        screen.show(server(&source));
+        let shown = seen.0.lock().last().unwrap().lyrics.clone();
+        assert_eq!((&shown.lines, shown.timing), (&source.lines, LyricsTiming::Yours { ms: 150, automatic: None }));
+    }
+
+    /// The vocal check can move the source as a whole, which drops its chart, but not one the listener adjusted.
+    #[test]
+    fn the_vocal_check_leaves_an_adjusted_chart() {
+        use crate::words::tests::earlier;
+        for word in [0, 2] {
+            let (source, old, _) = corrected_words(word);
+            let (c, id, seen, screen) = word_view();
+            let (key, body) = earlier(&id, &source, &old)[0].clone();
+            c.core.cache_put(key, body).unwrap();
+            screen.show(server(&source));
+            let shown = seen.0.lock().last().unwrap().clone();
+            assert_eq!(shown.lyrics.lines, old.lines);
+            let nudged = c.core.lyrics_nudge(id.clone(), shown, 1);
+            let mut checked = server(&source);
+            checked.lyrics.timing = LyricsTiming::Automatic { ms: 1_200 };
+            screen.show(checked.clone());
+            assert_eq!(seen.0.lock().last(), Some(&nudged));
+            c.core.lyrics_nudge(id.clone(), nudged, 0);
+            screen.show(checked.clone());
+            assert_eq!(seen.0.lock().last(), Some(&checked), "the check's shift fits only the source");
+        }
+    }
+
     fn vocal_start(c: &Client, id: &ItemKey) -> i64 {
         nori_automix::store::get_with_lyrics(&c.core.db.lock(), &id.id).unwrap().unwrap().vocal_start_ms
     }
@@ -1124,7 +1373,7 @@ pub(crate) mod tests {
         let changed = c.core.lyrics_here.moved.notified();
         let edited = c.core.lyrics_nudge(id.clone(), old.clone(), 1);
         assert_eq!(start(), 7_700, "a late edit cannot move the vocal");
-        assert_eq!(c.core.lyrics_yours(&id, &old), Some(edited.lyrics.timing.offset_ms()));
+        assert_eq!(c.core.lyrics_yours(&id, &old), Some(Yours { ms: edited.lyrics.timing.offset_ms(), exact: true }));
         assert_eq!(c.core.lyrics_yours(&id, &current), None);
         c.core.lyrics_nudge(id.clone(), edited, 0);
         assert_eq!(start(), 7_700, "a late reset cannot clear it either");
@@ -1168,7 +1417,7 @@ pub(crate) mod tests {
         next.show(shown.clone());
         let edited = c.core.lyrics_nudge(id.clone(), old.clone(), 1);
         assert_eq!(vocal_start(&c, &id), 7_700);
-        assert_eq!(c.core.lyrics_yours(&id, &old), Some(edited.lyrics.timing.offset_ms()));
+        assert_eq!(c.core.lyrics_yours(&id, &old), Some(Yours { ms: edited.lyrics.timing.offset_ms(), exact: true }));
         c.core.lyrics_nudge(id.clone(), edited, 0);
         assert_eq!(vocal_start(&c, &id), 7_700);
         assert_eq!(c.core.lyrics_here(&other), Some(shown));
