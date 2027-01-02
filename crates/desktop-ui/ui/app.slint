@@ -18465,6 +18465,9 @@ export component AppWindow inherits Window {
                                                 font-weight: 700;
                                                 letter-spacing: -0.5px;
                                                 wrap: word-wrap;
+                                                // A longer name would push Play and the songs down the page.
+                                                max-lines: 3;
+                                                overflow: elide;
                                                 RightPress {
                                                     menu(x, y) => { Go.card-menu(root.page-card, head-art.source, x, y); }
                                                 }
