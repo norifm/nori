@@ -5,9 +5,12 @@
 
 mod compat;
 mod fixedvec;
+#[cfg(any(feature = "encoder", test))]
 mod mlp;
+#[cfg(any(feature = "encoder", test))]
 mod mlp_data;
 
+#[cfg(any(feature = "encoder", test))]
 pub mod analysis;
 pub mod bands;
 pub mod celt;
@@ -30,25 +33,37 @@ pub mod silk;
 
 pub use silk::{SilkResampler, SilkResamplerDown1_3, SilkResamplerDown1_6};
 
+#[cfg(any(feature = "encoder", test))]
 #[cfg(not(feature = "std"))]
 use crate::compat::Math;
 use crate::fixedvec::FixedVec;
-pub use celt::{CeltDecoder, CeltEncoder};
+pub use celt::CeltDecoder;
+#[cfg(any(feature = "encoder", test))]
+pub use celt::CeltEncoder;
+#[cfg(any(feature = "encoder", test))]
 use celt::AnalysisInfo;
 use core::mem::MaybeUninit;
+#[cfg(any(feature = "encoder", test))]
 use hp_cutoff::{dc_reject_float, hp_cutoff, hp_cutoff_float, hp_cutoff_i16};
 use range_coder::RangeCoder;
+#[cfg(any(feature = "encoder", test))]
 use silk::control_codec::{
     SilkRateLimits, silk_control_audio_bandwidth, silk_control_encoder, silk_setup_lbrr,
 };
+#[cfg(any(feature = "encoder", test))]
 use silk::enc_api::{
     silk_encode, silk_encode_prefill, silk_encode_prefill_stereo, silk_encode_stereo_packet,
     silk_reset_for_rate_switch,
 };
+#[cfg(any(feature = "encoder", test))]
 use silk::init_encoder::silk_init_encoder;
+#[cfg(any(feature = "encoder", test))]
 use silk::lin2log::silk_lin2log;
+#[cfg(any(feature = "encoder", test))]
 use silk::log2lin::silk_log2lin;
+#[cfg(any(feature = "encoder", test))]
 use silk::macros::*;
+#[cfg(any(feature = "encoder", test))]
 use silk::structs::SilkEncoderState;
 
 // --- Heap-free buffer capacity constants (worst case: 2 channels). ---
@@ -57,6 +72,7 @@ const OPUS_MAX_CHANNELS: usize = 2;
 /// encoder's per-frame input buffers (sized `frame_size * channels`).
 const OPUS_MAX_FRAME: usize = 5760;
 /// Largest SILK packet at the internal rate: 60 ms at 16 kHz.
+#[cfg(any(feature = "encoder", test))]
 const SILK_MAX_PACKET_SAMPLES: usize = 3 * silk::define::MAX_FRAME_LENGTH;
 /// Largest *single-frame* samples/channel (60 ms @ 48 kHz = 2880). The decoder's
 /// staging buffers hold one sub-frame at a time, so they're sized to this — not
@@ -65,6 +81,7 @@ const OPUS_MAX_SUBFRAME: usize = 2880;
 /// Decoder per-sub-frame staging cap: `OPUS_MAX_SUBFRAME * max_channels`.
 const OPUS_SUBFRAME_SCRATCH: usize = OPUS_MAX_SUBFRAME * OPUS_MAX_CHANNELS;
 /// High-pass filter state memory (`channels * 2`).
+#[cfg(any(feature = "encoder", test))]
 const OPUS_HP_MEM: usize = OPUS_MAX_CHANNELS * 2;
 /// Decoder `w_pcm_i16` cap (`960 * max_channels`).
 const OPUS_PCM_I16: usize = 960 * OPUS_MAX_CHANNELS;
@@ -74,12 +91,15 @@ const OPUS_PCM_TAIL: usize = 240 * OPUS_MAX_CHANNELS;
 /// 2.5 ms codes in a 120 ms packet).
 const OPUS_MAX_PACKET_FRAMES: usize = 48;
 /// RFC 6716 §3.1: a single Opus packet carries at most 1276 bytes of data.
+#[cfg(any(feature = "encoder", test))]
 const OPUS_MAX_PACKET_BYTES: usize = 1276;
 /// C `OpusEncoder.delay_buffer[MAX_ENCODER_BUFFER*2]` (480 samples * 2 ch).
 /// Holds the delay-compensation ring feeding the CELT encoder.
+#[cfg(any(feature = "encoder", test))]
 const OPUS_DELAY_BUF: usize = 480 * OPUS_MAX_CHANNELS;
 /// CELT/hybrid input staging cap: `(delay_compensation + frame)*channels`.
 /// Worst case 60 ms stereo @ 48 kHz: (192 + 2880) * 2 = 6144.
+#[cfg(any(feature = "encoder", test))]
 const OPUS_PCM_BUF: usize = (192 + OPUS_MAX_SUBFRAME) * OPUS_MAX_CHANNELS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +138,7 @@ enum OpusMode {
     CeltOnly,
 }
 
+#[cfg(any(feature = "encoder", test))]
 pub struct OpusEncoder {
     #[cfg(not(feature = "heap"))]
     celt_enc: CeltEncoder,
@@ -292,11 +313,13 @@ pub struct OpusEncoder {
 /// classic float path; `I16` reaches the SILK integer pipeline directly
 /// and is converted to f32 only where the CELT pipeline requires it.
 #[derive(Clone, Copy)]
+#[cfg(any(feature = "encoder", test))]
 enum PcmInput<'a> {
     F32(&'a [f32]),
     I16(&'a [i16]),
 }
 
+#[cfg(any(feature = "encoder", test))]
 impl PcmInput<'_> {
     fn len(&self) -> usize {
         match self {
@@ -312,6 +335,7 @@ impl PcmInput<'_> {
 /// the previous mode for this frame and makes the next one CELT-only.
 /// `prefill` primes a SILK encoder restarted after CELT.
 #[derive(Clone, Copy, Default)]
+#[cfg(any(feature = "encoder", test))]
 struct FrameTransition {
     redundancy: bool,
     celt_to_silk: bool,
@@ -319,6 +343,7 @@ struct FrameTransition {
     prefill: bool,
 }
 
+#[cfg(any(feature = "encoder", test))]
 fn compute_equiv_rate(
     bitrate: i32,
     channels: usize,
@@ -377,6 +402,7 @@ mod fec_rate_tests {
 
 /// `fec_thresholds` (opus_encoder.c:160): LBRR rate threshold and hysteresis
 /// per bandwidth, starting at narrowband.
+#[cfg(any(feature = "encoder", test))]
 const FEC_THRESHOLDS: [i32; 10] = [
     12000, 1000, // NB
     14000, 1000, // MB
@@ -385,6 +411,7 @@ const FEC_THRESHOLDS: [i32; 10] = [
     22000, 1000, // FB
 ];
 
+#[cfg(any(feature = "encoder", test))]
 fn bandwidth_fec_index(bw: Bandwidth) -> usize {
     match bw {
         Bandwidth::Narrowband => 0,
@@ -395,6 +422,7 @@ fn bandwidth_fec_index(bw: Bandwidth) -> usize {
     }
 }
 
+#[cfg(any(feature = "encoder", test))]
 fn bandwidth_from_fec_index(idx: usize) -> Bandwidth {
     match idx {
         0 => Bandwidth::Narrowband,
@@ -409,6 +437,7 @@ fn bandwidth_from_fec_index(idx: usize) -> Bandwidth {
 /// setting and on whether the equivalent rate can afford LBRR at the current
 /// bandwidth. With loss > 5%, the bandwidth is reduced until FEC fits; the
 /// caller's per-frame bandwidth is updated accordingly.
+#[cfg(any(feature = "encoder", test))]
 fn decide_fec(
     use_in_band_fec: i32,
     packet_loss_perc: i32,
@@ -456,6 +485,7 @@ fn decide_fec(
 
 /// libopus `is_digital_silence`: no sample above the input's resolution
 /// (24 bits for float input, 16 for 16-bit input).
+#[cfg(any(feature = "encoder", test))]
 fn is_digital_silence(input: PcmInput<'_>, len: usize) -> bool {
     match input {
         PcmInput::F32(s) => s[..len].iter().all(|x| x.abs() <= 1.0 / (1 << 24) as f32),
@@ -465,6 +495,7 @@ fn is_digital_silence(input: PcmInput<'_>, len: usize) -> bool {
 
 /// libopus `decide_dtx_mode`: whether a frame is sent as DTX, counting the
 /// inactive time in milliseconds (Q1); an active frame resets the count.
+#[cfg(any(feature = "encoder", test))]
 fn decide_dtx_mode(activity: bool, nb_no_activity_ms_q1: &mut i32, frame_size_ms_q1: i32) -> bool {
     use silk::define::{MAX_CONSECUTIVE_DTX, NB_SPEECH_FRAMES_BEFORE_DTX};
     if activity {
@@ -483,16 +514,20 @@ fn decide_dtx_mode(activity: bool, nb_no_activity_ms_q1: &mut i32, frame_size_ms
 
 /// libopus `DTX_ACTIVITY_THRESHOLD`: the activity probability of the signal
 /// analysis below which a frame counts as inactive.
+#[cfg(any(feature = "encoder", test))]
 const DTX_ACTIVITY_THRESHOLD: f32 = 0.1;
 /// libopus `PSEUDO_SNR_THRESHOLD` (25 dB): an inactive frame this close to
 /// the loudest active one still counts as active.
+#[cfg(any(feature = "encoder", test))]
 const PSEUDO_SNR_THRESHOLD: f32 = 316.23;
 /// libopus `VAD_NO_DECISION`: the analysis is off and the mode is not
 /// CELT-only, so SILK's own voice activity decides (opus_encoder.c:2235).
+#[cfg(any(feature = "encoder", test))]
 const VAD_NO_DECISION: i32 = -1;
 
 /// libopus `compute_frame_energy` (float build): the mean square of the
 /// input, at the float API's scale.
+#[cfg(any(feature = "encoder", test))]
 fn compute_frame_energy(input: PcmInput<'_>, len: usize) -> f32 {
     let sum = match input {
         PcmInput::F32(s) => s[..len].iter().fold(0.0f32, |acc, &x| acc + x * x),
@@ -507,11 +542,14 @@ fn compute_frame_energy(input: PcmInput<'_>, len: usize) -> f32 {
 /// libopus `{mono,stereo}_{voice,music}_bandwidth_thresholds` (the mono and
 /// stereo tables are the same): the rate and hysteresis for NB<->MB,
 /// MB<->WB, WB<->SWB and SWB<->FB.
+#[cfg(any(feature = "encoder", test))]
 const VOICE_BANDWIDTH_THRESHOLDS: [i32; 8] = [9000, 700, 9000, 700, 13500, 1000, 14000, 2000];
+#[cfg(any(feature = "encoder", test))]
 const MUSIC_BANDWIDTH_THRESHOLDS: [i32; 8] = [9000, 700, 9000, 700, 11000, 1000, 12000, 2000];
 
 /// libopus `StereoWidthState`.
 #[derive(Clone, Copy, Default)]
+#[cfg(any(feature = "encoder", test))]
 struct StereoWidthState {
     xx: f32,
     xy: f32,
@@ -522,6 +560,7 @@ struct StereoWidthState {
 
 /// libopus `compute_stereo_width` (float build): how far the two channels
 /// of the input are from mono, 0 to 1, smoothed over about a second.
+#[cfg(any(feature = "encoder", test))]
 fn compute_stereo_width(
     input: PcmInput<'_>,
     frame_size: usize,
@@ -587,6 +626,7 @@ fn compute_stereo_width(
 /// rather than SILK or Hybrid (opus_encode_native): between music's and
 /// speech's threshold by the voice estimate (Q7), speech's between mono's
 /// and stereo's by the stereo width, raised for VoIP, with hysteresis.
+#[cfg(any(feature = "encoder", test))]
 fn compute_mode_threshold(
     application: Application,
     stereo_width: f32,
@@ -612,16 +652,19 @@ fn compute_mode_threshold(
 
 /// C `bits_to_bitrate` (opus_private.h, libopus 1.6): bits per frame to b/s,
 /// through the 6x frame rate so 60 ms frames (16.67 Hz) round like libopus.
+#[cfg(any(feature = "encoder", test))]
 fn bits_to_bitrate(bits: i32, fs: i32, frame_size: usize) -> i32 {
     (bits as i64 * (6 * fs as i64 / frame_size as i64) / 6) as i32
 }
 
 /// C `bitrate_to_bits` (opus_private.h, libopus 1.6): b/s to bits per frame.
+#[cfg(any(feature = "encoder", test))]
 fn bitrate_to_bits(bitrate: i32, fs: i32, frame_size: usize) -> i32 {
     (bitrate as i64 * 6 / (6 * fs as i64 / frame_size as i64)) as i32
 }
 
 /// SILK's share of a hybrid packet, following libopus's per-channel table.
+#[cfg(any(feature = "encoder", test))]
 fn compute_silk_rate_for_hybrid(
     rate_bps: i32,
     bandwidth: Bandwidth,
@@ -675,6 +718,7 @@ fn compute_silk_rate_for_hybrid(
 /// (opus_encoder.c:2286, 2448-2464). CELT's `OPUS_SET_BITRATE` refuses rates
 /// of 500 b/s or less, so CELT then keeps the unlimited rate, and caps the
 /// rate at 750 kb/s per channel (celt_encoder.c:3001-3009).
+#[cfg(any(feature = "encoder", test))]
 fn celt_bitrate(mode: OpusMode, vbr: bool, bitrate: i32, silk_rate: i32, channels: usize) -> i32 {
     let requested = if mode == OpusMode::Hybrid {
         bitrate - silk_rate
@@ -691,6 +735,7 @@ fn celt_bitrate(mode: OpusMode, vbr: bool, bitrate: i32, silk_rate: i32, channel
 /// The size of a mode switch's 5 ms CELT redundancy frame, or 0 when too few
 /// bytes are left for it to beat the decoder's concealment (libopus
 /// `compute_redundancy_bytes`, opus_encoder.c:1142-1168).
+#[cfg(any(feature = "encoder", test))]
 fn compute_redundancy_bytes(
     max_data_bytes: usize,
     bitrate_bps: i32,
@@ -716,6 +761,7 @@ fn compute_redundancy_bytes(
 /// their own (`celt_encode_with_ec` without one). `vbr` says whether the
 /// encoder's rate settings make the frame VBR. Returns the frame's final
 /// range.
+#[cfg(any(feature = "encoder", test))]
 fn encode_celt_side_frame(
     celt: &mut CeltEncoder,
     pcm: &[f32],
@@ -747,6 +793,7 @@ fn encode_celt_side_frame(
     rc.rng
 }
 
+#[cfg(any(feature = "encoder", test))]
 fn hybrid_hb_gain(celt_rate: i32) -> f32 {
     1.0 - 0.5 * (-(celt_rate as f32) / 1024.0).exp2()
 }
@@ -755,6 +802,7 @@ fn hybrid_hb_gain(celt_rate: i32) -> f32 {
 /// 2297-2312): `pcm` receives the delayed history, then the high-passed
 /// frame, and the delay line moves on by the frame.
 #[allow(clippy::too_many_arguments)]
+#[cfg(any(feature = "encoder", test))]
 fn push_delay_history(
     delay_buffer: &mut [f32],
     pcm: &mut [f32],
@@ -800,6 +848,7 @@ fn push_delay_history(
 /// gain_fade from 0 to Q15ONE with the squared CELT window
 /// (opus_encoder.c:2202-2203), in the fixed-point arithmetic of the 16-bit
 /// SILK input.
+#[cfg(any(feature = "encoder", test))]
 fn prefill_fade(x: i16, k: usize, fs: i32) -> i16 {
     let window = modes::default_mode().window;
     let inc = (48000 / fs).max(1) as usize;
@@ -820,6 +869,7 @@ fn prefill_fade(x: i16, k: usize, fs: i32) -> i16 {
 /// buffered input is resampled to the API rate, and back through the input
 /// resampler, set up afresh for the new rate, which leaves both the buffer
 /// and the resampler state at the new rate.
+#[cfg(any(feature = "encoder", test))]
 fn silk_move_history(
     enc: &mut SilkEncoderState,
     resampler: &mut silk::resampler::SilkResampler,
@@ -846,6 +896,7 @@ fn silk_move_history(
 
 /// Move the history of the 16-bit SILK input on by `frame`: it keeps the
 /// latest `history.len()` samples.
+#[cfg(any(feature = "encoder", test))]
 fn push_silk_history(history: &mut [i16], frame: &[i16]) {
     let n = history.len();
     if frame.len() >= n {
@@ -856,6 +907,7 @@ fn push_silk_history(history: &mut [i16], frame: &[i16]) {
     }
 }
 
+#[cfg(any(feature = "encoder", test))]
 fn gain_fade(pcm: &mut [f32], previous: f32, gain: f32, channels: usize, fs: i32) {
     let window = modes::default_mode().window;
     let inc = 48000 / fs as usize;
@@ -1077,6 +1129,7 @@ fn state_mut<T: ?Sized>(b: &mut T) -> &mut T {
     b
 }
 
+#[cfg(any(feature = "encoder", test))]
 impl OpusEncoder {
     pub fn new(
         sampling_rate: i32,
@@ -4430,6 +4483,7 @@ impl OpusDecoder {
     }
 }
 
+#[cfg(any(feature = "encoder", test))]
 fn frame_rate_from_params(sampling_rate: i32, frame_size: usize) -> Option<i32> {
     let frame_size = frame_size as i32;
     if frame_size <= 0 {
@@ -4457,6 +4511,7 @@ fn frame_rate_from_params(sampling_rate: i32, frame_size: usize) -> Option<i32> 
     Some(fs / frame_size)
 }
 
+#[cfg(any(feature = "encoder", test))]
 fn gen_toc(mode: OpusMode, frame_rate: i32, bandwidth: Bandwidth, channels: usize) -> u8 {
     let mut rate = frame_rate;
     let mut period = 0;

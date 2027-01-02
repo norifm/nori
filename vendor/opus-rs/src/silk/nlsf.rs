@@ -1,8 +1,11 @@
 use crate::silk::define::*;
 use crate::silk::macros::*;
+#[cfg(any(feature = "encoder", test))]
 use crate::silk::nlsf_encode::silk_nlsf_encode;
+#[cfg(any(feature = "encoder", test))]
 use crate::silk::structs::*;
 use crate::silk::tables::*;
+#[cfg(any(feature = "encoder", test))]
 use crate::silk::tables_nlsf::*;
 
 use crate::silk::lpc_analysis::*;
@@ -365,6 +368,7 @@ pub fn silk_nlsf_vq_weights_laroia(p_w_q5: &mut [i16], p_nlsf_q15: &[i16], d: us
     p_w_q5[d - 1] = silk_limit(tmp2_int + tmp1_int, 0, i16::MAX as i32) as i16;
 }
 
+#[cfg(any(feature = "encoder", test))]
 pub fn silk_process_nlsfs(
     ps_enc: &mut SilkEncoderState,
     ps_enc_ctrl: &mut SilkEncoderControl,
