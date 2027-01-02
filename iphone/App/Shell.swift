@@ -36,16 +36,20 @@ struct Root: View {
     var body: some View {
         @Bindable var nori = Nori.shared
         let look = Theme.shared.look
-        ZStack {
-            look.paper.ignoresSafeArea()
-            if nori.stage == .welcome || nori.signingIn { Welcome().transition(.opacity) } else if case .unopened(let name, let reason) = nori.stage { UnopenedPage(name: name, reason: reason).transition(.opacity) } else if nori.stage != .starting { Shell().transition(.opacity) }
+        VStack(spacing: 0) {
+            Toast()
+            JamCalls()
+            ZStack {
+                look.paper.ignoresSafeArea()
+                if nori.stage == .welcome || nori.signingIn { Welcome().transition(.opacity) } else if case .unopened(let name, let reason) = nori.stage { UnopenedPage(name: name, reason: reason).transition(.opacity) } else if nori.stage != .starting { Shell().transition(.opacity) }
+            }
+            .animation(Theme.shared.fade, value: nori.stage == .welcome || nori.signingIn)
+            .wearing(look)
+            .environment(\.locale, Locale(identifier: nori.language))
+            .id(nori.language)
+            .overlay { ThanksOverlay() }
         }
-        .animation(Theme.shared.fade, value: nori.stage == .welcome || nori.signingIn)
-        .wearing(look)
-        .environment(\.locale, Locale(identifier: nori.language))
-        .id(nori.language)
-        .overlay { ThanksOverlay() }
-        .overlay(alignment: .top) { VStack(spacing: 0) { Toast(); JamCalls() } }
+        .background(look.paper.ignoresSafeArea())
         .fullScreenCover(isPresented: $nori.asksSetup, onDismiss: nori.offerLatePairing) { SetupPages().modifier(SheetToast()) }
         .sheet(isPresented: $nori.asksToPair) { SyncUpgrade { nori.wanted = .pair("") } }
         .sheet(item: $nori.signIn) { SignInPage(ask: $0) }
@@ -276,15 +280,33 @@ struct WindowReader: UIViewRepresentable {
 }
 
 struct SheetToast: ViewModifier {
+    var handle = false
+    var height: CGFloat?
     @State private var id = UUID()
+    @State private var header: CGFloat = 0
 
     func body(content: Content) -> some View {
-        content
-            .overlay(alignment: .top) { Toast(sheet: id) }
-            .onAppear {
-                if !ToastSheets.shared.stack.contains(id) { ToastSheets.shared.stack.append(id) }
+        VStack(spacing: 0) {
+            // Keep the handle and notice above the scroll view. Short sheets
+            // grow by this much so the controls stay where they were tapped.
+            VStack(spacing: 0) {
+                if handle {
+                    Capsule().fill(Theme.shared.look.line).frame(width: 36, height: 4).padding(.top, 10)
+                }
+                Toast(sheet: id)
             }
-            .onDisappear { ToastSheets.shared.stack.removeAll { $0 == id } }
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { header = $0 }
+            content
+        }
+        // The system resizes the detent immediately. Animating its contents
+        // separately would pull the title up through the notice.
+        .animation(nil, value: height == nil ? nil : Nori.shared.toast?.id)
+        .sheetHeight(height.map { $0 + header })
+        .onAppear {
+            if !ToastSheets.shared.stack.contains(id) { ToastSheets.shared.stack.append(id) }
+        }
+        .onDisappear { ToastSheets.shared.stack.removeAll { $0 == id } }
     }
 }
 
@@ -299,7 +321,7 @@ private struct Toast: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
                 .gesture(DragGesture(minimumDistance: 8).onEnded { if $0.translation.height < -4 || abs($0.translation.width) > 60 { Nori.shared.hush() } })
-                .transition(Theme.shared.moves ? .move(edge: .top).combined(with: .opacity) : .opacity)
+                .transition(sheet == nil && Theme.shared.moves ? .move(edge: .top).combined(with: .opacity) : .opacity)
         }
     }
 }

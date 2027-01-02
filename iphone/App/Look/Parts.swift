@@ -759,13 +759,15 @@ private struct SheetDepth: UIViewControllerRepresentable {
 
 extension View {
     /// One stage, as tall as what it holds, and never over the clock.
-    func sheetHeight(_ height: CGFloat) -> some View {
-        presentationDetents([.height(min(height, (UIApplication.shared.window.map { $0.bounds.height - $0.safeAreaInsets.top } ?? 800) - 8))])
+    @ViewBuilder func sheetHeight(_ height: CGFloat?) -> some View {
+        if let height {
+            presentationDetents([.height(min(height, (UIApplication.shared.window.map { $0.bounds.height - $0.safeAreaInsets.top } ?? 800) - 8))])
+        } else { self }
     }
 
-    func sheetDepth() -> some View {
+    func sheetDepth(height: CGFloat? = nil) -> some View {
         background { SheetDepth().allowsHitTesting(false).accessibilityHidden(true) }
-            .modifier(SheetToast())
+            .modifier(SheetToast(handle: true, height: height))
     }
 }
 
@@ -781,7 +783,6 @@ struct SheetPage<Content: View>: View {
         let look = Theme.shared.look
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Capsule().fill(look.line).frame(width: 36, height: 4).padding(.vertical, 10).frame(maxWidth: .infinity)
                 if !title.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title).type(19, .semibold, most: 28).tracking(-0.2).lineLimit(2).accessibilityAddTraits(.isHeader)
@@ -793,14 +794,14 @@ struct SheetPage<Content: View>: View {
                 }
                 content
             }
-            .padding(.bottom, 12)
+            .padding(.top, 10).padding(.bottom, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
         .background(look.raised.ignoresSafeArea())
-        .sheetHeight(height)
         .presentationDragIndicator(.hidden)
-        .sheetDepth()
+        .sheetDepth(height: height)
         .presentationCornerRadius(Radius.sheet)
         .presentationBackground(look.raised)
         .environment(\.inSheet, true)
