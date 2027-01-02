@@ -10,8 +10,10 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
-from incremental import KEEP_UNITS_FOR, MAX_AGE, STAMP, clean_worktree, prune, prune_units, size, units
+from incremental import (IDLE_STAMP, KEEP_UNITS_FOR, MAX_AGE, STAMP, clean_idle, clean_worktree,
+                         prune, prune_units, size, units)
 
 
 def session(profile, crate, name, used):
@@ -189,6 +191,36 @@ class SupersededUnits(unittest.TestCase):
                 self.assertTrue(all(path.is_file() for path in outputs))
             prune_units(debug.parent)
             self.assertEqual([path.is_file() for path in outputs], [False, False, False, True])
+
+    def test_idle_sweep_retries_busy_profiles_then_only_expires_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp).resolve()
+            debug = target / "debug"
+            old = time.time() - 3 * KEEP_UNITS_FOR
+            replaced = unit(debug, "core", 1, old)
+            current = unit(debug, "core", 2, old + 1)
+            (target / STAMP).touch()
+            os.utime(target / STAMP, (old, old))
+            with (debug / ".cargo-lock").open("a+b") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                clean_idle(target)
+                self.assertTrue(replaced.exists())
+            clean_idle(target)
+            self.assertFalse(replaced.exists())
+
+            swept = old + 2 * KEEP_UNITS_FOR - 60
+            os.utime(target / IDLE_STAMP, (swept, swept))
+            expired = session(debug, "core-1", "expired", time.time() - MAX_AGE - 1)
+            with patch("incremental.units", side_effect=AssertionError("reread unchanged fingerprints")):
+                clean_idle(target)
+            self.assertFalse(expired.exists())
+
+            # A local build makes the next idle sweep necessary again.
+            unit(debug, "core", 3, swept)
+            os.utime(target / IDLE_STAMP, (swept, swept))
+            os.utime(target / STAMP, (swept, swept))
+            clean_idle(target)
+            self.assertFalse(current.exists())
 
     def test_a_build_cleans_idle_worktrees(self):
         with tempfile.TemporaryDirectory() as tmp:

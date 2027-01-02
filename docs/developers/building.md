@@ -711,8 +711,9 @@ removes superseded sessions, drops entries over 14 days old, and evicts the olde
 an hour it also removes compiled units that newer ones replaced: Cargo keeps every version of a crate it
 has built, and the wrapper keeps the newest, what those were built with, and anything from the past four hours.
 sccache may have a library if an older one is needed again. Worktrees that have not built for four hours get
-the same cleanup from builds elsewhere. Busy profiles wait for a later cleanup. Removing the worktree removes
-its data with it.
+the same cleanup from builds elsewhere. Once all units have passed the four-hour window, only incremental
+sessions need further age checks until the next queued build there. Busy profiles wait for a later cleanup.
+Removing the worktree removes its data with it.
 
 The Slint UI generates hundreds of thousands of lines of Rust. An edit can renumber its elements,
 so it keeps no incremental data. In local Cargo debug builds on macOS and Linux,
