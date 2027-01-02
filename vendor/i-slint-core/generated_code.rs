@@ -57,7 +57,7 @@ pub unsafe fn get_field<T: Clone>(property: &Property<T>) -> T {
     unsafe { pin_field(property) }.get()
 }
 
-/// Where a field is in its component, in bytes from the start. Only [`offset`] and
+/// Where a field is in its component, in bytes from the start. Only [`offset`], [`offsets`] and
 /// [`property_offset`] make one.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
@@ -93,6 +93,24 @@ pub const unsafe fn offset(object: Object, field: *const ()) -> PlaceOffset {
     let offset = unsafe { field.byte_offset_from(object) };
     assert!(offset >= 0, "the field is before its component");
     PlaceOffset(offset as usize)
+}
+
+/// [`offset`] for each of `fields`. One call for a whole table is less for rustc to check.
+///
+/// # Safety
+/// See [`offset`].
+pub const unsafe fn offsets<const N: usize>(
+    object: Object,
+    fields: [*const (); N],
+) -> [PlaceOffset; N] {
+    let mut offsets = [PlaceOffset::START; N];
+    let mut index = 0;
+    while index < N {
+        // Safety: by the contract of this function
+        offsets[index] = unsafe { offset(object, fields[index]) };
+        index += 1;
+    }
+    offsets
 }
 
 /// Like [`offset`]. The generated code later reads a `Property<T>` there, which this checks.

@@ -2,8 +2,9 @@
 
 This is i-slint-compiler 1.19.1 from crates.io, without its tests and benches. The
 upstream licenses are in LICENSES. The root manifest patches crates.io and excludes
-this copy from the workspace. The changes to the generated code are in `generator/rust.rs` and
-`generator/rust_literals.rs`. The others make the compiler itself cheaper to build, see the end.
+this copy from the workspace. The changes to the generated code are in `generator/rust.rs`,
+`generator/rust_literals.rs` and `generator/rust_code_formatter.rs`. The formatter keeps the
+line breaks rustc needs and skips indentation. Other changes make the compiler cheaper to build.
 Three widget sources also omit an empty final line.
 
 Slint's Rust generator writes a type with its own traits, virtual table and closures
@@ -19,6 +20,8 @@ writes data and plain functions for a runtime that exists once,
   only read another property, a theme color or a layout's result are data.
 - A parent's property is read through a table of field offsets, one per component.
   `property_offset` checks the type of each when the table is compiled.
+- The offsets of a component's constant properties come from one `offsets` call, and a
+  `LayoutInfo` that changes some fields of another names only those.
 - Numbers are written in the type they are used as. A cast costs rustc a check, and
   parentheses around a whole value cost a lint each.
 - Item trees are spread over modules, because rustc does not split a module between

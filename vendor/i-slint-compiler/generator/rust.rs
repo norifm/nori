@@ -1227,10 +1227,7 @@ fn handle_property_init(
         };
         let handler = self_fn(args, ret, body);
         let install = install("handle", "set_callback_handler", handler);
-        init.push(quote!({
-            #[allow(unreachable_code, unused)]
-            #install
-        }));
+        init.push(install);
     } else if let Some(forward) = forward_binding(prop, binding_expression, ctx) {
         init.push(forward);
     } else {
@@ -2317,7 +2314,7 @@ fn generate_sub_component_body(
             static CONSTANT_PROPERTIES: [sp::PlaceOffset; #constant_count] = unsafe {
                 let it = ::core::mem::MaybeUninit::<#inner_component_id>::uninit();
                 let it = it.as_ptr();
-                [#(sp::offset(it as *const (), &raw const (*it).#fields as *const ())),*]
+                sp::offsets(it as *const (), [#(&raw const (*it).#fields as *const ()),*])
             };
             sp::set_constant_offsets(_self as *const Self as sp::Object, &CONSTANT_PROPERTIES)
         };));
@@ -4851,10 +4848,23 @@ fn compile_struct(expr: &Expression, ctx: &EvaluationContext) -> TokenStream {
         let is_layout_info = matches!(&ty.name, StructName::Builtin(BS::LayoutInfo));
         if is_layout_info && values.len() == ty.fields.len() {
             // The most common struct by far. Its fields are in this order, all of them lengths for Rust.
-            let values = ty.fields.keys().map(|k| {
+            let field = |k: &SmolStr| {
                 let target = if k == "stretch" { Type::Float32 } else { Type::LogicalLength };
                 compile_as(&values[k], &target, ctx)
-            });
+            };
+            // Most change a few fields of another one. Naming the rest costs a cast for each.
+            let source = ty.fields.keys().find_map(|k| copied_layout_info(&values[k], k));
+            if let Some(source) = source {
+                let changed = ty
+                    .fields
+                    .keys()
+                    .filter(|k| copied_layout_info(&values[*k], k) != Some(source))
+                    .map(|k| (ident(k), field(k)));
+                let (keys, changed): (Vec<_>, Vec<_>) = changed.unzip();
+                let source = ident(source);
+                return quote!(sp::LayoutInfo { #(#keys: #changed,)* ..#source });
+            }
+            let values = ty.fields.keys().map(field);
             quote!(sp::layout_info(#(#values),*))
         } else if supports_struct_literal {
             let (keys, elem): (Vec<_>, Vec<_>) = ty
@@ -4883,6 +4893,18 @@ fn compile_struct(expr: &Expression, ctx: &EvaluationContext) -> TokenStream {
             .map(|(k, field_ty)| values.get(k).map(|e| compile_as(e, field_ty, ctx)));
         quote!((#(#elem,)*))
     }
+}
+
+/// The local variable with a `LayoutInfo` when `value` is just the `field` of it.
+fn copied_layout_info<'a>(value: &'a Expression, field: &str) -> Option<&'a SmolStr> {
+    let Expression::StructFieldAccess { base, name } = value else { return None };
+    let Expression::ReadLocalVariable { name: variable, ty: Type::Struct(ty) } = base.as_ref()
+    else {
+        return None;
+    };
+    let is_layout_info =
+        matches!(ty.name, StructName::Builtin(crate::langtype::BuiltinStruct::LayoutInfo));
+    (is_layout_info && name == field).then_some(variable)
 }
 
 /// Compile the value of a field of type `target` in the named struct `owner`.

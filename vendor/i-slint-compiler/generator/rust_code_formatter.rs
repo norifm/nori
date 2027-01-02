@@ -15,15 +15,7 @@ pub fn write_formatted(code: &TokenStream, sink: impl std::io::Write) -> std::io
 
 const MAX_LINE_LENGTH: usize = 200;
 
-/// A line break followed by the indentation of 32 levels, the most that is written.
-const LINE_BREAK_AND_INDENTATION: [u8; 129] = {
-    let mut bytes = [b' '; 129];
-    bytes[0] = b'\n';
-    bytes
-};
-
 struct CodeFormatter<Sink> {
-    indentation: usize,
     column: usize,
     /// We are currently in a string
     in_string: bool,
@@ -36,22 +28,14 @@ struct CodeFormatter<Sink> {
 
 impl<Sink> CodeFormatter<Sink> {
     fn new(sink: Sink) -> Self {
-        Self { indentation: 0, column: 0, in_string: false, in_char: 0, escaped: false, sink }
+        Self { column: 0, in_string: false, in_char: 0, escaped: false, sink }
     }
 
     /// Whether to break the line after the byte `c`, keeping track of strings and chars.
     fn break_after(&mut self, c: u8) -> bool {
         self.column += 1;
         match c {
-            b'{' if !self.in_string && self.in_char == 0 => {
-                self.indentation += 1;
-                true
-            }
-            b'}' if !self.in_string && self.in_char == 0 => {
-                self.indentation -= 1;
-                true
-            }
-            b';' if !self.in_string && self.in_char == 0 => true,
+            b'{' | b'}' | b';' if !self.in_string && self.in_char == 0 => true,
             b'"' if !self.in_string && self.in_char == 0 => {
                 self.in_string = true;
                 self.escaped = false;
@@ -100,8 +84,8 @@ impl<Sink: std::io::Write> std::io::Write for CodeFormatter<Sink> {
         while let Some(idx) = s.iter().position(|c| self.break_after(*c)) {
             let idx = idx + 1;
             self.sink.write_all(&s[..idx])?;
-            let indentation = (4 * self.indentation).min(LINE_BREAK_AND_INDENTATION.len() - 1);
-            self.sink.write_all(&LINE_BREAK_AND_INDENTATION[..1 + indentation])?;
+            // Indenting half a million generated lines adds 12 MB to each UI build.
+            self.sink.write_all(b"\n")?;
             self.column = 0;
             s = &s[idx..];
         }
@@ -126,46 +110,46 @@ fn formatter_test() {
     assert_eq!(
         format_code("fn main() { if ';' == '}' { return \";\"; } else { panic!() } }"),
         r#"fn main() {
-     if ';' == '}' {
-         return ";";
-         }
-     else {
-         panic!() }
-     }
+ if ';' == '}' {
+ return ";";
+ }
+ else {
+ panic!() }
+ }
 "#
     );
 
     assert_eq!(
         format_code(r#"fn xx<'lt>(foo: &'lt str) { println!("{}", '\u{f700}'); return Ok(()); }"#),
         r#"fn xx<'lt>(foo: &'lt str) {
-     println!("{}", '\u{f700}');
-     return Ok(());
-     }
+ println!("{}", '\u{f700}');
+ return Ok(());
+ }
 "#
     );
 
     assert_eq!(
         format_code(r#"fn main() { ""; "'"; "\""; "{}"; "\\"; "\\\""; }"#),
         r#"fn main() {
-     "";
-     "'";
-     "\"";
-     "{}";
-     "\\";
-     "\\\"";
-     }
+ "";
+ "'";
+ "\"";
+ "{}";
+ "\\";
+ "\\\"";
+ }
 "#
     );
 
     assert_eq!(
         format_code(r#"fn main() { '"'; '\''; '{'; '}'; '\\'; }"#),
         r#"fn main() {
-     '"';
-     '\'';
-     '{';
-     '}';
-     '\\';
-     }
+ '"';
+ '\'';
+ '{';
+ '}';
+ '\\';
+ }
 "#
     );
 
