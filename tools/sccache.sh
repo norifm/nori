@@ -34,13 +34,13 @@ case "${CARGO_PKG_NAME-} $* " in
       args[index]=${output#"$PWD"/}
       export RUSTC_BOOTSTRAP=1
       set -- "${args[@]}" -Zremap-cwd-prefix=.
-      # A first build or a new feature set can use the shared cache. On local edits
-      # reuse rustc's session without storing a full library per edit, per dependent.
-      if [[ ${CI-} != true && -n $name && -n $incremental && -f $output/../fingerprint/dep-lib-$name ]]; then
-        for graph in "$incremental"/"$name"-*/s-*-final/dep-graph.bin; do
-          if [[ -f $graph ]]; then shared=no; break; fi
-        done
-      fi
+    fi
+    # Local edits in any incremental profile can reuse rustc's session. Keep
+    # sharing first builds and new feature sets, even in a populated target.
+    if [[ ${CI-} != true && -n $name && -n $incremental && -n $output && -f $output/../fingerprint/dep-lib-$name ]]; then
+      for graph in "$incremental"/"$name"-*/s-*-final/dep-graph.bin; do
+        if [[ -f $graph ]]; then shared=no; break; fi
+      done
     fi
     ;;
 esac

@@ -675,8 +675,9 @@ unrecognized layout skips the clone. Set `NORI_COLD_BUILD=1` to skip it explicit
 
 The worktrees share these caches:
 
-- sccache keeps up to 30 GB of compiled libraries for dependencies and workspace crates
-  (`SCCACHE_CACHE_SIZE` in `.cargo/config.toml`). Queued builds register worktree roots with sccache
+- sccache keeps up to 16 GiB of compiled libraries across profiles and worktrees. To change
+  the limit, export `SCCACHE_CACHE_SIZE` before the server starts. An idle server exits after
+  ten minutes. Queued builds register worktree roots with sccache
   0.20.1 or later so the same crate can reuse cached output across worktrees. Registration can
   restart the server, so a build running alongside another leaves it to the next solo build. For a direct Cargo
   command in a fresh worktree, run `python3 tools/sccache_roots.py` first. Code that reads its

@@ -187,6 +187,33 @@ class Resources(unittest.TestCase):
         first.communicate("\n", timeout=5)
         self.read(second)
 
+    def test_server_uses_the_same_cache_limit_as_cargo(self):
+        from sccache_roots import server_env
+        root = Path.cwd()
+        defaults = {"SCCACHE_CACHE_SIZE": "16G"}
+        self.assertEqual(server_env(root, [], defaults, {})["SCCACHE_CACHE_SIZE"], "16G")
+        override = {"SCCACHE_CACHE_SIZE": "5G"}
+        self.assertEqual(server_env(root, [], defaults, override)["SCCACHE_CACHE_SIZE"], "5G")
+
+    def test_idle_cache_reports_requested_roots_before_the_server_starts(self):
+        import json
+        from unittest.mock import patch
+        import sccache_roots
+
+        root = Path(__file__).resolve().parent.parent
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(shutil, "which", return_value="sccache"),
+            patch.object(sccache_roots, "worktrees", return_value=[str(root)]),
+            patch.object(subprocess, "run") as run,
+        ):
+            for mode, expected in ((None, ["--show-stats", "--start-server"]), ("ReadWrite", ["--show-stats"])):
+                run.reset_mock()
+                run.return_value.returncode = 0
+                run.return_value.stdout = json.dumps({"basedirs": [str(root)], "effective_cache_mode": mode})
+                sccache_roots.share(root)
+                self.assertEqual([call.args[0][1] for call in run.call_args_list], expected)
+
     @unittest.skipIf(os.name == "nt", "a shell script")
     def test_the_compiler_wrapper(self):
         wrapper = Path(__file__).with_name("sccache.sh")
@@ -258,27 +285,28 @@ class Resources(unittest.TestCase):
 
             # A matching feature set AND local incremental session identify repeated edits.
             root = Path(tmp).resolve() / "two words"
-            profile = root / "target/debug"
-            output = profile / "build/nori-core/hash/out"
-            output.mkdir(parents=True)
-            inc = profile / "incremental"
-            graph = inc / "nori_core-ab12-main/s-1-final/dep-graph.bin"
-            graph.parent.mkdir(parents=True)
-            marker = output.parent / "fingerprint/dep-lib-nori_core"
-            marker.parent.mkdir()
+            for folder in ("target/debug", "target/release", "target/aarch64-linux-android/android-dev", "custom/debug"):
+                profile = root / folder
+                output = profile / "build/nori-core/hash/out"
+                output.mkdir(parents=True)
+                inc = profile / "incremental"
+                graph = inc / "nori_core-ab12-main/s-1-final/dep-graph.bin"
+                graph.parent.mkdir(parents=True)
+                marker = output.parent / "fingerprint/dep-lib-nori_core"
+                marker.parent.mkdir()
 
-            def compiler(ci=""):
-                return compile("rustc", "nori_core", f"{tmp}:/usr/bin:/bin", "--out-dir", str(output),
-                               "-C", f"incremental={inc}", "-C", "strip=debuginfo", ci=ci, cwd=root).split()[0]
+                def compiler(ci=""):
+                    return compile("rustc", "nori_core", f"{tmp}:/usr/bin:/bin", "--out-dir", str(output),
+                                   "-C", f"incremental={inc}", "-C", "strip=debuginfo", ci=ci, cwd=root).split()[0]
 
-            self.assertEqual(compiler(), "sccache")
-            graph.touch()
-            self.assertEqual(compiler(), "sccache")
-            marker.touch()
-            self.assertEqual(compiler(), "rustc")
-            self.assertEqual(compiler(ci="true"), "sccache")
-            graph.unlink()
-            self.assertEqual(compiler(), "sccache")
+                self.assertEqual(compiler(), "sccache")
+                graph.touch()
+                self.assertEqual(compiler(), "sccache")
+                marker.touch()
+                self.assertEqual(compiler(), "rustc")
+                self.assertEqual(compiler(ci="true"), "sccache")
+                graph.unlink()
+                self.assertEqual(compiler(), "sccache")
 
             self.assertIn("symbol-mangling-version=hashed", linked("nori_desktop_ui", "-C", "strip=debuginfo"))
             ci = compile("rustc", "nori_desktop_ui", "/usr/bin:/bin", "-C", "strip=debuginfo", ci="true")
