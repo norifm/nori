@@ -102,7 +102,7 @@ struct ItemRow: View {
         } else if item.kind == "folder" {
             Glyph(Iconoir.folder, 20).foregroundStyle(look.soft).padding(.trailing, 12)
         } else if !bare {
-            Cover(id: item.cover, side: featured ? 64 : plain || item.kind == "song" && !item.station ? 44 : 48, round: item.kind.lowercased().hasSuffix("artist"))
+            Cover(id: item.cover, side: featured ? 64 : plain || item.kind == "song" && !item.station ? 44 : 48, round: item.kind.lowercased().hasSuffix("artist"), mark: item.glyph)
                 // A station that plays has its bars over its cover, as it has no number for them to stand in for.
                 .overlay {
                     if item.station, current { Playing(moving: Nori.shared.now.playing).foregroundStyle(.white).frame(width: 18, height: 18).frame(width: 48, height: 48).background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: Radius.cover, style: .continuous)) }
@@ -146,10 +146,10 @@ struct ItemRow: View {
             // No row has its time: a song's info says how long it is.
             return (item.explicit ? "🅴 " : "") + (item.subtitle.lowercased() == artist?.lowercased() ? "" : item.subtitle)
         case "artist", "downloadedArtist": return item.count > 0 ? Say.albums(item.count) : ""
-        case "downloadedPlaylist": return Say.listCaption(item.count, item.seconds)
+        case "downloadedPlaylist": return item.counted ? Say.listCaption(item.count, item.seconds) : ""
         case "playlist":
-            guard menu != nil else { return item.count > 0 ? Say.songs(item.count) : item.subtitle }
-            return [owned ? item.subtitle : "", item.count > 0 ? Say.songs(item.count) : "", item.seconds > 0 ? Fmt.clock(ms: item.seconds * 1000) : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+            guard menu != nil else { return item.counted ? item.songs : item.subtitle }
+            return [owned ? item.subtitle : "", item.songs, item.seconds > 0 ? Fmt.clock(ms: item.seconds * 1000) : ""].filter { !$0.isEmpty }.joined(separator: " · ")
         case "smart", "more", "genre", "decade": return ""
         default: return item.subtitle
         }
@@ -165,7 +165,7 @@ struct TopResult: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            Cover(id: item.cover, side: 178, radius: 0, plate: false)
+            Cover(id: item.cover, side: 178, radius: 0, plate: false, fallsBack: true, mark: item.glyph)
                 .mask(LinearGradient(stops: [.init(color: .black, location: 0.55), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
             VStack(alignment: .leading, spacing: 0) {
                 Text(kind.uppercased()).type(11.5, .semibold, most: 15).kerning(0.7).opacity(0.65)
@@ -195,7 +195,7 @@ struct TopResult: View {
     private var line: String {
         switch item.kind {
         case "artist": return item.count > 0 ? Say.albums(item.count) : ""
-        case "playlist": return item.count > 0 ? Say.songs(item.count) : item.subtitle
+        case "playlist": return item.counted ? item.songs : item.subtitle
         default: return item.subtitle
         }
     }
@@ -299,7 +299,7 @@ struct Card: View {
                 SwiftUI.Group {
                     // What has no picture of its own shows a few of what it holds.
                     if item.covers.count >= 4 { Collage(covers: item.covers, side: side).background(look.raised).clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous)) } else {
-                        Cover(id: item.cover, side: side, radius: Radius.card, round: round)
+                        Cover(id: item.cover, side: side, radius: Radius.card, round: round, mark: item.glyph)
                     }
                 }
                 .overlay(alignment: .bottomTrailing) { if let mark = item.mark { SourceMark(mark: mark) } }
@@ -322,7 +322,7 @@ struct Card: View {
         if dated { return item.year > 0 ? "\(item.year)" : "" }
         switch item.kind {
         case "artist": return item.count > 0 ? Say.albums(item.count) : ""
-        case "playlist": return item.count > 0 ? Say.songs(item.count) : item.subtitle
+        case "playlist": return item.counted ? item.songs : item.subtitle
         case "album" where item.subtitle.isEmpty: return item.year > 0 ? "\(item.year)" : ""
         default: return item.subtitle
         }

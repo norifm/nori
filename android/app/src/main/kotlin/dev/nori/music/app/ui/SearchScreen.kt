@@ -328,7 +328,7 @@ private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: SearchRes
             Top(a.name, a.albumCount?.takeIf { it > 0u }?.let { say.albums(it.toInt()) }.orEmpty(), a.coverArt, a.isExternal, { vm.remember(); nav.artist(a.id, a) }, { vm.remember(); actions.play(dev.nori.music.app.vm.CardItem.OfArtist(a)) })
         }
         SearchKind.PLAYLISTS -> r.playlists[at].let { p ->
-            Top(p.name, p.songCount?.takeIf { it > 0u }?.let { say.songs(it.toInt()) } ?: p.comment.orEmpty(), p.coverArt, remember(p.id) { isProviderId(p.id) }, { vm.remember(); nav.playlist(p.id, p) }, { vm.remember(); actions.play(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) })
+            Top(p.name, playlistLine(p), p.coverArt, remember(p.id) { isProviderId(p.id) }, { vm.remember(); nav.playlist(p.id, p) }, { vm.remember(); actions.play(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) })
         }
     }
     val address = when (t.kind) {
@@ -348,7 +348,10 @@ private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: SearchRes
     ) {
         Row {
             Box(Modifier.size(TOP_HEIGHT)) {
-                Cover(url, TOP_HEIGHT, radius = 0.dp, plate = false)
+                Cover(
+                    url, TOP_HEIGHT, radius = 0.dp,
+                    glyph = when (t.kind) { SearchKind.ARTISTS -> Iconoir.User; SearchKind.PLAYLISTS -> Iconoir.Playlist; else -> Iconoir.MusicNote },
+                )
                 Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Brush.horizontalGradient(0.55f to androidx.compose.ui.graphics.Color.Transparent, 1f to page)))
             }
             Column(Modifier.weight(1f).fillMaxHeight().padding(start = 6.dp, top = 16.dp, end = 16.dp, bottom = 14.dp), Arrangement.SpaceBetween) {
@@ -417,12 +420,12 @@ private fun FoundArtist(a: dev.nori.music.ffi.model.Artist, vm: SearchViewModel,
 private fun FoundPlaylist(p: dev.nori.music.ffi.model.Playlist, vm: SearchViewModel, cloud: CloudResults, modifier: Modifier, fill: Boolean = false) {
     val nav = LocalNav.current
     val cardMenu = LocalCardMenu.current
-    val line = remember(p.songCount, p.comment, say) { p.songCount?.takeIf { it > 0u }?.let { say.songs(it.toInt()) } ?: p.comment.orEmpty() }
+    val line = remember(p.songCount, p.comment, say) { playlistLine(p) }
     val remote = remember(p.id) { isProviderId(p.id) }
     CoverCard(
         p.name, line, vm.cover(p.coverArt, CoverSize.CARD), 120.dp, { vm.remember(); nav.playlist(p.id, p) },
         modifier.then(cloud.style(remote)), fill = fill, remote = remote, enabled = cloud.enabled(remote),
-        onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source, opens = "playlist/${p.id}",
+        onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source, opens = "playlist/${p.id}", glyph = Iconoir.Playlist,
     )
 }
 

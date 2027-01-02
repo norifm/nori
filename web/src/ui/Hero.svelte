@@ -25,7 +25,7 @@
     mosaic,
     title,
     round = false,
-    fallback = "compact-disc",
+    fallback = "music-note",
     by,
     note,
     label = "",

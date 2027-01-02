@@ -858,6 +858,13 @@ pub struct Playlist {
     pub starred_at: Option<i64>,
 }
 
+impl Playlist {
+    /// Octo-fiesta lists a provider playlist with zero songs until it has counted them.
+    pub fn known_song_count(&self) -> Option<u32> {
+        self.song_count.filter(|&n| n > 0 || !is_provider_id(&self.id))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 #[serde(default, rename_all = "camelCase")]
@@ -1864,6 +1871,11 @@ mod tests {
         }
         for id in own {
             assert!(!is_provider_id(id), "{id}");
+        }
+
+        for (id, zero) in [("pl-deezer-123", None), ("pl-123", Some(0))] {
+            let count = |song_count| Playlist { id: id.into(), song_count, ..Default::default() }.known_song_count();
+            assert_eq!([count(None), count(Some(0)), count(Some(3))], [None, zero, Some(3)], "{id}");
         }
     }
 

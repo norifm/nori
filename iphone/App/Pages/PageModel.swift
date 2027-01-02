@@ -485,7 +485,8 @@ final class PageModel {
         default:
             let year = head["y"] as? Int ?? 0
             let format = head["format"] as? String ?? ""
-            return [year > 0 && head["k"] as? String != "decade" ? "\(year)" : nil, n > 0 ? Say.songs(n) : nil, seconds > 0 ? Fmt.clock(ms: seconds * 1000) : nil, format.isEmpty ? nil : format].compactMap { $0 }.joined(separator: " · ")
+            let counted = n > 0 || ofPlaylist && head["n"] is Int && head["filling"] as? Bool != true
+            return [year > 0 && head["k"] as? String != "decade" ? "\(year)" : nil, counted ? Say.songs(n) : nil, seconds > 0 ? Fmt.clock(ms: seconds * 1000) : nil, format.isEmpty ? nil : format].compactMap { $0 }.joined(separator: " · ")
         }
     }
 

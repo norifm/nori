@@ -802,7 +802,7 @@ internal fun Artists(vm: ArtistsViewModel = viewModel()) {
                     val cardMenu = LocalCardMenu.current
                     Column {
                         Row(Modifier.fillMaxWidth().combinedClickable(onClick = { nav.artist(a.id, a) }, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) }).padding(horizontal = Space.gutter, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, Modifier.opensFrom("artist/${a.id}", 24.dp), radius = 24.dp, mark = a.source)
+                            Cover(vm.cover(a.coverArt, CoverSize.ROW), 48.dp, Modifier.opensFrom("artist/${a.id}", 24.dp), radius = 24.dp, mark = a.source, glyph = Iconoir.User)
                             Column(Modifier.padding(start = 12.dp)) {
                                 Text(a.name, style = MaterialTheme.typography.bodyLarge)
                                 a.albumCount?.let { n -> Text(remember(n, say) { say.albums(n.toInt()) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -1036,14 +1036,14 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
         fun PlaylistRow(p: dev.nori.music.ffi.model.Playlist, showOwner: Boolean) {
             val menu = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }
             val subtitle = remember(p.owner, p.songCount, p.duration, showOwner, say) {
-                val caption = say.listCaption(p.songCount?.toInt() ?: 0, p.duration.toLong())
+                val caption = say.listCaption(p.knownCount, p.duration.toLong())
                 val owner = p.owner?.trim().orEmpty().takeIf { showOwner && it.isNotEmpty() }
                 listOfNotNull(owner, caption.ifEmpty { null }).joinToString(" · ").ifEmpty { null }
             }
             NavRow(
                 p.name, { nav.playlist(p.id, p) }, onLongClick = menu,
                 subtitle = subtitle,
-                leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 48.dp, Modifier.opensFrom("playlist/${p.id}", Radius.cover), mark = p.source) },
+                leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 48.dp, Modifier.opensFrom("playlist/${p.id}", Radius.cover), mark = p.source, glyph = Iconoir.Playlist) },
                 action = { IconButton(menu, Modifier.size(40.dp)) { Icon(Iconoir.MoreHoriz, say.more, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) } },
             )
         }
@@ -1096,7 +1096,7 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
                 val cardMenu = LocalCardMenu.current
                 NavRow(
                     a.name, { nav.artist(a.id, a) }, chevron = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(a)) },
-                    leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 44.dp, Modifier.opensFrom("artist/${a.id}", 22.dp), radius = 22.dp, mark = a.source) },
+                    leading = { Cover(vm.cover(a.coverArt, CoverSize.ROW), 44.dp, Modifier.opensFrom("artist/${a.id}", 22.dp), radius = 22.dp, mark = a.source, glyph = Iconoir.User) },
                 )
             }
             // Others' playlists saved to the account's library, where the source keeps such.
@@ -1104,7 +1104,7 @@ private fun Favourites(actions: ActionsViewModel, vm: StarredViewModel = viewMod
                 val cardMenu = LocalCardMenu.current
                 NavRow(
                     p.name, { nav.playlist(p.id, p) }, chevron = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) },
-                    leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 44.dp, Modifier.opensFrom("playlist/${p.id}", Radius.cover), mark = p.source) },
+                    leading = { Cover(vm.cover(p.coverArt, CoverSize.ROW), 44.dp, Modifier.opensFrom("playlist/${p.id}", Radius.cover), mark = p.source, glyph = Iconoir.Playlist) },
                 )
             }
             songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) })
@@ -1232,11 +1232,11 @@ private fun Downloads(actions: ActionsViewModel) {
                 val playlists = library?.playlists.orEmpty()
                 if (active == null && playlists.isNotEmpty()) item(key = "head-playlists") { SectionTitle(say.playlists) }
                 items(playlists, key = { "pl-" + it.rowKey }) { p ->
-                    val subtitle = remember(p.songCount, p.duration, say) { say.listCaption(p.songCount?.toInt() ?: 0, p.duration.toLong()).ifEmpty { null } }
+                    val subtitle = remember(p.songCount, p.duration, say) { say.listCaption(p.knownCount, p.duration.toLong()).ifEmpty { null } }
                     NavRow(
                         p.name, { nav.downloadedPlaylist(p.id, p) },
                         subtitle = subtitle,
-                        leading = { Cover(actions.cover(p.coverArt, CoverSize.ROW), 48.dp, Modifier.opensFrom("downloaded-playlist/${p.id}", Radius.cover), mark = p.source) },
+                        leading = { Cover(actions.cover(p.coverArt, CoverSize.ROW), 48.dp, Modifier.opensFrom("downloaded-playlist/${p.id}", Radius.cover), mark = p.source, glyph = Iconoir.Playlist) },
                     )
                 }
             }
@@ -1259,7 +1259,7 @@ private fun Downloads(actions: ActionsViewModel) {
                             Modifier.fillMaxWidth().clickable { nav.downloadedArtist(a.id, a) }.padding(horizontal = Space.gutter, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Cover(actions.cover(a.coverArt, CoverSize.ROW), 48.dp, Modifier.opensFrom("downloaded-artist/${a.id.ifEmpty { a.name }}", 24.dp), radius = 24.dp, mark = a.source)
+                            Cover(actions.cover(a.coverArt, CoverSize.ROW), 48.dp, Modifier.opensFrom("downloaded-artist/${a.id.ifEmpty { a.name }}", 24.dp), radius = 24.dp, mark = a.source, glyph = Iconoir.User)
                             Column(Modifier.padding(start = 12.dp)) {
                                 Text(a.name, style = MaterialTheme.typography.bodyLarge)
                                 a.albumCount?.let { n -> Text(remember(n, say) { say.albums(n.toInt()) }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }

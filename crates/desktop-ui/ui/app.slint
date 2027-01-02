@@ -2395,14 +2395,23 @@ export global SourceMarks {
     pure callback mark(string) -> Mark;
 }
 
+// The glyph on the plate of something without a picture, by its `Card::kind`.
+global Placeholder {
+    public pure function of(kind: int) -> Glyph {
+        return kind == 1 ? Icons.user : kind == 2 ? Icons.playlist : Icons.music-note;
+    }
+}
+
 component Art inherits Rectangle {
     in property <image> source;
+    // What it pictures (`Card::kind`), for the glyph that stands in for a picture.
+    in property <int> kind;
     // The source whose mark it shows where marks show ("" the profile's own, which shows none).
     in property <string> mark-source;
     border-radius: 12px;
     background: Theme.fill;
     Icon {
-        glyph: Icons.music-note;
+        glyph: Placeholder.of(root.kind);
         colour: Theme.faint;
         width: parent.width * 0.34;
         height: self.width;
@@ -3057,6 +3066,8 @@ component ChoiceLine inherits Rectangle {
     in property <string> line;
     in property <bool> full;
     in property <bool> divider: true;
+    // What its picture is of (`Card::kind`).
+    in property <int> kind;
     callback clicked;
     height: 48px;
     border-radius: MenuShape.inner;
@@ -3070,6 +3081,7 @@ component ChoiceLine inherits Rectangle {
             height: 36px;
             border-radius: 6px;
             source: root.picture;
+            kind: root.kind;
         }
         VerticalLayout {
             alignment: center;
@@ -3189,6 +3201,8 @@ component GoLine inherits Rectangle {
 // line under it, then a hairline.
 component MenuHead inherits VerticalLayout {
     in property <image> picture;
+    // What its picture is of (`Card::kind`).
+    in property <int> kind;
     in property <bool> pictured: true;
     in property <bool> round;
     in property <string> title;
@@ -3204,6 +3218,7 @@ component MenuHead inherits VerticalLayout {
             height: 40px;
             border-radius: root.round ? self.width / 2 : MenuShape.inner;
             source: root.picture;
+            kind: root.kind;
         }
         VerticalLayout {
             alignment: center;
@@ -3477,6 +3492,7 @@ component CollectionMenu inherits PopupWindow {
             padding: MenuShape.inset;
             MenuHead {
                 picture: root.picture;
+                kind: root.kind;
                 pictured: root.pictured;
                 round: root.round;
                 title: root.title;
@@ -3748,6 +3764,7 @@ component CardView inherits ShelfItem {
         width: root.cover;
         height: root.cover;
         source: root.picture;
+        kind: root.card.kind;
         mark-source: root.card.source;
         border-radius: root.round ? self.width / 2 : root.tile ? 8px : 12px;
         Rectangle {
@@ -6305,6 +6322,13 @@ component TopResult inherits ResultFace {
     TouchArea {
         mouse-cursor: pointer;
         clicked => { root.open(); }
+    }
+    if root.picture.width == 0: Icon {
+        x: (parent.height - self.width) / 2;
+        width: parent.height * 0.34;
+        height: self.width;
+        glyph: Placeholder.of(root.card.kind);
+        colour: Theme.faint;
     }
     Image {
         x: 0;
@@ -12884,6 +12908,7 @@ component TopColumn inherits VerticalLayout {
                 height: 44px;
                 border-radius: 8px;
                 source: root.art(item.line.art, 0, root.rev);
+                kind: root.list.kind == Ranking.artists ? 1 : 0;
             }
             VerticalLayout {
                 alignment: center;
@@ -16949,6 +16974,7 @@ export component AppWindow inherits Window {
                                                 height: 40px;
                                                 border-radius: 20px;
                                                 source: root.art(a.art, 0, root.covers-rev);
+                                                kind: 1;
                                             }
                                             // The name, and how many albums under it, as Android's rows.
                                             VerticalLayout {
@@ -18462,6 +18488,7 @@ export component AppWindow inherits Window {
                                             width: clamp(self.room - 428px, min(184px, self.room - primary.min-width), 240px);
                                             height: self.width;
                                             border-radius: 8px;
+                                            kind: root.page-card.kind;
                                             source: root.page-covers.length >= 4 ? root.pick-art(root.page-covers, root.covers-rev) : root.art(root.page-art, 1, root.covers-rev);
                                             RightPress {
                                                 menu(x, y) => { Go.card-menu(root.page-card, head-art.source, x, y); }
@@ -22057,6 +22084,7 @@ export component AppWindow inherits Window {
                     for at[i] in root.picker-matches: ChoiceLine {
                         property <PlaylistChoice> c: root.picker-choices[at];
                         picture: root.art(self.c.art, 0, root.covers-rev);
+                        kind: 2;
                         title: self.c.title;
                         line: self.c.sub;
                         full: self.c.full;
@@ -22086,7 +22114,7 @@ export component AppWindow inherits Window {
                     background: Theme.chosen;
                     clip: true;
                     if root.picked-cover.width == 0 && root.asked-playlist.art == "": Icon {
-                        glyph: Icons.music-note;
+                        glyph: Placeholder.of(2);
                         colour: Theme.text;
                         width: 24px;
                         height: 24px;
@@ -23358,6 +23386,7 @@ export component AppWindow inherits Window {
                                     height: 36px;
                                     border-radius: c.kind == 1 ? 18px : 6px;
                                     source: root.art(c.art, 0, root.covers-rev);
+                                    kind: c.kind;
                                 }
                                 VerticalLayout {
                                     alignment: center;

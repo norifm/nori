@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { knownCount } from "../state/items";
   import { unpack } from "../records";
   import { keyAt } from "../state/keys";
   // The search doubles as the name of a new playlist. Each existing playlist takes the songs it lacks.
@@ -66,8 +67,8 @@
       {#each found as c, ki (keyAt(found, ki, (c) => itemKey(c.playlist.id, c.playlist)))}
         {@const full = c.adds.length === 0}
         <button class="group-row row" disabled={full} onclick={() => void add(c)}>
-          <span class="art"><Cover src={c.playlist.cover} mark={sources.mark(c.playlist)} /></span>
-          <span class="words text"><span class="clip">{c.playlist.name}</span><span class="sub">{W.playlistHolds(c.holds, p.songs.length, c.playlist.songCount ?? 0)}</span></span>
+          <span class="art"><Cover src={c.playlist.cover} fallback="playlist" mark={sources.mark(c.playlist)} /></span>
+          <span class="words text"><span class="clip">{c.playlist.name}</span><span class="sub">{W.playlistHolds(c.holds, p.songs.length, knownCount(c.playlist))}</span></span>
           {#if full}<Icon name="check" />{/if}
         </button>
       {/each}

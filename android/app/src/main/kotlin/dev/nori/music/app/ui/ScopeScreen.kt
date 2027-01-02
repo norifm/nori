@@ -128,7 +128,7 @@ internal fun ScopeScreen(
                 onShuffle = if (songs.isEmpty()) null else { { actions.shuffle(songs, from) } },
                 awaitingPlay = page?.songs == null,
             ) { afterPlay(songs) }
-            ListHead(if (summary == null) "" else say.listCaption(summary.songs.toInt(), summary.seconds.toLong()), {
+            ListHead(if (summary == null) "" else say.listCaption(summary.songs.toInt().takeIf { it > 0 }, summary.seconds.toLong()), {
                 PageActionGlyphs(dev.nori.music.ffi.library.PageKind.Album, songs, list.downloaded, actions)
             }, null)
             if (summary != null) SongsViewTabs(views, view, summary, vm::pickView) else HeldTabs(view)

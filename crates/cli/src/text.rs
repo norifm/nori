@@ -610,16 +610,18 @@ pub fn artist_caption(d: &nori_core::ArtistDetail) -> String {
 /// "more on the way".
 pub fn playlist_caption(d: &PlaylistDetail) -> String {
     match d.filling {
+        true if d.total == 0 => tr("More songs on the way").into(),
         true => tr("{caption} · more on the way").replace("{caption}", &Noun::Song.count(d.total)),
+        false if d.total == 0 => Noun::Song.count(d.total),
         false => songs_caption(d.total as usize, d.seconds),
     }
 }
 
 /// Beside a playlist's name: "12 songs", or its own line (a provider's, who made it) when not counted.
 pub fn playlist_line(p: &Playlist) -> String {
-    match (p.song_count, &p.comment) {
-        (Some(n), _) => Noun::Song.count(n),
-        (None, line) => line.clone().unwrap_or_default(),
+    match p.known_song_count() {
+        Some(n) => Noun::Song.count(n),
+        None => p.comment.clone().unwrap_or_default(),
     }
 }
 
@@ -836,7 +838,10 @@ pub fn playlist_choice(c: &nori_core::menus::PlaylistChoice, asked: usize, sourc
         (None, holds) => holds,
     };
     let holds = match holds {
-        0 => c.playlist.song_count.map(|n| Noun::Song.count(n)).unwrap_or_default(),
+        0 => match c.playlist.known_song_count() {
+            Some(n) => Noun::Song.count(n),
+            None => return c.playlist.name.clone(),
+        },
         h if h == asked && asked == 1 => tr("has it ✓").into(),
         h if h == asked => tr("has all {asked} ✓").replace("{asked}", &asked.to_string()),
         h => message(tr("has {h} of {asked}"), &[("h", &h.to_string()), ("asked", &asked.to_string())]),
@@ -1207,6 +1212,21 @@ pub fn history_clear_again() -> &'static str {
 mod tests {
     use nori_core::remote::{wire::Refusal, RemoteDevice};
     use super::*;
+
+    #[test]
+    fn a_provider_playlist_is_uncounted_until_it_opens() {
+        let playlist = Playlist { id: "pl-deezer-123".into(), name: "Rain".into(), song_count: Some(0), comment: Some("By Ann".into()), ..Default::default() };
+        assert_eq!(playlist_line(&playlist), "By Ann");
+        let choice = nori_core::menus::PlaylistChoice { playlist, adds: vec![0], holds: 0, refused: None };
+        assert_eq!(playlist_choice(&choice, 1, |_| String::new()), "Rain");
+        let mut detail = PlaylistDetail::new(choice.playlist, vec![]);
+        detail.filling = true;
+        assert_eq!(playlist_caption(&detail), "More songs on the way");
+        detail.filling = false;
+        assert_eq!(playlist_caption(&detail), "0 songs");
+        detail.playlist.id = "pl-123".into();
+        assert_eq!(playlist_line(&detail.playlist), "0 songs");
+    }
 
     #[test]
     fn stats_duration_uses_compact_units() {

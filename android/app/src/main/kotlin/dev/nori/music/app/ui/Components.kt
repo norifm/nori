@@ -119,17 +119,18 @@ object CoverSize {
  * Nothing about it appears in one frame. A picture that has to be fetched fades in over its plate
  * (one kept in memory is simply there - fading those in made every scroll shimmer); one that takes a
  * while shows a soft sheen crossing the plate, so a slow server reads as loading rather than as a
- * missing cover; and one that never comes settles into the plate's note glyph, faded in too.
+ * missing cover; and one that never comes settles into the plate's [glyph], faded in too: a person for an
+ * artist, a list for a playlist, a note for an album or a song.
  *
  * [plate] false draws nothing of its own - no plate, sheen or note - so the picture fades in over
  * whatever is behind it (a mix tile's colour), and a missing one simply leaves that showing.
  */
 @Composable
-fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, radius: Dp = Radius.cover, plate: Boolean = true, standIns: List<String?> = emptyList(), mark: String? = null) {
-    val profile = mark?.let { LocalSourceMarks.current[it] } ?: return CoverPicture(url, size, modifier, radius, plate, standIns)
+fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, radius: Dp = Radius.cover, plate: Boolean = true, standIns: List<String?> = emptyList(), mark: String? = null, glyph: androidx.compose.ui.graphics.vector.ImageVector = Iconoir.MusicNote) {
+    val profile = mark?.let { LocalSourceMarks.current[it] } ?: return CoverPicture(url, size, modifier, radius, plate, standIns, glyph)
     // Over the picture, which draws over the cover's own content; inside the cover's corner.
     Box((if (size > 0.dp) modifier.size(size) else modifier).clip(androidx.compose.foundation.shape.RoundedCornerShape(radius))) {
-        CoverPicture(url, size, if (size > 0.dp) Modifier else Modifier.matchParentSize(), radius, plate, standIns)
+        CoverPicture(url, size, if (size > 0.dp) Modifier else Modifier.matchParentSize(), radius, plate, standIns, glyph)
         SourceCorner(profile, radius, round = size > 0.dp && radius * 2 >= size)
     }
 }
@@ -138,7 +139,7 @@ fun Cover(url: String?, size: Dp, modifier: Modifier = Modifier, radius: Dp = Ra
 internal val LocalShelfCover = androidx.compose.runtime.staticCompositionLocalOf<CoverImage?> { null }
 
 @Composable
-private fun CoverPicture(url: String?, size: Dp, modifier: Modifier, radius: Dp, plate: Boolean, standIns: List<String?>) {
+private fun CoverPicture(url: String?, size: Dp, modifier: Modifier, radius: Dp, plate: Boolean, standIns: List<String?>, glyph: androidx.compose.ui.graphics.vector.ImageVector) {
     val px = with(LocalDensity.current) { size.roundToPx() }
     val cover = LocalShelfCover.current?.takeIf { it.url == url } ?: rememberCover(url, px, px, standIns)
     // Sized by its layout: asked for from layout, where the size is known, rather than through a state
@@ -190,7 +191,7 @@ private fun CoverPicture(url: String?, size: Dp, modifier: Modifier, radius: Dp,
             enter = androidx.compose.animation.fadeIn(AppMotion.fadeIn()), exit = androidx.compose.animation.fadeOut(AppMotion.fadeOut()),
         ) {
             LookIcon(
-                Iconoir.MusicNote, null,
+                glyph, null,
                 Modifier.size(if (size > 0.dp) size * 0.34f else 40.dp),
             ) { look.color(CoverLook.ON_22) }
         }
@@ -206,6 +207,15 @@ val dev.nori.music.ffi.model.Song.rowKey: String get() = rowKey(source, id)
 val dev.nori.music.ffi.model.Album.rowKey: String get() = rowKey(source, id)
 val dev.nori.music.ffi.model.Artist.rowKey: String get() = rowKey(source, id)
 val dev.nori.music.ffi.model.Playlist.rowKey: String get() = if (mixed) "mixed\u001f$id" else rowKey(source, id)
+
+/**
+ * How many songs it holds, null while nobody has counted them: a source may say none at all, and a provider's
+ * says zero until it is opened.
+ */
+val dev.nori.music.ffi.model.Playlist.knownCount: Int? get() = songCount?.toInt()?.takeIf { it > 0 || !dev.nori.music.ffi.model.isProviderId(id) }
+
+/** Under a playlist's name on a card: its count ("0 songs" too), or its own line (who made it) while that is unknown. */
+internal fun playlistLine(p: dev.nori.music.ffi.model.Playlist): String = p.knownCount?.let(say::songs) ?: p.comment.orEmpty()
 
 /**
  * A source's mark in a cover's bottom corner: its profile's circle on a plate of the page's paper, centred on
@@ -805,12 +815,14 @@ fun CoverCard(
     mosaic: List<String> = emptyList(),
     /** The address of the page it opens, which grows out of its cover. */
     opens: String? = null,
+    /** What stands in for a cover it does not have ([Cover]). */
+    glyph: androidx.compose.ui.graphics.vector.ImageVector = Iconoir.MusicNote,
 ) {
     val cover = Modifier.opensFrom(opens, Radius.card)
     Column((if (fill) modifier else modifier.width(size)).secondaryClick(onLongClick.takeIf { enabled }).combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)) {
         if (mosaic.isNotEmpty()) CardMosaic(mosaic, if (fill) cover.fillMaxWidth().aspectRatio(1f) else cover.size(size), mark)
-        else if (fill) Cover(coverUrl, 0.dp, cover.fillMaxWidth().aspectRatio(1f), radius = Radius.card, mark = mark)
-        else Cover(coverUrl, size, cover, radius = Radius.card, mark = mark)
+        else if (fill) Cover(coverUrl, 0.dp, cover.fillMaxWidth().aspectRatio(1f), radius = Radius.card, mark = mark, glyph = glyph)
+        else Cover(coverUrl, size, cover, radius = Radius.card, mark = mark, glyph = glyph)
         RemoteLine(
             title, remote && subtitle.isBlank(), color = Color.Unspecified,
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
@@ -863,7 +875,7 @@ fun RemoteLine(
 @Composable
 fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onClick: () -> Unit, modifier: Modifier = Modifier, remote: Boolean = false, onLongClick: (() -> Unit)? = null, mark: String? = null, enabled: Boolean = true, nameLines: Int = 2, opens: String? = null) {
     Column(modifier.width(size).combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick), horizontalAlignment = Alignment.CenterHorizontally) {
-        Cover(coverUrl, size, Modifier.opensFrom(opens, size / 2), radius = size / 2, mark = mark)
+        Cover(coverUrl, size, Modifier.opensFrom(opens, size / 2), radius = size / 2, mark = mark, glyph = Iconoir.User)
         // Two lines: names that start alike ("Aphex Twin", "Aphex Twin & …") are told apart by how they end.
         // Always two, so a shelf keeps its height while longer names scroll in; one ([nameLines]) beside prints,
         // to be as tall as they are.

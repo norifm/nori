@@ -82,6 +82,8 @@ fun HeroPage(
     title: String,
     /** The same cover at the sizes lists ask for: drawn at once while [coverUrl] loads. */
     coverStandIns: List<String?> = emptyList(),
+    /** What stands in for a cover it does not have ([Cover]). */
+    glyph: androidx.compose.ui.graphics.vector.ImageVector = Iconoir.MusicNote,
     /**
      * The record the page is of (its id), for a page that opens on what a row knew and is then answered:
      * its colors are measured once from the first cover it has. The answer may name that cover by
@@ -149,7 +151,7 @@ fun HeroPage(
     // The picture that stands at the top of the page: the cover, or the mosaic of a page of several records.
     val lead = coverUrl ?: mosaic.firstOrNull()
     val picture: (@Composable (Modifier) -> Unit)? = when {
-        coverUrl != null -> { m -> Cover(coverUrl, 0.dp, m, radius = 0.dp, standIns = coverStandIns) }
+        coverUrl != null -> { m -> Cover(coverUrl, 0.dp, m, radius = 0.dp, standIns = coverStandIns, glyph = glyph) }
         mosaic.isNotEmpty() -> { m -> Mosaic(mosaic, m) }
         else -> null
     }
@@ -273,7 +275,7 @@ fun HeroPage(
                     // so nothing is written over the picture. A page with no picture at all - an artist without a
                     // photo, or one whose details have not come (offline) - keeps the same layout with the plain plate a
                     // missing cover shows, rather than falling back to another layout that appeared only then.
-                    val band: @Composable (Modifier) -> Unit = picture ?: { m -> Cover(null, 0.dp, m, radius = 0.dp) }
+                    val band: @Composable (Modifier) -> Unit = picture ?: { m -> Cover(null, 0.dp, m, radius = 0.dp, glyph = glyph) }
                     val cover: @Composable () -> Unit = {
                         // The strip it runs out over: the camera's on the left, or on the right with the cover at the end.
                         val cutout = if (atEnd) LocalPageEnd.current else LocalPageStart.current

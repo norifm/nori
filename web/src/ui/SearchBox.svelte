@@ -8,6 +8,7 @@
   import { fly } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
   import { itemMark, songMenu } from "../state/menus";
+  import { PLACEHOLDER } from "../state/items";
   import { know } from "../state/known";
   import { go, goItem, route, searchFor } from "../state/route.svelte";
   import { pointer } from "../state/ui.svelte";
@@ -84,11 +85,10 @@
     open = false;
     walk(-1);
   };
-  const fallback = { artist: "user", album: "compact-disc", playlist: "playlist", song: "music-note" };
 
   function subtitle(l: Extract<Shown, { item: unknown }>) {
     if (l.line === "artist") return;
-    if (l.line === "playlist") return l.item.songCount ? W.songCount(l.item.songCount) : (l.item.comment ?? "");
+    if (l.line === "playlist") return W.playlistLine(l.item);
     return l.item.artist;
   }
 
@@ -200,7 +200,7 @@
             <!-- svelte-ignore a11y_click_events_have_key_events -->
             <div class="res" in:come inert={disabled(l)} class:all={l.line === "all"} class:lit={i === at} id="search-line-{i}" data-line={i} role="option" tabindex="-1" aria-selected={i === at} onpointerenter={() => walk(i)} onclick={() => choose(l)} oncontextmenu={(e) => lineMenu(e, l)} {...lineItem(l)}>
               {#if "item" in l}
-                <span class="art"><Cover src={l.item.cover} round={l.line === "artist"} radius="var(--inner-art)" fallback={fallback[l.line]} mark={sources.mark(l.item)} /></span>
+                <span class="art"><Cover src={l.item.cover} round={l.line === "artist"} radius="var(--inner-art)" fallback={PLACEHOLDER[l.line]} mark={sources.mark(l.item)} /></span>
                 <span class="words">
                   <span class="clip">{l.line === "song" ? l.item.title : l.item.name}</span>
                   {#if l.line !== "artist"}<span class="sub clip">{subtitle(l)}</span>{/if}

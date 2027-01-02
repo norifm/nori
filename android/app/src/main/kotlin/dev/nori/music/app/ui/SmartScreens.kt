@@ -294,12 +294,13 @@ fun SmartScreen(id: String, actions: ActionsViewModel, vm: SmartViewModel = view
         val any = page.songs.isNotEmpty()
         HeroPage(
             coverUrl = null,
+            glyph = Iconoir.Playlist,
             title = remember(page.playlist, say) { say.smartName(page.playlist) },
             onPlay = if (any) { { actions.play(page.songs, from = from) } } else null,
             onShuffle = if (any) { { actions.shuffle(page.songs, from) } } else null,
             empty = !any,
             queue = remember(from) { dev.nori.music.ffi.library.PageQueue(from) },
-            headLabel = if (any) remember(page, say) { say.listCaption(page.songs.size, page.seconds.toLong()) } else "",
+            headLabel = remember(page, say) { say.listCaption(page.songs.size, page.seconds.toLong()) },
             headActions = {
                 PageActionGlyphs(
                     dev.nori.music.ffi.library.PageKind.Smart, page.songs, list.downloaded, actions,

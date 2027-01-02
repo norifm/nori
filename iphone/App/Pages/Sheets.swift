@@ -335,7 +335,7 @@ struct CollectionMenu: View {
             HStack(spacing: 12) {
                 if folder {
                     Glyph(Iconoir.folder, 22).foregroundStyle(look.soft).frame(width: 44, height: 44).background(look[.surfaceVariant], in: RoundedRectangle(cornerRadius: Radius.cover, style: .continuous))
-                } else { Cover(id: item.cover.isEmpty ? item.covers.first ?? "" : item.cover, side: 44, round: item.kind == "artist") }
+                } else { Cover(id: item.cover.isEmpty ? item.covers.first ?? "" : item.cover, side: 44, round: item.kind == "artist", mark: item.glyph) }
                 VStack(alignment: .leading, spacing: 0) {
                     Text(name).type(16, .semibold).tracking(-0.2).lineLimit(1)
                     let line = item.kind == "artist" ? (item.count > 0 ? Say.albums(item.count) : "") : item.kind == "mix" ? "" : item.subtitle
@@ -508,10 +508,10 @@ private struct PlaylistChoice: View {
         let full = playlist.disabled && !refused
         Button(action: add) {
             HStack(spacing: Space.groupInset) {
-                Cover(id: playlist.cover, side: 40).overlay(alignment: .bottomTrailing) { if let mark = playlist.mark { SourceMark(mark: mark) } }
+                Cover(id: playlist.cover, side: 40, mark: playlist.glyph).overlay(alignment: .bottomTrailing) { if let mark = playlist.mark { SourceMark(mark: mark) } }
                 VStack(alignment: .leading, spacing: 0) {
                     Text(playlist.title).type(16).lineLimit(1)
-                    Text(line).type(13).foregroundStyle(look.soft).lineLimit(1)
+                    if !line.isEmpty { Text(line).type(13).foregroundStyle(look.soft).lineLimit(1) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if full { Glyph(Iconoir.check, 20) }
@@ -526,7 +526,7 @@ private struct PlaylistChoice: View {
 
     private var line: String {
         if refused { return LF("Only songs from %@", playlist.on) }
-        if holds == 0 { return Say.songs(playlist.count) }
+        if holds == 0 { return playlist.songs }
         return holds == asked ? LP("playlist_has_all", asked, "Has it", "Has all %d") : LF("Has %1$lld of %2$lld", holds, asked)
     }
 }
@@ -652,7 +652,7 @@ struct PlaylistEditor: View {
                         HStack(spacing: 14) {
                             if let image, let shown = UIImage(data: image) {
                                 Image(uiImage: shown).resizable().scaledToFill().frame(width: 72, height: 72).clipShape(RoundedRectangle(cornerRadius: Radius.cover))
-                            } else { Cover(id: playlist.cover, side: 72) }
+                            } else { Cover(id: playlist.cover, side: 72, mark: playlist.glyph) }
                             Text(Say.choosePicture).type(16, .medium)
                             Spacer()
                         }

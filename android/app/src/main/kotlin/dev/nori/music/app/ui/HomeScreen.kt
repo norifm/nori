@@ -392,7 +392,7 @@ private fun FeedCard(card: CardItem, vm: dev.nori.music.app.vm.NoriViewModel, si
         is CardItem.OfPlaylist -> {
             val p = card.playlist
             val menu = LocalCardMenu.current
-            CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), size, { nav.playlist(p.id, p) }, modifier, fill = fill, onLongClick = { menu(card) }, mark = p.source, opens = "playlist/${p.id}")
+            CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), size, { nav.playlist(p.id, p) }, modifier, fill = fill, onLongClick = { menu(card) }, mark = p.source, opens = "playlist/${p.id}", glyph = Iconoir.Playlist)
         }
         // Among prints its name has their one line, so a shelf keeps its height as it scrolls in.
         is CardItem.OfArtist ->
@@ -425,7 +425,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.playlistShelf(
                     val line = remember(p.songCount, p.comment) { playlistLine(p) }
                     val mosaic = mosaicUrls(covers.getOrNull(i), vm)
                     val cardMenu = LocalCardMenu.current
-                    CoverCard(p.name, line, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source, mosaic = mosaic, opens = "playlist/${p.id}")
+                    CoverCard(p.name, line, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, itemMotion(), onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source, mosaic = mosaic, opens = "playlist/${p.id}", glyph = Iconoir.Playlist)
                 }
             }
         }
@@ -571,9 +571,6 @@ private val TILE_SHAPE = androidx.compose.foundation.shape.RoundedCornerShape(Ra
 /** An album, playlist or song print on a shelf. */
 internal val PRINT = 136.dp
 
-/** A feed's playlist is not counted until opened: its own line (who is in it) instead. */
-private fun playlistLine(p: dev.nori.music.ffi.model.Playlist) = p.songCount?.takeIf { it > 0u }?.let { say.songs(it.toInt()) } ?: p.comment.orEmpty()
-
 /** Resume the queue another device left on the server. */
 @Composable
 private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions: ActionsViewModel, onPlay: () -> Unit, onDismiss: () -> Unit) {
@@ -596,7 +593,7 @@ private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions
         }
         Box(Modifier.matchParentSize()) {
             Box(Modifier.width(CONTINUE_ART).fillMaxHeight()) {
-                Cover(url, 0.dp, Modifier.matchParentSize(), radius = 0.dp, plate = false)
+                Cover(url, 0.dp, Modifier.matchParentSize(), radius = 0.dp)
                 Box(Modifier.matchParentSize().background(fade))
             }
         }
@@ -679,7 +676,7 @@ fun HomeRowScreen(key: String, actions: ActionsViewModel, unknown: @Composable (
                 is dev.nori.music.app.vm.RowEntries.Playlists -> PrintGrid(vm::loadMore) {
                     gridItems(e.playlists, key = { it.rowKey }, contentType = { "playlist" }) { p ->
                         val cardMenu = LocalCardMenu.current
-                        CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, Modifier.fillMaxWidth(), fill = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source, opens = "playlist/${p.id}")
+                        CoverCard(p.name, remember(p.songCount, p.comment) { playlistLine(p) }, vm.cover(p.coverArt, CoverSize.CARD), PRINT, { nav.playlist(p.id, p) }, Modifier.fillMaxWidth(), fill = true, onLongClick = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(p)) }, mark = p.source, opens = "playlist/${p.id}", glyph = Iconoir.Playlist)
                     }
                 }
                 is dev.nori.music.app.vm.RowEntries.Cards -> PrintGrid(vm::loadMore) {

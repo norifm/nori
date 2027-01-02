@@ -726,9 +726,10 @@ fn artist_json(a: &Artist) -> Value {
     json!({ "k": "artist", "id": a.id, "ref": ItemRef::sent(&a.id, &a.source, false), "t": a.name, "n": a.album_count, "c": cover(&a.cover_art), "x": a.is_external, "src": a.source })
 }
 
-/// A playlist row; `s` is its own line (a provider's, who made it), for one not counted until opened.
+/// A playlist row; `s` is its own line (a provider's, who made it), for one not counted until opened: `n` is null
+/// then, also where a provider says 0 for it.
 pub(crate) fn playlist_json(p: &Playlist) -> Value {
-    let mut v = json!({ "k": "playlist", "id": p.id, "ref": ItemRef::sent(&p.id, &p.source, p.mixed), "t": p.name, "n": p.song_count, "d": p.duration, "c": cover(&p.cover_art), "src": p.source });
+    let mut v = json!({ "k": "playlist", "id": p.id, "ref": ItemRef::sent(&p.id, &p.source, p.mixed), "t": p.name, "n": p.known_song_count(), "d": p.duration, "c": cover(&p.cover_art), "src": p.source });
     if let Some(line) = &p.comment {
         v["s"] = json!(line);
     }
@@ -3797,6 +3798,18 @@ mod tests {
         let described = shared_playlist_json(&row);
         assert_eq!(described["playlistOwner"], "Alice");
         assert_eq!(described["s"], "Morning songs");
+    }
+
+    /// A provider's playlist says 0 songs until it is opened: a row without a count says whose it is instead.
+    #[test]
+    fn a_providers_uncounted_playlist_crosses_without_a_count() {
+        let row = |id: &str, songs| playlist_json(&Playlist { id: id.into(), song_count: songs, comment: Some("by Deezer".into()), ..Default::default() });
+        for id in ["pl-deezer-123", "ext-deezer-playlist-1"] {
+            assert_eq!((&row(id, Some(0))["n"], &row(id, Some(0))["s"]), (&Value::Null, &json!("by Deezer")), "{id}");
+            assert_eq!(row(id, Some(12))["n"], 12);
+        }
+        assert_eq!(row("7", Some(0))["n"], 0, "the server's own, empty");
+        assert_eq!(row("7", None)["n"], Value::Null);
     }
 
     /// An item of another source, or a playlist of nori's own, crosses to the app as a ref that comes

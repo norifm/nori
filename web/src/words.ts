@@ -4,7 +4,8 @@
 import { failure } from "./errors";
 import { i18n, localized, t, ta, tf, tp } from "./state/i18n.svelte";
 import type { SyncState } from "./state/sync.svelte";
-import type { JamCall } from "./state/types";
+import { knownCount } from "./state/items";
+import type { JamCall, Playlist } from "./state/types";
 
 /** The hosts a plugin names by name: not `lan`, `server` or `*`. */
 const named = (net: string[]) => net.filter((h) => !["lan", "server", "*"].includes(h));
@@ -436,9 +437,9 @@ export const W = localized({
   addedTo: (name: string) => tf("Added to %1$s", name),
   delete: "Delete",
   playlistName: "Playlist name",
-  /** What a playlist offered for `asked` songs has of them: its size when none. */
-  playlistHolds: (holds: number, asked: number, songs: number) =>
-    holds === 0 ? tp("songs", songs, "%d song", "%d songs") : holds === asked ? tp("playlist_has_all", asked, "Has it", "Has all %d") : tf("Has %1$d of %2$d", holds, asked),
+  /** What a playlist offered for `asked` songs has of them: its size when none, if known. */
+  playlistHolds: (holds: number, asked: number, songs?: number) =>
+    holds === 0 ? (songs === undefined ? "" : W.songCount(songs)) : holds === asked ? tp("playlist_has_all", asked, "Has it", "Has all %d") : tf("Has %1$d of %2$d", holds, asked),
   rename: "Rename",
   editPlaylist: "Edit playlist",
   playlistSaved: "Playlist saved",
@@ -519,6 +520,11 @@ export const W = localized({
   loading: "Loading",
   failed: (why: string) => tf("Something went wrong: %1$s", why),
   songCount: (n: number) => tp("songs", n, "%d song", "%d songs"),
+  /** The quiet line under a playlist: how many songs it holds or, where its source does not count them, its comment. */
+  playlistLine: (p: Playlist): string => {
+    const count = knownCount(p);
+    return count === undefined ? (p.comment ?? "") : W.songCount(count);
+  },
   albumCount: (n: number) => tp("albums", n, "%d album", "%d albums"),
   /** A list's head: "8 songs · 36:28". */
   /** What plays next in the queue: its song count, then its length when known. */

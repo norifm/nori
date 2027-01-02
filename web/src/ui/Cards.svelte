@@ -46,7 +46,7 @@
     <div class={p.gap ? "gap" : "cell"} style:height={p.gap ? near.tall(p) : undefined} data-piece={p.at} inert={!!p.gap || (libraryOnly && !!a.isExternal)} animate:settled in:came out:went>{#if !p.gap}<Card {stationary} href={itemHref("album", a.id, a)} kind="album" id={a.id} cover={a.cover} title={a.name} sub={sub ? sub(a) : (a.subtitle ?? a.artist)} remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("album", a)} />{/if}</div>
   {/each}
   {#each playlists as p, ki (stationary ? ki : keyAt(playlists, ki, (p) => itemKey(p.id, p)))}
-    {@const count = p.songCount ? W.songCount(p.songCount) : (p.comment ?? "")}
+    {@const count = W.playlistLine(p)}
     {@const subText = p.shared && p.owner ? (count ? `${p.owner} · ${count}` : p.owner) : count}
     <div class="cell" inert={libraryOnly && !!p.remote} animate:settled in:came out:went><Card {stationary} href={itemHref("playlist", p.id, p)} kind="playlist" id={p.id} cover={p.cover} mosaic={mosaics[ki]} title={p.name} sub={subText} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} mark={sources.mark(p)} onopen={() => know("playlist", p)} /></div>
   {/each}
