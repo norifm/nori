@@ -43,8 +43,9 @@ wit-bindgen = { version = "0.64", optional = true }
 [profile.release]
 opt-level = "s"
 strip = true
-lto = true
-codegen-units = 1
+# Each feature combination builds a different test plugin. Compile in parallel
+# and reuse the SDK without running whole-program optimization for every one.
+lto = "off"
 panic = "abort"
 
 [workspace]
