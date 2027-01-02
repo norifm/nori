@@ -207,18 +207,21 @@ def dependencies_of(users):
     return below
 
 
-def workspace_checks(mode):
-    """Use the test profile for examples and leave the mobile libraries out of rustdoc."""
+def workspace_checks(mode, build):
+    """Keep the integration build's dependency features for examples and doctests."""
     workspace = ["--workspace", "--exclude", "nori-desktop", "--exclude", "nori-desktop-ui", "--exclude", "nori-glsl"]
     # Only nextest uses the RAM disk. Rustdoc may need to execute binaries in its temporary directory.
     env = os.environ.copy()
     env.pop("TMPDIR", None)
     if mode == "examples-and-docs":
-        subprocess.run(["cargo", "build", *workspace, "--profile", "test", "--examples"], env=env, check=True)
+        # Selecting only examples changes how Cargo builds proc macros and
+        # recompiles their users. Keep the exact targets nextest just built.
+        subprocess.run(["cargo", "build", *build, "--profile", "test", "--examples"], env=env, check=True)
     elif mode != "docs":
         raise ValueError(f"Unknown workspace checks: {mode}")
-    subprocess.run(["cargo", "test", *workspace, "--doc", "--exclude", "nori-android", "--exclude", "nori-ios"],
-                   env=env, check=True)
+    # Cargo skips the mobile cdylib and staticlib, but their feature choices
+    # keep rustdoc from building another copy of Cranelift and Wasmtime.
+    subprocess.run(["cargo", "test", *workspace, "--doc"], env=env, check=True)
 
 
 def main():
@@ -247,7 +250,7 @@ def main():
         # Both nextest and Cargo use the full runner. Compiling examples or
         # doctests during integration tests also distorts their timeouts.
         if code == 0 and (mode := os.getenv("NORI_WORKSPACE_CHECKS")):
-            workspace_checks(mode)
+            workspace_checks(mode, build)
         return code
 
 
