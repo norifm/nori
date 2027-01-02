@@ -1,7 +1,7 @@
 <script lang="ts">
   import { keyAt } from "../state/keys";
   // Names on the page's paper, each opening what it names, as Android's rows: its count and an arrow at its
-  // end, raised under the pointer (Genres, Decades). The words start at the column's edge; the hover reaches
+  // end, a hairline between them, raised under the pointer (Genres, Decades). The words start at the column's edge; the hover reaches
   // 8 px past it.
   import Icon from "./Icon.svelte";
   import { Near } from "./near.svelte";
@@ -31,6 +31,17 @@
     list-style: none;
     margin: 0 -8px;
     padding: 0;
+  }
+  li {
+    position: relative;
+  }
+  li:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    inset: auto 8px 0;
+    height: 1px;
+    background: var(--line);
+    pointer-events: none;
   }
   a {
     display: flex;

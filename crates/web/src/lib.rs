@@ -1710,11 +1710,14 @@ impl Nori {
         self.filters.borrow_mut().retain(|(key, _)| *key != id);
     }
 
-    /// The rows to read for Home. Renew the random draws of an earlier session or day.
-    pub fn home_rows(&self) -> Vec<String> {
-        let Some(client) = self.client() else { return Vec::new() };
+    /// The rows to read for Home, each with how it is drawn (`browse::home_shapes`). Renew the random draws of
+    /// an earlier session or day.
+    pub fn home_rows(&self) -> Vec<u8> {
+        let Some(client) = self.client() else { return packed(&[(); 0]) };
         client.random_draws_renewed();
-        names(client.home_rows())
+        let rows = client.home_rows();
+        let shapes = nori_core::browse::home_shapes(rows.clone());
+        packed(&names(rows).into_iter().zip(names(shapes)).collect::<Vec<_>>())
     }
 
     /// The shelf when offset is omitted, otherwise a page of the full row.

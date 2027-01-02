@@ -17,6 +17,8 @@
   let gap = $state(0);
   let left = $state(0);
   $effect(() => {
+    // The gap is another one across the phone's and the wide layout.
+    void ui.wide;
     if (row) gap = parseFloat(getComputedStyle(row).columnGap);
   });
   const room = $derived(width - 2 * gap);
