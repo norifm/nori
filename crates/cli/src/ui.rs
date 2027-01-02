@@ -446,7 +446,7 @@ fn jam_call(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
 fn standing_notice(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) -> Rect {
     let unpaired = || app.unpaired.clone().map(|name| (crate::text::sync_event(&nori_core::sync::SyncEvent::Unpaired { name }), true));
     let Some((words, saved)) = app.repair.as_ref().map(|r| (crate::text::repaired(r), r.saved)).or_else(unpaired) else { return area };
-    let close = keys_line(crate::text::hints::NOTICE, t);
+    let close = keys_line(crate::text::hints::NOTICE, t, area.width as usize);
     let close_w = close.width() as u16;
     let words_w = area.width.saturating_sub(close_w + 4);
     let lines = wrap(&words, words_w as usize);
@@ -518,20 +518,38 @@ fn foot(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         let style = if *error { Style::default().fg(Color::LightRed) } else { Style::default().fg(t.ink) };
         return text(f, r, msg, style);
     }
-    let line = keys_line(hints(app), t);
-    let line = if line.width() > r.width as usize { spread(line.spans, Span::raw(""), r.width as usize) } else { line };
-    put(f, Paragraph::new(line), r);
+    put(f, Paragraph::new(keys_line(hints(app), t, r.width as usize)), r);
 }
 
-/// Keys, each in ink with what it does quiet after it.
-fn keys_line(keys: &[(&'static str, &'static str)], t: &Theme) -> Line<'static> {
+/// Keep whole hints in order, reserving room for help wherever the question mark opens it.
+fn keys_line(keys: &[(&'static str, &'static str)], t: &Theme, width: usize) -> Line<'static> {
     let mut spans = Vec::new();
-    for &(k, word) in keys {
+    let mut push = |(key, word): (&'static str, &'static str)| {
         if !spans.is_empty() {
             spans.push(Span::raw("  "));
         }
-        spans.push(Span::styled(k, Style::default().fg(t.ink)));
-        spans.push(Span::styled(format!(" {}", tr(word)), t.dim()));
+        spans.push(Span::styled(key, Style::default().fg(t.ink)));
+        spans.push(Span::styled(format!(" {word}"), t.dim()));
+    };
+    let size = |(key, word): (&str, &str)| key.width() + 1 + word.width();
+    let (keys, help) = match keys.split_last() {
+        Some((&("?", word), rest)) => (rest, Some(("?", tr(word)))),
+        _ => (keys, None),
+    };
+    let mut used = help.map_or(0, size);
+    if used > width {
+        return Line::default();
+    }
+    for &(key, word) in keys {
+        let hint = (key, tr(word));
+        used += size(hint) + if used == 0 { 0 } else { 2 };
+        if used > width {
+            break;
+        }
+        push(hint);
+    }
+    if let Some(hint) = help {
+        push(hint);
     }
     Line::from(spans)
 }
