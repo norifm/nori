@@ -21,6 +21,8 @@ env:
   # Ubuntu's pkg-config --libs fontconfig, without watching all of /usr/lib/x86_64-linux-gnu.
   # Fresh files there invalidate yeslogic-fontconfig-sys and the entire Slint build on every runner.
   FONTCONFIG_LINKS: 'target.x86_64-unknown-linux-gnu.fontconfig.rustc-link-lib = ["fontconfig", "freetype"]'
+  # CI generates the UI once. Optimizing the generator costs more than that one invocation saves.
+  SLINT_COMPILER: 'profile.dev.package.i-slint-compiler.opt-level=0'
 jobs:
   changes:
     timeout-minutes: 5
@@ -265,13 +267,13 @@ jobs:
         id: sessions
         run: |
           # Match the plugin feature enabled by desktop tests so Cargo can reuse the core.
-          cargo build --config "$FONTCONFIG_LINKS" --locked -p nori-desktop --features test-control,nori-plugins/testing
+          cargo build --config "$FONTCONFIG_LINKS" --config "$SLINT_COMPILER" --locked -p nori-desktop --features test-control,nori-plugins/testing
           # Keep the control build separate from any binaries Cargo builds for tests.
           cp target/debug/nori-desktop "$RUNNER_TEMP/nori-desktop"
           NORI_DESKTOP="$RUNNER_TEMP/nori-desktop" .github/actions/background.sh start sessions tools/desktop-window-check.sh
       - env:
           TMPDIR: /dev/shm
-        run: .github/actions/nextest.sh --config "$FONTCONFIG_LINKS" -p nori-desktop -p nori-desktop-ui --no-tests=pass
+        run: .github/actions/nextest.sh --config "$FONTCONFIG_LINKS" --config "$SLINT_COMPILER" -p nori-desktop -p nori-desktop-ui --no-tests=pass
       - name: Check window controls, background playback and touchpad scrolling
         if: ${{ !cancelled() && steps.sessions.outcome == 'success' }}
         run: .github/actions/background.sh wait sessions
@@ -312,7 +314,7 @@ jobs:
       - if: env.NORI_APT_PENDING == 'true'
         run: .github/actions/background.sh wait apt
       # Always pass --workspace so dependency features match the cached workspace build and only changed crates re-check.
-      - run: cargo clippy --config "$FONTCONFIG_LINKS" -j4 --workspace --all-targets -- -D warnings
+      - run: cargo clippy --config "$FONTCONFIG_LINKS" --config "$SLINT_COMPILER" -j4 --workspace --all-targets -- -D warnings
       - uses: ./.github/actions/cargo-cache-save
         with:
           complete: true

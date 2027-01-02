@@ -72,14 +72,18 @@ case " $* " in
     esac
     ;;
   *" --crate-name nori_desktop "*)
-    # After each link on a Mac rustc runs a second program to strip the debug information that came with
-    # the standard library, and it rewrites the whole app. The linker can leave it out itself.
-    if [[ ${OSTYPE-} == darwin* && ${CI-} != true ]]; then
-      case " $* " in
-        *" --target "*|*" -C opt-level="*|*" -C debuginfo="*|*"instrument-coverage"*) ;;
-        *" --emit="*link*" -C strip=debuginfo "*) set -- "$@" -C strip=none -C link-arg=-Wl,-S ;;
-      esac
-    fi
+    # The client is built last, after the generated UI. No other crate can use the idle cores.
+    case " $* " in
+      *" -C opt-level="*|*" -C debuginfo="*|*"instrument-coverage"*) ;;
+      *" --emit="*link*" -C strip=debuginfo "*)
+        export RUSTC_BOOTSTRAP=1
+        set -- "$@" -Zthreads=0
+        # The Mac linker can omit debug information without a second pass over the whole app.
+        if [[ ${OSTYPE-} == darwin* && ${CI-} != true && " $* " != *" --target "* ]]; then
+          set -- "$@" -C strip=none -C link-arg=-Wl,-S
+        fi
+        ;;
+    esac
     ;;
   *" --crate-name nori_player "*|*" --crate-name nori_mix "*|*" --crate-name nori_core "*|*" --crate-name nori_remote "*)
     case " $* " in
@@ -108,7 +112,15 @@ case " $* " in
     # compiler across codegen units cost 15 CPU seconds and saved under 0.2 s per UI edit.
     case " $* " in
       *" lto="*|*" -Clto"*|*"linker-plugin-lto"*|*" debuginfo="*) ;;
-      *" -C opt-level=2 "*) set -- "$@" -C lto=off ;;
+      *" -C opt-level=2 "*)
+        export RUSTC_BOOTSTRAP=1
+        set -- "$@" -C lto=off -Zthreads=0
+        ;;
+      *" -C opt-level="*) ;;
+      *" -C strip=debuginfo "*)
+        export RUSTC_BOOTSTRAP=1
+        set -- "$@" -Zthreads=0
+        ;;
     esac
     ;;
   *" --crate-type lib "*--emit=*link*" --out-dir "*/debug/*)

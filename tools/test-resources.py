@@ -272,7 +272,11 @@ else:
                 self.assertIn("-Zthreads=0", linked(crate, "-C", "strip=debuginfo"))
             self.assertNotIn("-Zthreads", linked("nori_model", "-C", "strip=debuginfo"))
             self.assertNotIn("-Zthreads", linked("nori_core", "-C", "opt-level=3", "-C", "strip=debuginfo"))
+            self.assertIn("-Zthreads=0", linked("nori_desktop", "-C", "strip=debuginfo"))
+            self.assertNotIn("-Zthreads", linked("nori_desktop", "-C", "opt-level=3", "-C", "strip=debuginfo"))
+            self.assertIn("-Zthreads=0", linked("i_slint_compiler", "-C", "strip=debuginfo"))
             self.assertIn("-C lto=off", linked("i_slint_compiler", "-C", "opt-level=2"))
+            self.assertIn("-Zthreads=0", linked("i_slint_compiler", "-C", "opt-level=2"))
             for flags in [("-C", "lto=thin"), ("-Clto=fat",), ("-C", "debuginfo=1"), ("-C", "linker-plugin-lto")]:
                 self.assertNotIn("lto=off", linked("i_slint_compiler", "-C", "opt-level=2", *flags))
             self.assertNotIn("lto=off", linked("i_slint_compiler", "-C", "opt-level=3"))
