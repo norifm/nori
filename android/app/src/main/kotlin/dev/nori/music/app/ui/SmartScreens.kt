@@ -271,11 +271,12 @@ fun SmartList(vm: SmartViewModel = viewModel()) {
                     TextAction(say.edit, { nav.smartEdit(p.id) })
                     IconButton({ deleting = p }, Modifier.size(40.dp)) { Icon(Iconoir.Xmark, say.delete, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                 },
+                actionInset = 11.dp,
             )
         }
         item { SectionTitle(say.readyMade) }
         items(vm.defaults, key = { it.id }) { p ->
-            NavRow(remember(p, say) { say.smartName(p) }, { nav.smart(p.id) }, action = { TextAction(say.copyIt, { nav.smartEdit(p.id) }) })
+            NavRow(remember(p, say) { say.smartName(p) }, { nav.smart(p.id) }, action = { TextAction(say.copyIt, { nav.smartEdit(p.id) }) }, actionInset = 12.dp)
         }
         item { Text(noteText(Note.SMART_HELP), Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
