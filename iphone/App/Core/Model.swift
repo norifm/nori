@@ -27,6 +27,8 @@ struct Item {
     let seconds: Int
     let index: Int
     let count: Int
+    /// Whether `count` is known: a provider's playlist may not say how many songs it has until it is opened.
+    let counted: Bool
     let year: Int
     let external: Bool
     let explicit: Bool
@@ -73,6 +75,7 @@ struct Item {
         seconds = d["d"] as? Int ?? 0
         index = d["i"] as? Int ?? 0
         count = d["n"] as? Int ?? 0
+        counted = d["n"] is Int
         year = d["y"] as? Int ?? 0
         external = d["x"] as? Bool ?? false
         explicit = d["explicit"] as? Bool ?? false
@@ -92,6 +95,22 @@ struct Item {
             subtitle = ""
         }
     }
+}
+
+extension Item {
+    /// What stands for it where it has no picture.
+    var glyph: [GlyphPart] { Item.glyph(kind) }
+
+    static func glyph(_ kind: String) -> [GlyphPart] {
+        switch kind {
+        case "artist", "downloadedArtist": Iconoir.user
+        case "playlist", "downloadedPlaylist": Iconoir.playlist
+        default: Iconoir.musicNote
+        }
+    }
+
+    /// How many songs a playlist has, none too; nothing while that is not known.
+    var songs: String { counted ? Say.songs(count) : "" }
 }
 
 struct Section {

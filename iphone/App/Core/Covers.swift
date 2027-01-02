@@ -118,6 +118,10 @@ struct Cover: View {
     var radius: CGFloat = Radius.cover
     var round = false
     var plate = true
+    /// Without a plate of its own, one comes once there turns out to be no picture.
+    var fallsBack = false
+    /// What stands where there is no picture.
+    var mark = Iconoir.musicNote
 
     @Environment(\.look) private var look
     @Environment(\.displayScale) private var scale
@@ -132,9 +136,9 @@ struct Cover: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: round ? side / 2 : radius, style: .continuous)
         ZStack {
-            if plate {
+            if plate || fallsBack && image == nil && (missing || id.isEmpty) {
                 look.veil(0.1)
-                if image == nil, missing || id.isEmpty { Glyph(Iconoir.musicNote, side * 0.34).foregroundStyle(look.veil(0.36)).transition(.opacity) } else if image == nil { CoverSheen() }
+                if image == nil, missing || id.isEmpty { Glyph(mark, side * 0.34).foregroundStyle(look.veil(0.36)).transition(.opacity) } else if image == nil { CoverSheen() }
             }
             if let image {
                 Image(uiImage: image).resizable().interpolation(.high).scaledToFill().frame(width: side, height: side).transition(.opacity)

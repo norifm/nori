@@ -124,7 +124,8 @@ struct HeroPicture: View {
 
     private var emptyMark: [GlyphPart] {
         switch page.kind {
-        case NORI_PAGE_ARTIST: return Iconoir.user
+        case NORI_PAGE_ARTIST, NORI_PAGE_DOWNLOADED_ARTIST: return Iconoir.user
+        case NORI_PAGE_PLAYLIST, NORI_PAGE_DOWNLOADED_PLAYLIST: return Iconoir.playlist
         case NORI_PAGE_SMART: return Iconoir.magicWand
         default: return Iconoir.musicNote
         }

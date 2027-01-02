@@ -212,7 +212,7 @@ private struct Rankings: View {
     private func line(_ item: Item, rank: Int, subtitle: String, pictured: Bool) -> some View {
         HStack(spacing: 0) {
             Text("\(rank)").type(15, .regular, .digits, most: 20).foregroundStyle(look.soft).frame(width: 28, alignment: .leading)
-            if pictured { Cover(id: item.cover, side: 44).opens(item, radius: Radius.cover).padding(.trailing, Space.row) }
+            if pictured { Cover(id: item.cover, side: 44, mark: item.glyph).opens(item, radius: Radius.cover).padding(.trailing, Space.row) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title).type(16).lineLimit(1)
                 if !subtitle.isEmpty { Text(subtitle).type(13).foregroundStyle(look.soft).lineLimit(1) }

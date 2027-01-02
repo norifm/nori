@@ -161,7 +161,7 @@ struct ContinueCard: View {
     var body: some View {
         let song = Item(offer["song"] as? [String: Any] ?? [:])
         HomeCard(done: done) {
-            Cover(id: song.cover, side: 120, radius: 0, plate: false)
+            Cover(id: song.cover, side: 120, radius: 0, plate: false, fallsBack: true)
                 .mask(LinearGradient(stops: [.init(color: .black, location: 0.55), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
         } words: {
             Text(Say.continueLabel.uppercased()).type(11, .semibold, most: 15).kerning(0.7).foregroundStyle(look.text.opacity(0.72)).padding(.trailing, 34)
