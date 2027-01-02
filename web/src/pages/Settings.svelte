@@ -51,18 +51,21 @@
     W.equalizer, W.eq.graphic, W.eq.parametric, W.eq.headphones, "AutoEQ", W.eq.profiles, W.eq.presets,
     W.eq.preampAuto, W.eq.balance, W.eq.mono, W.eq.limiter, W.eq.ceiling, W.eq.frequency, W.eq.gain, W.eq.filterType, W.eq.channel,
   ]);
+  /** The page an address names: none for one that is not a page here. */
+  const pageAt = (asked: string, names: string[], supported: boolean) =>
+    names.includes(asked) || asked === "Servers" || asked === "Plugins" || (asked === "Support" && supported) ? asked : "";
   const page = reading("settings", () => "settings", async () => {
     void rev;
     void ui.settingsRev;
     void ui.profilesRev;
     const index = searching;
     const names = unpack(await ask("settings_pages")) as string[];
-    const name = route.arg;
+    // A build with a support service offers its page last.
+    const supported = await ask("support_offered");
+    const name = pageAt(route.arg, names, supported);
     const sections = names.includes(name) ? (unpack(await ask("settings_page", name)) as SettingsSection[]) : [];
     const profiles = await savedProfiles();
     const folders = name === "Servers" || (!name && ui.wide) ? await ask("music_folders").then(unpack<MusicFolderSwitch[]>).catch(() => []) : [];
-    // A build with a support service offers its page last.
-    const supported = await ask("support_offered");
     const version = name === "About" ? (unpack(await ask("about")) as { version: string }).version : "";
     // Only read other pages while finding a setting. Further keystrokes filter locally.
     const options = new Map<string, string[]>();
@@ -91,8 +94,10 @@
     }
     return { names, sections, profiles, folders, supported, version, options, advancedWords };
   });
-  /** The page open: on a wide screen the first while none is asked for. */
-  const name = $derived(route.arg || (ui.wide ? "Servers" : ""));
+  /** The page open: on a wide screen the first while none is asked for, or one there is not. */
+  const name = $derived((page.data ? pageAt(route.arg, page.data.names, page.data.supported) : route.arg) || (ui.wide ? "Servers" : ""));
+  /** What is open under that page: nothing where the address names another. */
+  const under = $derived(name === route.arg ? route.sub : "");
   /** The core's pages but About, which follows Plugins. */
   const pages = $derived((page.data?.names ?? []).filter((n) => n !== "About"));
   const about = $derived(page.data?.names.includes("About") ?? false);
@@ -353,14 +358,14 @@
   {#if picking && profiles}{@const p = picking}<ProfileIconPicker profile={p} icons={profiles.icons} pick={(icon) => void pickIcon(p, icon)} picked={(file) => void pickPicture(p, file)} close={() => (picking = null)} />{/if}
   {#if placing}{@const pl = placing}<ProfilePlaces profile={pl.profile} places={pl.places} pick={(to) => void place(pl.profile, to)} close={() => (placing = null)} />{/if}
 
-{#if name === "Plugins" && (route.sub || !ui.wide)}
+{#if name === "Plugins" && (under || !ui.wide)}
   <Plugins />
-{:else if name === "Servers" && route.sub}
-  {@const editing = profiles?.list.find((p) => p.id === route.sub)}
-  {#key route.sub}
-    <ProfileEdit id={route.sub} pick={(p) => (picking = p)} move={editing?.moves ? () => void openPlaces(editing) : undefined} />
+{:else if name === "Servers" && under}
+  {@const editing = profiles?.list.find((p) => p.id === under)}
+  {#key under}
+    <ProfileEdit id={under} pick={(p) => (picking = p)} move={editing?.moves ? () => void openPlaces(editing) : undefined} />
   {/key}
-{:else if name === "About" && route.sub}
+{:else if name === "About" && under}
   <Licences />
 {:else if ui.wide}
   <!-- One block centered in the page, in the top bar's column: the title, the categories as a rail at its
