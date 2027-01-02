@@ -620,11 +620,17 @@ fun TrackInfo(song: Song, actions: ActionsViewModel, close: () -> Unit) {
     val state by actions.mixPlayer.collectAsStateWithLifecycle()
     val mixing by actions.mixing.collectAsStateWithLifecycle()
     val marks by actions.mixMarks.collectAsStateWithLifecycle()
+    val seeking by actions.pendingSeek.collectAsStateWithLifecycle()
     var mix by rememberKept<ActionsViewModel.SongMix?>(song.key) { null }
     var viewing by rememberKept(song.key) { false }
-    LaunchedEffect(song.key, state.index, state.origin, state.queue, state.order, state.repeat, state.playingOn, state.jamGuest, state.onAir, mixing, marks) {
+    LaunchedEffect(song.key, state.index, state.origin, state.queue, state.order, state.repeat, state.playingOn, state.jamGuest, state.onAir, mixing, marks, viewing, seeking == null) {
+        // Read again once a seek lands. Paused, nothing else tells that it left the mix.
+        if (viewing && seeking != null) return@LaunchedEffect
         val next = actions.mixView(song.takeUnless { viewing })
         if (viewing && next == null) close() else mix = next
+        if (viewing && next != null && next.screen.waveform.isEmpty() && actions.mixMeasured(next.screen.seq)) {
+            actions.mixView(null)?.let { mix = it }
+        }
     }
     val shown = mix
     if (viewing && shown != null) {

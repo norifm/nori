@@ -122,6 +122,8 @@ pub struct MixLane {
     pub volume: Vec<u8>,
     pub bass: Vec<u8>,
     pub filter: Vec<u8>,
+    /// The portion playing alone before or after the overlap.
+    pub solo: Vec<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -136,6 +138,14 @@ pub struct MixView {
     pub duration_ms: i32,
     pub cues: Vec<MixCue>,
     pub beats_ms: Vec<i32>,
+}
+
+/// A position in the local queue, resolved from the pair still on screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct MixSeek {
+    pub index: u32,
+    pub ms: i64,
 }
 
 /// The default page when opening See mix or moving into a new transition.
@@ -162,6 +172,35 @@ pub struct MixScreen {
 
 #[cfg_attr(feature = "ffi", uniffi::export)]
 impl Session {
+    /// The two outer quarters show the solo sections. The middle half is on
+    /// the mix clock. Recheck both entries as a drag can outlive a queue edit.
+    pub fn mix_seek(&self, from_seq: u64, to_seq: u64, position: f32) -> Option<MixSeek> {
+        if !position.is_finite() { return None; }
+        let (from, to, next) = self.playlist(|list| {
+            let from = list.index_of(from_seq)?;
+            let to = list.next_of(from, list.repeat())?;
+            if list.seqs()[to] != to_seq { return None; }
+            Some((from, to, list.ids()[to].clone()))
+        })?;
+        let plan = self.planner.mix_between(from_seq, to_seq)?;
+        if plan.incoming_id != next { return None; }
+        let duration = self.song(&next)?.duration as i64 * 1000;
+        let (incoming, ms) = seek(&plan.mixer, duration, position.clamp(0., 1.) as f64);
+        Some(MixSeek { index: if incoming { to } else { from } as u32, ms: ms.max(0) })
+    }
+
+    /// Wait only while this entry still lacks its first measurement. A track
+    /// without a transition can finish analysis without changing the seek bar.
+    pub async fn mix_measured(&self, seq: u64) -> bool {
+        let Some(id) = self.playlist(|list| Some(list.ids()[list.index_of(seq)?].clone())) else { return false };
+        loop {
+            let changed = self.planner.changed.notified();
+            if self.planner.analysis(&id).is_some_and(|track| !overview(&track).is_empty()) { return true; }
+            if !self.planner.may_measure(&id) || self.need(&id) != Some(crate::measuring::Need::Whole) { return false; }
+            changed.await;
+        }
+    }
+
     /// Only read cached measurements. An unplanned song still has a seekable
     /// overview. A speculative or superseded plan must never appear as live.
     /// Details is scoped to the selected song. Once open, See mix passes
@@ -182,11 +221,11 @@ impl Session {
         if mix.is_none() && &id != song { return None; }
         let page = match &mix {
             Some(_) if live_from.is_some() => MixPage::Live,
-            Some(_) if selected.is_some() => MixPage::Preview,
+            Some(_) => MixPage::Preview,
             _ => MixPage::Analysis,
         };
         let analysis = track.as_ref().and_then(|a| analysis(a, None));
-        let waveform = track.map(overview).unwrap_or_default();
+        let waveform = track.as_ref().map(overview).unwrap_or_default();
         Some(MixScreen { song: current.into(), seq, page, analysis, waveform, mix })
     }
 }
@@ -204,7 +243,8 @@ impl Session {
             Some((list.seqs()[from], list.seqs()[to], a.clone(), b.clone()))
         })?;
         let plan = self.planner.mix_between(from_seq, to_seq)?;
-        if plan.incoming_id != b || (!live && (plan.awaits_analysis || plan.parted.is_some())) { return None; }
+        // The player only marks an ending it will play. That can be a fallback made before its analyses.
+        if plan.incoming_id != b { return None; }
         let p = &plan.mixer;
         if p.duration_ms <= 0 || p.duration_ms > i32::MAX as i64 { return None; }
         let other = if &a == current { &b } else { &a };
@@ -218,13 +258,36 @@ impl Session {
     }
 }
 
+fn incoming_at(p: &TransitionPlan, at: f64) -> i64 {
+    p.in_start_ms + p.in_song_ms(at).round() as i64
+}
+
+fn seek(p: &TransitionPlan, duration: i64, position: f64) -> (bool, i64) {
+    let len = p.duration_ms as f64;
+    if position < 0.25 {
+        return (false, (position * 4. * p.out_start_ms as f64).round() as i64);
+    }
+    if position >= 0.75 {
+        let start = incoming_at(p, len);
+        return (true, start + ((position * 4. - 3.) * (duration - start).max(0) as f64).round() as i64);
+    }
+    // Seeking the outgoing deck reconstructs the overlap, including after
+    // takeover. Once it is silent only the incoming clock is meaningful.
+    let at = (position * 2. - 0.5) * len;
+    if at >= p.out_heard_until_ms() {
+        (true, incoming_at(p, at))
+    } else {
+        (false, p.out_start_ms + p.out_heard_ms(at).round() as i64)
+    }
+}
+
 /// Older analyses cover only the ends. Bin their measured peaks at their actual
 /// positions, leaving a gap in the middle rather than stretching either end.
-fn overview(track: TrackAnalysis) -> Vec<u8> {
-    if !track.overview.is_empty() { return normalize(track.overview); }
+fn overview(track: &TrackAnalysis) -> Vec<u8> {
+    if !track.overview.is_empty() { return normalize(track.overview.clone()); }
     if track.duration_ms <= 0 { return vec![]; }
     let mut peaks = Vec::new();
-    for (edge, tail) in [(track.head, false), (track.tail, true)] {
+    for (edge, tail) in [(track.head.as_ref(), false), (track.tail.as_ref(), true)] {
         let Some(edge) = edge.filter(|e| !e.levels.is_empty()) else { continue };
         let step = if edge.waveform.is_empty() { Edge::LEVEL_MS } else { Edge::WAVE_MS };
         let span = edge.levels.len() as i64 * Edge::LEVEL_MS;
@@ -233,7 +296,7 @@ fn overview(track: TrackAnalysis) -> Vec<u8> {
         peaks.resize(n, 0);
         let bin = |ms: i64| ((ms as f64 / track.duration_ms as f64 * n as f64) as usize).min(n);
         for ms in (0..span).step_by(step as usize) {
-            let v = (255. * envelope(&edge, ms as f64).0.sqrt()).round() as u8;
+            let v = (255. * envelope(edge, ms as f64).0.sqrt()).round() as u8;
             let lo = bin(start + ms);
             let hi = bin(start + ms + step).max(lo + 1).min(n);
             for peak in &mut peaks[lo..hi] { *peak = (*peak).max(v); }
@@ -372,7 +435,13 @@ fn lanes(p: &TransitionPlan, out: (Song, Option<&TrackAnalysis>), inc: (Song, Op
             MixReading { song_ms, gain_db }
         }).collect();
         let analysis = track.and_then(|a| analysis(a, if incoming { shift } else { None }));
-        let mut lane = MixLane { song: song.into(), analysis, readings, source: vec![], bpm: bpm.round() as i32, wave: vec![], upper: vec![], volume: vec![], bass: vec![], filter: vec![] };
+        let mut solo = track.map(overview).unwrap_or_default();
+        if duration > 0 {
+            let cut = if incoming { incoming_at(p, len) } else { p.out_start_ms };
+            let bin = (cut.clamp(0, duration) as f64 / duration as f64 * solo.len() as f64).round() as usize;
+            if incoming { solo.drain(..bin); } else { solo.truncate(bin); }
+        }
+        let mut lane = MixLane { solo, song: song.into(), analysis, readings, source: vec![], bpm: bpm.round() as i32, wave: vec![], upper: vec![], volume: vec![], bass: vec![], filter: vec![] };
         let mut sound = Vec::with_capacity(n + 1);
         for i in 0..=n {
             let t = i as f64 * len / n as f64;
@@ -529,8 +598,8 @@ mod tests {
         let (out, inc, _) = lanes(&p, (Song::only_id("a".into()), Some(&a)), (Song::only_id("b".into()), Some(&b)));
         assert_eq!((out.source[0], inc.source[0], inc.wave[0]), (255, 81, 0));
         assert!(inc.wave.iter().all(|&v| v <= 81), "a quiet entrance must stay quiet");
-        assert_eq!(overview(TrackAnalysis { overview: vec![0, 12, 24], ..Default::default() }), [0, 127, 255]);
-        let old = overview(TrackAnalysis { duration_ms: 200_000, head: edge(40), tail: edge(0), ..Default::default() });
+        assert_eq!(overview(&TrackAnalysis { overview: vec![0, 12, 24], ..Default::default() }), [0, 127, 255]);
+        let old = overview(&TrackAnalysis { duration_ms: 200_000, head: edge(40), tail: edge(0), ..Default::default() });
         assert_eq!((old[0], old[512], old[1023]), (81, 0, 255));
     }
 
@@ -539,7 +608,7 @@ mod tests {
         let session = crate::playlist::tests::session(&["a", "b", "a", "b"], 0);
         let a = ItemKey::own("a");
         let b = ItemKey::own("b");
-        session.register(vec![Song::only_id("a".into()), Song::only_id("b".into())]);
+        session.register(["a", "b"].map(|id| Song { duration: 200, ..Song::only_id(id.into()) }).to_vec());
         session.window();
         let seq = session.playlist(|p| p.seqs()[0]);
         session.planner.handed(&a, &b, &plan(None, None, 200_000, 200_000, &Default::default()));
@@ -553,12 +622,20 @@ mod tests {
         assert!(session.mix_screen(3, Some(a.clone()), false, Some(0)).is_none());
         let preview = session.mix_screen(0, Some(a.clone()), true, None).unwrap().mix.unwrap();
         let waiting = session.mix_screen(0, None, true, None).unwrap();
-        assert_eq!(waiting.page, MixPage::Analysis, "even an unmeasured preview waits for the live transition");
+        assert_eq!(waiting.page, MixPage::Preview, "a plan arriving while open is shown immediately");
+        let target = |x| session.mix_seek(preview.from_seq, preview.to_seq, x).unwrap();
+        assert_eq!(target(0.), MixSeek { index: 0, ms: 0 });
+        assert_eq!(target(0.125).ms, preview.start_ms / 2);
+        assert_eq!(target(0.25).ms, preview.start_ms);
+        assert_eq!(target(0.5).ms, preview.start_ms + preview.duration_ms as i64 / 2);
+        assert_eq!(target(0.75).index, 1);
+        assert_eq!(target(1.), MixSeek { index: 1, ms: 200_000 });
         assert_eq!(waiting.mix.unwrap().to_seq, preview.to_seq);
         assert_eq!(session.mix_screen(0, Some(b.clone()), false, Some(0)).unwrap().mix.unwrap().from_seq, preview.from_seq);
         assert!(session.mix_screen(0, Some(b), true, None).is_none());
         assert!(session.mix_screen(2, Some(a.clone()), true, None).unwrap().mix.is_none());
         session.move_range(3, 4, 1);
+        assert!(session.mix_seek(preview.from_seq, preview.to_seq, 0.9).is_none());
         assert!(session.mix_screen(0, Some(a), true, None).unwrap().mix.is_none(), "same song, different next entry");
     }
 }

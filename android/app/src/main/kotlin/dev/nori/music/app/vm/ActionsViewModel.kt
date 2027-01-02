@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.update
 import dev.nori.music.ffi.settings.SwipeAction
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import dev.nori.music.logged
 import kotlinx.coroutines.CancellationException
@@ -227,6 +228,7 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
     val mixPlayer get() = nori.player.state
     val mixing get() = nori.player.mixing
     val mixMarks get() = nori.player.mixMarks
+    val pendingSeek get() = nori.player.pendingSeek
 
     data class SongMix(val screen: dev.nori.music.ffi.queue.MixScreen, val index: Int)
 
@@ -238,6 +240,20 @@ class ActionsViewModel(app: Application) : NoriViewModel(app) {
         if (selected != null && clock == null && current.key != selected.key) return@withContext null
         val screen = nori.session.mixScreen(state.index.toUInt(), selected?.key, mixMarks.value.out < 1f, clock?.first?.toUInt())
         screen?.takeIf { it.song.id == current.id && it.song.source == current.source }?.let { SongMix(it, state.index) }
+    }
+
+    suspend fun mixMeasured(seq: ULong) = withContext(Dispatchers.IO) { nori.session.mixMeasured(seq) }
+
+    /** Seeks to [fraction] of the mix graph, also when the sheet closes at once. The queue index it went to, null when it no longer can. */
+    fun seekMix(view: dev.nori.music.ffi.queue.MixView, fraction: Float): kotlinx.coroutines.Deferred<Int?> = viewModelScope.async {
+        val state = mixPlayer.value
+        if (state.playingOn != null || state.jamGuest || state.onAir != null || !state.offersSeek) return@async null
+        // The core goes by the entries' numbers, so the song may change meanwhile.
+        val target = withContext(Dispatchers.IO) { nori.session.mixSeek(view.fromSeq, view.toSeq, fraction) } ?: return@async null
+        val now = mixPlayer.value
+        val can = now.origin == state.origin && now.queue === state.queue &&
+            now.playingOn == null && !now.jamGuest && now.onAir == null && now.offersSeek
+        target.index.toInt().takeIf { can }?.also { nori.player.seekMix(it, target.ms) }
     }
 
     fun mixPosition(view: dev.nori.music.ffi.queue.MixView, reduced: Boolean) = kotlinx.coroutines.flow.flow {
