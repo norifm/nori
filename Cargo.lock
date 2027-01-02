@@ -3720,7 +3720,7 @@ dependencies = [
  "icu_normalizer",
  "icu_properties",
  "indexmap",
- "itertools 0.15.0",
+ "itertools 0.14.0",
  "lyon_extra",
  "lyon_path",
  "num_enum",

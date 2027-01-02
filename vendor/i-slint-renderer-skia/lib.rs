@@ -46,7 +46,7 @@ mod itemrenderer;
 #[cfg(skia_backend_software)]
 pub mod software_surface;
 
-#[cfg(any(not(target_vendor = "apple"), target_os = "macos"))]
+#[cfg(any(not(target_vendor = "apple"), all(target_os = "macos", feature = "opengl")))]
 pub mod opengl_surface;
 
 #[cfg(skia_wgpu_vulkan)]
@@ -527,7 +527,7 @@ impl SkiaRenderer {
         )
     }
 
-    #[cfg(any(not(target_vendor = "apple"), target_os = "macos"))]
+    #[cfg(any(not(target_vendor = "apple"), all(target_os = "macos", feature = "opengl")))]
     /// Creates a new SkiaRenderer that will always use Skia's OpenGL renderer.
     pub fn default_opengl(context: &SkiaSharedContext) -> Self {
         Self::new_with_surface_factory(
@@ -538,7 +538,7 @@ impl SkiaRenderer {
     }
 
     /// NORI: OpenGL layers preserve their pixels between paints.
-    #[cfg(any(not(target_vendor = "apple"), target_os = "macos"))]
+    #[cfg(any(not(target_vendor = "apple"), all(target_os = "macos", feature = "opengl")))]
     pub fn retained_opengl(context: &SkiaSharedContext) -> Self {
         Self::new_with_surface_factory(
             context,

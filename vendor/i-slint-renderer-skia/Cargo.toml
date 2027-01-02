@@ -51,7 +51,7 @@ image-decoders = ["i-slint-core/image-decoders", "i-slint-core/svg"]
 image-pixel-format-gray8 = ["i-slint-core/image-pixel-format-gray8"]
 image-pixel-format-rgb565 = ["i-slint-core/image-pixel-format-rgb565"]
 kms = ["softbuffer/kms"]
-opengl = []
+opengl = ["dep:glow", "dep:glutin"]
 unstable-wgpu-29 = [
     "i-slint-core/unstable-wgpu-29",
     "wgpu-29",
@@ -110,9 +110,6 @@ version = "0.6.0"
 
 [dependencies.const-field-offset]
 version = "0.2.1"
-
-[dependencies.glow]
-version = "0.18"
 
 [dependencies.i-slint-common]
 version = "=1.19.1"
@@ -182,13 +179,29 @@ version = "0.2.2"
 version = "0.6.0"
 features = ["disable-encoding-assertions"]
 
-[target.'cfg(any(not(target_vendor = "apple"), target_os = "macos"))'.dependencies.glutin]
+[target.'cfg(not(target_vendor = "apple"))'.dependencies.glow]
+version = "0.18"
+
+[target.'cfg(target_os = "macos")'.dependencies.glow]
+version = "0.18"
+optional = true
+
+[target.'cfg(not(target_vendor = "apple"))'.dependencies.glutin]
 version = "0.32.0"
 features = [
     "egl",
     "wgl",
 ]
 default-features = false
+
+[target.'cfg(target_os = "macos")'.dependencies.glutin]
+version = "0.32.0"
+features = [
+    "egl",
+    "wgl",
+]
+default-features = false
+optional = true
 
 [target.'cfg(not(any(target_vendor = "apple", target_family = "windows")))'.dependencies.skia-safe]
 version = "0.158.0"

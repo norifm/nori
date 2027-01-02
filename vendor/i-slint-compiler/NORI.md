@@ -5,6 +5,7 @@ upstream licenses are in LICENSES. The root manifest patches crates.io and exclu
 this copy from the workspace. The changes to the generated code are in `generator/rust.rs`,
 `generator/rust_literals.rs` and `generator/rust_code_formatter.rs`. The formatter keeps the
 line breaks rustc needs and skips indentation. Other changes make the compiler cheaper to build.
+The compiler shares itertools 0.14 with the desktop dependencies.
 Three widget sources also omit an empty final line.
 
 Slint's Rust generator writes a type with its own traits, virtual table and closures
