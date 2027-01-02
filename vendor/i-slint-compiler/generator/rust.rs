@@ -1477,32 +1477,14 @@ fn emit_item_tree(code: TokenStream) {
 fn take_item_trees() -> TokenStream {
     const MODULES: usize = 48;
     let trees = ITEM_TREES.take();
-    let sizes = trees.iter().map(|tree| count_tokens(tree.clone())).collect::<Vec<_>>();
-    let limit = (sizes.iter().sum::<usize>() / MODULES).max(50_000);
-    let mut modules: Vec<Vec<TokenStream>> = vec![Vec::new()];
-    let mut size = 0;
-    for (tree, tokens) in trees.into_iter().zip(sizes) {
-        if size >= limit {
-            modules.push(Vec::new());
-            size = 0;
-        }
-        size += tokens;
-        modules.last_mut().unwrap().push(tree);
-    }
-    let modules = modules.iter().enumerate().map(|(index, trees)| {
+    // Group whole trees directly. Counting nested tokens first clones and
+    // walks almost the entire generated window just to choose module boundaries.
+    let per_module = trees.len().div_ceil(MODULES).max(1);
+    let modules = trees.chunks(per_module).enumerate().map(|(index, trees)| {
         let module = format_ident!("item_trees_{index}");
         quote!(mod #module { use super::*; #(#trees)* } use #module::*;)
     });
     quote!(#(#modules)*)
-}
-
-fn count_tokens(code: TokenStream) -> usize {
-    code.into_iter()
-        .map(|token| match token {
-            TokenTree::Group(group) => 1 + count_tokens(group.stream()),
-            _ => 1,
-        })
-        .sum()
 }
 
 /// The pinned projection to `place`, a field of a pinned component. See [`generate_module_header`] for what
@@ -2311,11 +2293,8 @@ fn generate_sub_component_body(
             }
         });
         init.push(quote!({
-            static CONSTANT_PROPERTIES: [sp::PlaceOffset; #constant_count] = unsafe {
-                let it = ::core::mem::MaybeUninit::<#inner_component_id>::uninit();
-                let it = it.as_ptr();
-                sp::offsets(it as *const (), [#(&raw const (*it).#fields as *const ()),*])
-            };
+            static CONSTANT_PROPERTIES: [usize; #constant_count] =
+                [#(::core::mem::offset_of!(#inner_component_id, #fields)),*];
             sp::set_constant_offsets(_self as *const Self as sp::Object, &CONSTANT_PROPERTIES)
         };));
     }
@@ -2940,10 +2919,7 @@ fn generate_item_tree_body(
                     sub_component = &root.sub_components[sub_component.sub_components[*i].ty];
                 }
                 item_tree_array.push(quote!(
-                    sp::ItemTreeNode::DynamicTree {
-                        index: #repeater_index,
-                        parent_index: #parent_index,
-                    }
+                    sp::dynamic_node(#repeater_index, #parent_index)
                 ));
             }
             Either::Left(item_index) => {
@@ -2954,13 +2930,9 @@ fn generate_item_tree_body(
                 let item_array_len = item_array.len() as u32;
                 let is_accessible = node.is_accessible;
                 item_tree_array.push(quote!(
-                    sp::ItemTreeNode::Item {
-                        is_accessible: #is_accessible,
-                        children_count: #children_count,
-                        children_index: #children_index,
-                        parent_index: #parent_index,
-                        item_array_index: #item_array_len,
-                    }
+                    sp::item_node(
+                        #is_accessible, #children_count, #children_index, #parent_index, #item_array_len
+                    )
                 ));
 
                 let (path, _) = follow_sub_component_path_idents(

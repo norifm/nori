@@ -11,6 +11,11 @@ opt-level = "s"
 [profile.dist.package.quote]
 opt-level = "s"
 
+# Optimize the runtime shared by every component for opening and scrolling
+# lists. The generated window keeps its separate size setting.
+[profile.dist.package.i-slint-core]
+opt-level = 3
+
 # Use "z" for the large shared crates and the plugin compiler. Applying it
 # across the graph slows SQLite searches and scrolling in Slint.
 [profile.dist.package.nori-plugins]

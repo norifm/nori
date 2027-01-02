@@ -21,8 +21,9 @@ writes data and plain functions for a runtime that exists once,
   only read another property, a theme color or a layout's result are data.
 - A parent's property is read through a table of field offsets, one per component.
   `property_offset` checks the type of each when the table is compiled.
-- The offsets of a component's constant properties come from one `offsets` call, and a
-  `LayoutInfo` that changes some fields of another names only those.
+- Constant properties use `offset_of!` so rustc needn't evaluate a pointer into an
+  uninitialized component for each field.
+- A `LayoutInfo` that changes some fields of another names only those.
 - Numbers are written in the type they are used as. A cast costs rustc a check, and
   parentheses around a whole value cost a lint each.
 - Item trees are spread over modules, because rustc does not split a module between

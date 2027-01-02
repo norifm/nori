@@ -57,7 +57,7 @@ pub unsafe fn get_field<T: Clone>(property: &Property<T>) -> T {
     unsafe { pin_field(property) }.get()
 }
 
-/// Where a field is in its component, in bytes from the start. Only [`offset`], [`offsets`] and
+/// Where a field is in its component, in bytes from the start. Only [`offset`] and
 /// [`property_offset`] make one.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
@@ -77,10 +77,10 @@ impl PlaceOffset {
 ///
 /// # Safety
 /// There must be a component at `object`, and each offset must be the one of a [`Property`] in it.
-pub unsafe fn set_constant_offsets(object: Object, offsets: &[PlaceOffset]) {
-    for offset in offsets {
+pub unsafe fn set_constant_offsets(object: Object, offsets: &[usize]) {
+    for &offset in offsets {
         // Safety: a `Property` starts with its handle since it is `repr(C)`.
-        unsafe { component::<PropertyHandle>(offset.of(object)) }.set_constant();
+        unsafe { component::<PropertyHandle>(object.wrapping_byte_add(offset)) }.set_constant();
     }
 }
 
@@ -93,24 +93,6 @@ pub const unsafe fn offset(object: Object, field: *const ()) -> PlaceOffset {
     let offset = unsafe { field.byte_offset_from(object) };
     assert!(offset >= 0, "the field is before its component");
     PlaceOffset(offset as usize)
-}
-
-/// [`offset`] for each of `fields`. One call for a whole table is less for rustc to check.
-///
-/// # Safety
-/// See [`offset`].
-pub const unsafe fn offsets<const N: usize>(
-    object: Object,
-    fields: [*const (); N],
-) -> [PlaceOffset; N] {
-    let mut offsets = [PlaceOffset::START; N];
-    let mut index = 0;
-    while index < N {
-        // Safety: by the contract of this function
-        offsets[index] = unsafe { offset(object, fields[index]) };
-        index += 1;
-    }
-    offsets
 }
 
 /// Like [`offset`]. The generated code later reads a `Property<T>` there, which this checks.
@@ -528,6 +510,22 @@ pub enum ParentNode {
     Root,
     /// It is an instance of the repeater with this index in the component.
     Repeater(u32),
+}
+
+/// Keep the field names out of the generated Rust for every node of the window.
+pub const fn item_node(
+    is_accessible: bool,
+    children_count: u32,
+    children_index: u32,
+    parent_index: u32,
+    item_array_index: u32,
+) -> ItemTreeNode {
+    ItemTreeNode::Item { is_accessible, children_count, children_index, parent_index, item_array_index }
+}
+
+/// A placeholder for the children of a repeater.
+pub const fn dynamic_node(index: u32, parent_index: u32) -> ItemTreeNode {
+    ItemTreeNode::DynamicTree { index, parent_index }
 }
 
 /// An item at `offset` bytes from the start of the component.
