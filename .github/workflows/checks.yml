@@ -140,7 +140,6 @@ jobs:
       # The plugin has its own lockfile. Reuse its wasm across workspace lockfile
       # changes. The test host checks Wasmtime compatibility before using compiled copies.
       - id: plugins
-        if: matrix.shard != 4
         background: true
         uses: actions/cache/restore@v6
         with:
@@ -183,7 +182,6 @@ jobs:
           key: tested-rust${{ matrix.shard }}-${{ github.sha }}
           restore-keys: tested-rust${{ matrix.shard }}-
       - wait: plugins
-        if: matrix.shard != 4
       # Build and save exactly the targets nextest lists on each runner.
       - env:
           TESTS: ${{ needs.changes.outputs.tests }}
