@@ -301,9 +301,18 @@ private struct Typed: ViewModifier {
     let face: Face
     /// The largest it grows to, for words in a fixed place (the player, the chrome).
     let most: CGFloat?
+    /// From one line's foot to the next, in the type's size.
+    let leading: CGFloat?
     @Environment(\.dynamicTypeSize) private var dynamic
 
-    func body(content: Content) -> some View { content.font(Font(font)) }
+    @ViewBuilder func body(content: Content) -> some View {
+        if let leading {
+            // A tighter line takes its room from over the letters, the first line's too: given back, a name of
+            // one line stands where it did and no accent is cut.
+            content.font(Font(font)).environment(\._lineHeightMultiple, leading / Fonts.titleLine)
+                .padding(.top, font.pointSize * (Fonts.titleLine - leading))
+        } else { content.font(Font(font)) }
+    }
 
     private var font: UIFont {
         _ = dynamic
@@ -324,8 +333,8 @@ extension Color {
 }
 
 extension View {
-    func type(_ size: CGFloat, _ weight: UIFont.Weight = .regular, _ face: Face = .inter, most: CGFloat? = nil) -> some View {
-        modifier(Typed(size: size, weight: weight, face: face, most: most))
+    func type(_ size: CGFloat, _ weight: UIFont.Weight = .regular, _ face: Face = .inter, most: CGFloat? = nil, leading: CGFloat? = nil) -> some View {
+        modifier(Typed(size: size, weight: weight, face: face, most: most, leading: leading))
     }
 
     /// Wears `look`: its page behind, its ink and accent in everything drawn over it.

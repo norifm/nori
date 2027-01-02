@@ -21,6 +21,9 @@ enum Fonts {
         return UIFont(descriptor: tabular, size: size)
     }
 
+    /// How tall a line of Literata stands by its own measures, in its point size.
+    static let titleLine: CGFloat = 1.485
+
     /// Literata, for a page's name: semibold, or bold at display sizes.
     static func title(_ size: CGFloat, _ style: UIFont.TextStyle = .title1, weight: UIFont.Weight? = nil) -> UIFont {
         UIFontMetrics(forTextStyle: style).scaledFont(for: variable("Literata-Regular", size, weight ?? (size >= 28 ? .bold : .semibold)))

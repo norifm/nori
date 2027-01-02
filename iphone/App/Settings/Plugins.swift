@@ -518,7 +518,7 @@ struct PluginPage: View {
         HStack(spacing: 14) {
             PluginMark(id: id, name: name, side: 64)
             VStack(alignment: .leading, spacing: 0) {
-                Text(name).type(24, .bold, .title, most: 34).tracking(-0.2).lineLimit(2).accessibilityAddTraits(.isHeader)
+                Text(name).type(24, .bold, .title, most: 34, leading: 1.33).tracking(-0.2).lineLimit(2).accessibilityAddTraits(.isHeader)
                 Text(standing).type(13).foregroundStyle(look.soft)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

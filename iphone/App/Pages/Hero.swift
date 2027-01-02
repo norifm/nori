@@ -65,7 +65,7 @@ struct MixTile: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 Glyph(page.head["n"] as? Int == 0 ? Iconoir.seal : Iconoir.sparks, 22).opacity(0.9)
-                Text(page.name).type(24, .semibold, .title, most: 34).lineLimit(2)
+                Text(page.name).type(24, .semibold, .title, most: 34, leading: 1.17).lineLimit(2)
             }
             .foregroundStyle(.white).padding(18)
         }
@@ -232,7 +232,7 @@ struct Hero: View {
         let note = page.ofPlaylist ? Hero.line(page) : ""
         VStack(spacing: 0) {
             VStack(spacing: 3) {
-                Text(page.name).type(page.ofArtist ? 32 : 27, .bold, .title, most: 46).tracking(-0.3).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.7)
+                Text(page.name).type(page.ofArtist ? 32 : 27, .bold, .title, most: 46, leading: 1.19).tracking(-0.3).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.7)
                     .accessibilityAddTraits(.isHeader)
                     .offset(y: note.isEmpty ? 0 : -HeroPlace.line)
                 if !page.ofPlaylist { subtitle }
