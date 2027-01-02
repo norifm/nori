@@ -487,17 +487,47 @@ fn matching_audio(host: &Card, guest: &Card, ns: i64) -> Option<(f64, f64)> {
         return None;
     }
     let all: Vec<f64> = guest.left_before(ns + REACH * 1_000_000_000 / RATE as i64, WINDOW + 2 * REACH as usize)?.iter().map(|&v| v as f64).collect();
+    // For unit vectors the squared distance is 2 - 2 * correlation.
+    // Replacing each block by its mean can only shrink that distance.
+    // Reject a lag if even the means are too far apart to beat the best
+    // match or pass the threshold. Score the survivors at full precision.
+    const MIN_MATCH: f64 = 0.9;
+    const BLOCK: usize = 8;
+    let scale = 1. / hp.sqrt();
+    let mut sums = [0.; WINDOW / BLOCK];
+    for (out, block) in sums.iter_mut().zip(h.as_chunks::<BLOCK>().0) {
+        *out = block.iter().sum::<f64>() * scale;
+    }
+    let mut gp = all[..WINDOW].iter().map(|x| x * x).sum::<f64>();
+    let power = gp + all[WINDOW..].iter().map(|x| x * x).sum::<f64>();
     let mut best = (f64::MIN, 0);
-    for lag in -REACH..=REACH {
-        let (dot, gp) = dot_and_power(&h, &all[(REACH + lag) as usize..][..WINDOW]);
+    'lags: for (i, guest) in all.windows(WINDOW).enumerate() {
+        if i > 0 {
+            gp += guest[WINDOW - 1].powi(2) - all[i - 1].powi(2);
+        }
+        // Allow for rounding in the sliding sum. Avoid dividing by that
+        // estimate near silence, where cancellation costs precision.
+        if gp > 1e-6 * power {
+            let gain = 1. / gp.sqrt();
+            let limit = (2. * (1. - best.0.max(MIN_MATCH)) + 1e-5) * BLOCK as f64;
+            let mut distance = 0.;
+            for (block, &sum) in guest.as_chunks::<BLOCK>().0.iter().zip(&sums) {
+                let diff = sum - block.iter().sum::<f64>() * gain;
+                distance += diff * diff;
+                if distance > limit {
+                    continue 'lags;
+                }
+            }
+        }
+        let (dot, gp) = dot_and_power(&h, guest);
         let c = dot / (hp * gp).sqrt().max(1e-9);
         if c > best.0 {
-            best = (c, lag);
+            best = (c, i as i64 - REACH);
         }
     }
     let g = &all[(REACH + best.1) as usize..][..WINDOW];
     let error = h.iter().zip(g).map(|(a, b)| (a - b).powi(2)).sum::<f64>() / hp;
-    (best.0 > 0.9).then_some((best.1 as f64 * 1000.0 / RATE as f64, error))
+    (best.0 > MIN_MATCH).then_some((best.1 as f64 * 1000.0 / RATE as f64, error))
 }
 
 /// The sums of `h`·`g` and `g`·`g`, kept in four lanes so the loop runs on vectors.

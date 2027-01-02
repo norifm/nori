@@ -569,8 +569,13 @@ fn an_entered_song_ends_as_one_read_through() {
             // From the last seek on, its fade in passed.
             heard[(from * 96_000.0) as usize + quiet..][..9 * 96_000].to_vec()
         });
-        let far = (0..2_000).step_by(2).map(|k| ends[0][96_000 + k..][..8 * 96_000 - 2_000].iter().zip(&ends[1][96_000..]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)).fold(f32::MAX, f32::min);
-        assert!(far < 0.01, "{what}: {far} apart");
+        // A single outlier rules out an alignment. Only a passing offset
+        // needs to compare all eight seconds, and one such offset is enough.
+        let aligned = (0..2_000).step_by(2).any(|k| {
+            let played = &ends[0][96_000 + k..][..8 * 96_000 - 2_000];
+            played.iter().zip(&ends[1][96_000..]).all(|(a, b)| (a - b).abs() < 0.01)
+        });
+        assert!(aligned, "{what}: no alignment within 0.01 of the uninterrupted ending");
         // The four endings are four.
         assert!(kinds.iter().all(|k| k.iter().zip(&ends[0]).any(|(a, b)| (a - b).abs() > 0.1)), "{what}");
         let [end, _] = ends;
