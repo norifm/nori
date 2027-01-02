@@ -13616,6 +13616,15 @@ export component AppWindow inherits Window {
     in property <bool> note-error;
     // A button on the note ("Apply", "Undo"), and its press.
     in property <string> note-action;
+    changed note => {
+        if root.note != "" {
+            passing.words = root.note;
+            passing.action = root.note-action;
+        }
+    }
+    changed note-action => {
+        if root.note != "" { passing.action = root.note-action; }
+    }
     callback note-act();
     out property <bool> jam-call-shown: jam-call.visible;
     out property <Pane> jam-call-pane: {
@@ -19821,27 +19830,33 @@ export component AppWindow inherits Window {
         // standing note while it shows, and over a dialog, which may be what it is about.
         passing := Glass {
             z: 1;
+            // Keep the last message at its full width until it slides offscreen.
+            property <string> words;
+            property <string> action;
+
             x: (parent.width - self.width) / 2;
             y: root.note != "" ? Chrome.top-room + (root.standing-note != "" ? standing.height + 8px : 0px) : -50px;
             animate y { duration: Motion.reduced ? 0ms : 260ms; enabled: !Motion.reduced; easing: ease-out; }
             width: min(parent.width - 40px, toast.preferred-width + 32px);
             height: 32px;
             radius: 16px;
+            TouchArea {}
             toast := HorizontalLayout {
                 alignment: center;
                 spacing: 14px;
                 Text {
-                    text: root.note;
+                    text: passing.words;
                     color: root.note-error ? Theme.danger : Theme.text;
                     vertical-alignment: center;
                     overflow: elide;
                 }
-                if root.note-action != "": Text {
-                    text: root.note-action;
+                if passing.action != "": Text {
+                    text: passing.action;
                     color: Theme.accent;
                     font-weight: 600;
                     vertical-alignment: center;
                     TouchArea {
+                        enabled: root.note != "";
                         mouse-cursor: pointer;
                         clicked => { root.note-act(); }
                     }

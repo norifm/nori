@@ -479,13 +479,13 @@ impl Draw {
             let gone = [0.0, 0.0, 0.0, 1.0 - seen];
             draws.push(g.fade_draw(&fade_of(role, win, corner, sidebar), [red, green, blue], &raised, &page, [w, h], scale, gone));
             let (rect, radius) = (pill_rect(role, win, corner, sidebar).scaled(scale), pill_radius(role) * scale);
-            if self.software {
-                draws.push(g.plate_draw(rect, radius, [red, green, blue], &page, [w, h], gone));
+            let u = pill_uniforms(rect, radius, [red, green, blue], [w, h], gone, &raised, scale);
+            let (background, texture) = if self.software {
+                (&g.plate, &page)
             } else {
-                let u = uniforms(rect, [w, h, w, h], [radius, 0.0, 0.0, 0.0], [0.0; 4], [0.0; 4], gone);
-                draws.push((&g.pill, g.group(&u, &page, &g.pyramid.as_ref().unwrap().tint[2])));
-            }
-            let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], gone);
+                (&g.pill, &g.pyramid.as_ref().unwrap().tint[2])
+            };
+            draws.push((background, g.group(&u, &page, texture)));
             draws.push((&g.over, g.group(&u, &view, &view)));
         }
         // The caption buttons lie over the top fade, on no glass of their own.
@@ -633,12 +633,6 @@ impl Glass {
     fn copy_draw(&self, page: &wgpu::TextureView, pyramid: &wgpu::TextureView, [w, h]: [f32; 2]) -> (&wgpu::RenderPipeline, wgpu::BindGroup) {
         let u = uniforms([0.0, 0.0, w, h], [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4]);
         (&self.copy, self.group(&u, page, pyramid))
-    }
-
-    /// A pill's paper where no blur is drawn: `paper` inside the rounded `rect`, on a `view` sized target.
-    fn plate_draw(&self, rect: [f32; 4], radius: f32, [r, g, b]: [f32; 3], page: &wgpu::TextureView, [w, h]: [f32; 2], gone: [f32; 4]) -> (&wgpu::RenderPipeline, wgpu::BindGroup) {
-        let u = uniforms(rect, [w, h, w, h], [radius, 0.0, 0.0, 0.0], [r, g, b, 0.0], [0.0; 4], gone);
-        (&self.plate, self.group(&u, page, page))
     }
 
     /// The page's colour over what runs out under a pill, leaving out what is `raised` over the page.
@@ -1359,7 +1353,8 @@ mod tests {
         let target = made("target", wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
         let glass = Glass::new(&d, &q);
         let size = [w as f32, h as f32];
-        let draws = [glass.copy_draw(&page, &page, size), glass.plate_draw([8.0, 8.0, 48.0, 16.0], 8.0, [1.0; 3], &page, size, [0.0; 4])];
+        let u = pill_uniforms([8.0, 8.0, 48.0, 16.0], 8.0, [1.0; 3], size, [0.0; 4], &[], 1.0);
+        let draws = [glass.copy_draw(&page, &page, size), (&glass.plate, glass.group(&u, &page, &page))];
         let mut enc = d.create_command_encoder(&Default::default());
         pass(&mut enc, &target.create_view(&Default::default()), &draws, true);
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
@@ -1403,7 +1398,20 @@ mod tests {
         let size = [w as f32, h as f32];
         let fade = Fade { strip: Rect { x: 0.0, y: 0.0, w: w as f32, h: h as f32 }, at: 0.2, top: false };
         let card = Raised { rect: [4.0, 24.0, 48.0, 36.0], radius: 8.0 };
-        let draws = [glass.copy_draw(&page, &page, size), glass.fade_draw(&fade, [1.0; 3], &[card], &page, size, 1.0, [0.0; 4])];
+        // A bar crosses the card. Neither background path nor the opaque
+        // controls may paint over it, even with a nonzero origin at 2x.
+        let white = made("controls", wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        q.write_texture(white.as_image_copy(), &vec![255; (w * h * 4) as usize], wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) }, white.size());
+        let white = white.create_view(&Default::default());
+        let logical = Raised { rect: card.rect.map(|v| v / 2.0), radius: card.radius / 2.0 };
+        let u = pill_uniforms([16., 32., 96., 16.], 8., [1.; 3], size, [0.; 4], &[logical], 2.);
+        let draws = [
+            glass.copy_draw(&page, &page, size),
+            glass.fade_draw(&fade, [1.0; 3], &[card], &page, size, 1.0, [0.0; 4]),
+            (&glass.plate, glass.group(&u, &page, &page)),
+            (&glass.pill, glass.group(&u, &page, &white)),
+            (&glass.over, glass.group(&u, &white, &white)),
+        ];
         let mut enc = d.create_command_encoder(&Default::default());
         pass(&mut enc, &target.create_view(&Default::default()), &draws, true);
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
@@ -1417,6 +1425,9 @@ mod tests {
         d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let drawn = buffer.slice(..).get_mapped_range().unwrap().to_vec();
         let at = |x: u32, y: u32| -> [u8; 4] { drawn[((y * w + x) * 4) as usize..][..4].try_into().unwrap() };
+        assert_eq!(at(60, 42), [255; 4], "the bar is visible beside the card");
+        assert!(logical.contains(LogicalPosition::new(14., 21.)));
+        assert!(!logical.contains(LogicalPosition::new(2.5, 29.5)), "rounded corners pass through");
         for (x, y) in [(28, 42), (8, 56), (48, 28)] {
             assert_eq!(at(x, y), [0, 0, 0, 255], "the card as it is at ({x}, {y})");
         }

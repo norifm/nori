@@ -16,7 +16,7 @@ struct U {
     // Pill: page luminance, its limit and the share seen through the tint.
     light: vec4<f32>,     // fade: where its ramp meets the pill, edge at the top; focus: band top, height, pixels per blur step, scale
     gather: vec4<f32>,    // pyramid levels in z; w how much of a pill (its layer, glass and fade) is left out as it fades
-    raised: array<vec4<f32>, 4>, // focus, fades and the pyramid's first level: rounded rects over the page (x, y, w, h), target pixels; none where w is 0
+    raised: array<vec4<f32>, 4>, // focus, bars, fades and the pyramid's first level: rounded rects over the page (x, y, w, h), target pixels; none where w is 0
     radii: vec4<f32>,     // their corner radii
 };
 
@@ -52,7 +52,7 @@ fn copy_pixel(uv: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_copy(v: V) -> @location(0) vec4<f32> {
-    return copy_pixel(v.uv) * (1.0 - u.gather.w);
+    return copy_pixel(v.uv) * layer_opacity(u.rect.xy + v.uv * u.rect.zw);
 }
 
 // The native window is opaque; layer copies keep their own alpha for blending.
@@ -186,6 +186,14 @@ fn raised_cover(p: vec2<f32>) -> f32 {
     return clamp(0.5 - raised_distance(p), 0.0, 1.0);
 }
 
+// The page already contains menus and notices. Leave them visible through
+// both the bar background and its controls. Plain copies have no mask.
+fn layer_opacity(p: vec2<f32>) -> f32 {
+    let opacity = 1.0 - u.gather.w;
+    if (u.raised[0].z == 0.0) { return opacity; }
+    return opacity * (1.0 - raised_cover(p));
+}
+
 fn field(p: vec2<f32>) -> f32 {
     let half = u.rect.zw * 0.5;
     return sd_round_rect(p - (u.rect.xy + half), half, u.shape.x);
@@ -244,7 +252,7 @@ fn fs_pill(v: V) -> @location(0) vec4<f32> {
     }
     let weighted = smooth_mip(p / u.view.xy, 0);
     let backdrop = weighted.rgb / max(weighted.a, 0.0001);
-    return vec4<f32>((backdrop + dither(p)) * cover, cover) * (1.0 - u.gather.w);
+    return vec4<f32>((backdrop + dither(p)) * cover, cover) * layer_opacity(p);
 }
 
 // A pill where no blur is affordable (drawn on the CPU): the page's paper (`face.rgb`) inside the rounded rect.
@@ -252,7 +260,7 @@ fn fs_pill(v: V) -> @location(0) vec4<f32> {
 fn fs_plate(v: V) -> @location(0) vec4<f32> {
     let p = u.rect.xy + v.uv * u.rect.zw;
     let cover = clamp(0.5 - field(p), 0.0, 1.0);
-    return vec4<f32>(u.face.rgb * cover, cover) * (1.0 - u.gather.w);
+    return vec4<f32>(u.face.rgb * cover, cover) * layer_opacity(p);
 }
 
 // The page's colour over what runs out under a pill (Android's `edgeFade`): along the strip, 0 at its far
@@ -274,8 +282,8 @@ fn fade_alpha(t: f32, at: f32) -> f32 {
 fn fs_fade(v: V) -> @location(0) vec4<f32> {
     let p = u.rect.xy + v.uv * u.rect.zw;
     let t = select(v.uv.y, 1.0 - v.uv.y, u.light.y > 0.5);
-    let a = fade_alpha(t, u.light.x) * (1.0 - raised_cover(p));
-    return vec4<f32>(u.face.rgb * a, a) * (1.0 - u.gather.w);
+    let a = fade_alpha(t, u.light.x);
+    return vec4<f32>(u.face.rgb * a, a) * layer_opacity(p);
 }
 
 // Focus: the lyrics beside the artwork in Now Playing. Within `rect`, the page sharp in a band around the line
