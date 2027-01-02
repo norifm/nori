@@ -9675,6 +9675,11 @@ impl App {
             }
             #[cfg(unix)]
             Msg::OutputPicker => self.devices_watched(),
+            #[cfg(unix)]
+            Msg::OpenPage(page, activation) => {
+                self.compositor.remote().show(activation);
+                self.open_page(page);
+            }
             #[cfg(target_os = "macos")]
             Msg::WidgetOpen(route) => self.widget_open(route),
             Msg::Session(Said::Note(n)) => self.session_note(n),
