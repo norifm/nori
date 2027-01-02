@@ -5587,7 +5587,7 @@ fn pages_are_read_again_once_the_index_fills() {
     a.handle(Msg::Data(Req::Albums { order: a.library.album_order, favorites: false, filter: Default::default(), offset: 0 }, Ok(Data::Albums(Vec::new()))));
     a.go(View::Home);
     a.cmds.clear();
-    a.handle(Msg::Indexed("Offline index: 2 songs, 1 albums, 1 artists".into()));
+    a.handle(Msg::Indexed);
     assert!(a.cmds.contains(&Cmd::Load(Req::Home)), "{:?}", a.cmds);
     a.cmds.clear();
     a.go(View::Albums);
@@ -5609,7 +5609,7 @@ fn the_open_list_keeps_its_place_when_the_index_fills() {
     key(&mut a, KeyCode::Down);
     let at = a.library.lists.artists_sel.at;
     a.cmds.clear();
-    a.handle(Msg::Indexed("Offline index: 4 songs, 2 albums, 4 artists".into()));
+    a.handle(Msg::Indexed);
     assert!(a.cmds.contains(&Cmd::Load(Req::Artists)), "read again: {:?}", a.cmds);
     let s = draw(&mut a, 120, 36);
     assert!(s.contains("Wave Rider") && !s.contains("Kestrel"), "still shown, filtered:\n{s}");
@@ -5639,7 +5639,7 @@ fn a_list_read_past_its_first_page_keeps_its_place_when_the_index_fills() {
     a.handle(Msg::Data(at(100), Ok(Data::Songs(page(100, "Old"), false))));
     a.library.lists.songs_sel.at = 150;
     a.cmds.clear();
-    a.handle(Msg::Indexed("Offline index: 200 songs".into()));
+    a.handle(Msg::Indexed);
     assert!(a.cmds.contains(&Cmd::Load(at(0))), "{:?}", a.cmds);
     a.cmds.clear();
     a.handle(Msg::Data(at(0), Ok(Data::Songs(page(0, "New"), false))));
@@ -6870,6 +6870,35 @@ fn jazz_albums() -> Vec<Album> {
     vec![Album { artist: "John Coltrane".into(), year: 1960, ..album("al-giant", "Giant Steps") }, Album { artist: "Miles Davis".into(), year: 1959, ..album("al-kind", "Kind of Blue") }]
 }
 
+#[test]
+fn the_open_genre_keeps_find_and_its_place_when_the_index_fills() {
+    use nori_core::browse::SongsView;
+    let mut a = app();
+    open_jazz(&mut a, jazz_page(Some(jazz_summary())));
+    key(&mut a, KeyCode::Char(']'));
+    let artist = |name: &str| Artist { id: name.into(), name: name.into(), ..Default::default() };
+    let mut artists = vec![artist("Alpha Waves"), artist("Wave Rider")];
+    a.handle(Msg::Data(jazz(Req::Artists), Ok(Data::Artists(artists.clone()))));
+    key(&mut a, KeyCode::Char('/'));
+    chars(&mut a, "wave");
+    key(&mut a, KeyCode::Enter);
+    key(&mut a, KeyCode::Down);
+    a.cmds.clear();
+    a.handle(Msg::Indexed);
+    assert_eq!(a.cmds, [Cmd::Load(Req::Sync), Cmd::Load(Req::Genre("Jazz".into()))]);
+    let summary = nori_core::browse::ScopeSummary { artists: 4, ..jazz_summary() };
+    a.handle(Msg::Data(Req::Genre("Jazz".into()), Ok(Data::Genre(jazz_page(Some(summary))))));
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(jazz(Req::Artists))));
+    let shown = draw(&mut a, 120, 36);
+    in_order(&shown, &["4 artists", "Alpha Waves", "Wave Rider"]);
+    artists.extend([artist("Wavelength"), artist("Kestrel")]);
+    a.handle(Msg::Data(jazz(Req::Artists), Ok(Data::Artists(artists))));
+    let shown = draw(&mut a, 120, 36);
+    assert!(shown.contains("Wavelength") && !shown.contains("Kestrel"), "{shown}");
+    assert_eq!(view_of(&a), Some(SongsView::Artists));
+    assert!(matches!(a.selected(), Some(Item::Artist(ar)) if ar.name == "Wave Rider"));
+}
+
 /// A genre's page is the Library's Albums, Artists and Songs lists with the genre locked in, as Android's:
 /// its views say what each holds, `[ ]` step through them and the choice is kept; each list is read as the
 /// Library reads its own, the genre in its filter, the first time it shows. Play plays all its songs.
@@ -7037,6 +7066,15 @@ fn a_decades_page_shows_the_librarys_lists_locked_to_its_years() {
     let s = draw(&mut a, 120, 36);
     dump("decade-albums", &s);
     in_order(&s, &["1950s", "2 albums", "2 artists", "4 songs", "Giant Steps"]);
+
+    a.open_page(crate::app::Page::genre("Jazz".into(), &Default::default()));
+    a.cmds.clear();
+    a.handle(Msg::Indexed);
+    assert!(!a.cmds.contains(&Cmd::Load(Req::Decade(1950))));
+    a.cmds.clear();
+    key(&mut a, KeyCode::Esc);
+    assert_eq!(a.cmds, [Cmd::Load(Req::Decade(1950))]);
+    assert!(draw(&mut a, 120, 36).contains("Giant Steps"));
 }
 
 /// Without an offline index, or with neither albums nor artists, a genre's page lists its songs alone, as it

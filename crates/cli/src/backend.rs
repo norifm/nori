@@ -75,8 +75,8 @@ pub enum Msg {
     ImportFile(Result<Vec<nori_core::m3u::ImportList>, String>),
     /// What may stand in for row `.1` of import `.0`.
     StandIns(u32, usize, Result<Vec<nori_core::Song>, String>),
-    /// The offline index was filled (said in these words): every page read from it is read again.
-    Indexed(String),
+    /// A sync changed the offline index, with or without a status message.
+    Indexed,
     /// A plugin's cast started, changed or ended (None).
     Cast(Option<nori_plugins::Cast>),
     PlaylistDeleted(Req),
@@ -209,7 +209,7 @@ impl Msg {
             Msg::ImportMade(serial, made) => format!("import {serial} made: {made}"),
             Msg::ImportFile(r) => format!("import file read: {}", r.as_ref().map_or(0, Vec::len)),
             Msg::StandIns(serial, row, r) => format!("import {serial} stand-ins of {row}: {}", r.as_ref().map_or(0, Vec::len)),
-            Msg::Indexed(text) => format!("indexed: {text}"),
+            Msg::Indexed => "index changed".into(),
             Msg::Cast(c) => format!("cast {c:?}"),
             Msg::Offer(o) => format!("queue offered: {}", o.is_some()),
             Msg::PlaylistDeleted(_) => "playlist deleted".into(),
@@ -681,7 +681,8 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Overridden => Msg::Overridden,
         Said::Imported => Msg::Imported,
         Said::Rules => Msg::Rules,
-        Said::Syncing { .. } => Msg::Reload(Req::Sync),
+        Said::Syncing { changed: true } => Msg::Indexed,
+        Said::Syncing { changed: false } => Msg::Reload(Req::Sync),
         // The terminal draws no account pictures.
         Said::Pictured => return None,
         Said::NetworkBack => Msg::NetworkBack,
@@ -710,7 +711,7 @@ fn worded(s: Said) -> Option<Msg> {
             Note::DownloadFailed(e) => note(tr("Could not download: {why}").replace("{why}", &e.to_string()), true),
             Note::StarFailed(e) => note(tr("Could not change the favorite: {why}").replace("{why}", &net_error(&e)), true),
             Note::Indexing => note(tr("Filling the offline index…").into(), false),
-            Note::Indexed(t) => Msg::Indexed(crate::text::indexed(&t)),
+            Note::Indexed(t) => note(crate::text::indexed(&t), false),
             Note::IndexStopped(e) => note(tr("The offline index stopped: {why}").replace("{why}", &net_error(&e)), true),
             Note::CurveFailed(e) => note(tr("Could not fetch the AutoEQ curve: {why}").replace("{why}", &net_error(&e)), true),
             Note::Done(chore) => note(
