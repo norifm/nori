@@ -448,8 +448,10 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
     TintedTheme(palette) {
       androidx.compose.runtime.CompositionLocalProvider(LocalLook provides live) {
         val scheme = MaterialTheme.colorScheme
-        val sleeveOnTop = !LocalWide.current
-        PlayerBarIcons(live) { sleeveOnTop }
+        // White over the sleeve, which is shaded for it. The queue and the lyrics stand on the bare page: their icons
+        // turn half way through the change, when the one side shows more than the other.
+        val upright = !LocalWide.current
+        PlayerBarIcons(live) { upright && (if (arrival.value < 0.5f) leaving else showing) == Panel.ART }
         val across = LocalWide.current
         val flies = !across && sheet.miniCover != Rect.Zero &&
             (panel == Panel.ART && sleeve != null || panel == Panel.LYRICS && sheet.panelCover != Rect.Zero)

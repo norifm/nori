@@ -616,6 +616,14 @@ if want status-bar; then section "the status bar's icons after a theme change un
     "$app" open "album/$pale" >/dev/null
     # The cover runs under the status bar on a phone, shaded for white icons even when it is pale.
     check "a pale album's cover takes white ones" wait_until 8 white_icons
+    # The player's own cover is shaded too. Its queue stands on the bare page, pale in Day.
+    "$app" play "album:$pale" >/dev/null; "$app" open player >/dev/null
+    check "the player's cover takes white ones" wait_until 10 white_icons
+    "$app" open queue >/dev/null
+    check "its queue takes dark ones" wait_until 8 dark_icons
+    tapnode content-desc Queue
+    check "back on the cover, they are white" wait_until 8 white_icons
+    adb shell input keyevent 4
     "$app" set theme Dark >/dev/null
     adb shell input keyevent 4
     check "back on a page gone dark, they are white" wait_until 8 white_icons
