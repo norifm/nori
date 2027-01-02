@@ -2976,6 +2976,16 @@ fn the_clock_alone_shows_what_a_whole_frame_would() {
         assert!(a.clock_alone(now).is_some() && a.clock_alone(now + crate::app::NOTE_FOR * 2).is_none(), "a note gone");
         a.overlay = Some(crate::app::Overlay::Help { scroll: 0 });
         assert!(a.clock_alone(now).is_none(), "under an overlay");
+        if full {
+            // The Jam question has no Overlay, but covers the seek bar in a short player.
+            a.overlay = None;
+            a.devices.jam = Some(nori_core::remote::JamView { peer_prompt: true, ..jam() });
+            let s = draw_at(&mut a, 80, 12, None, now);
+            if colors == Colors::True { dump("jam-clock", &s); }
+            assert!(s.contains("IP address") && a.clock_alone(now).is_none(), "{s}");
+            draw_at(&mut a, 80, 40, None, now);
+            assert!(a.clock_alone(now).is_some(), "the question no longer covers the clock");
+        }
     }
 }
 
@@ -5009,9 +5019,15 @@ fn a_tall_sheet_scrolls_and_enter_confirms_at_once() {
     use crate::app::PluginCmd;
     let lines: Vec<String> = (0..12).map(|n| format!("line {n}")).collect();
     let mut a = plugins_app(Vec::new(), vec![official()], Default::default());
-    a.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: None, title: "Allow?".into(), lines, yes: "Allow".into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall("dev.example.a".into()))) });
+    a.overlay = Some(Overlay::Confirm { other: None, scroll: 0, link: Some("https://example.org".into()), title: "Allow?".into(), lines, yes: "Allow".into(), cmd: Box::new(Cmd::Plugin(PluginCmd::Uninstall("dev.example.a".into()))) });
     let s = draw(&mut a, 60, 12);
     assert!(s.contains("line 0 ") && !s.contains("line 11 ") && s.contains("enter allow · esc cancel"), "{s}");
+    key(&mut a, KeyCode::Char('l'));
+    assert_eq!(a.cmds.pop(), Some(Cmd::CopyLink("https://example.org".into())));
+    a.say(crate::text::link_copied(), false);
+    let s = draw(&mut a, 60, 12);
+    dump("notice-over-sheet", &s);
+    assert!(s.contains(crate::text::link_copied()) && s.contains("enter allow · esc cancel"), "{s}");
     for _ in 0..24 {
         key(&mut a, KeyCode::Char('j'));
     }

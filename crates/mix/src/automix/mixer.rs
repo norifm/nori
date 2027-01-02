@@ -301,7 +301,7 @@ pub(super) fn db_to_gain(db: f64) -> f64 {
     10f64.powf(db / 20.0)
 }
 
-fn ramp_db(opening: Option<Opening>) -> Option<f32> {
+pub(super) fn ramp_db(opening: Option<Opening>) -> Option<f32> {
     match opening {
         Some(Opening::Ramp { from_db }) if (-40.0..0.0).contains(&from_db) => Some(from_db),
         _ => None,
@@ -311,7 +311,7 @@ fn ramp_db(opening: Option<Opening>) -> Option<f32> {
 /// A linear-in-dB fade needs a short attack to start from silence.
 /// The outgoing curve, filter clocks and bass swap are independent.
 #[inline]
-fn opening(curve: FadeCurve, x: f64, start: Option<Opening>) -> f64 {
+pub(super) fn opening(curve: FadeCurve, x: f64, start: Option<Opening>) -> f64 {
     match ramp_db(start) {
         Some(db) if x < 1.0 => {
             let attack = (x * 12.0).min(1.0);

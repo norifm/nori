@@ -164,8 +164,10 @@ pub enum Msg {
     PluginPickerClosed,
     /// A plugin's install sheet, or why it can't be installed.
     PluginPreview(Result<nori_plugins::PluginPreview, nori_plugins::Refusal>),
-    /// The plugins' lines in song `song`'s details.
+    /// What the mix picture of this request waits for may have been measured.
+    MixMeasured(u64),
     MixPicture { request: u64, picture: Option<Box<crate::mix_view::Picture>> },
+    /// The plugins' lines in song `song`'s details.
     SongInfo { song: String, groups: Vec<nori_plugins::InfoGroup> },
     /// The plugins' lines under the player's output, asked for song `song`.
     PlayerStatus { song: Option<nori_core::ItemKey>, lines: Vec<String> },

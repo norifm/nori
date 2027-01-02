@@ -34,7 +34,7 @@
 <style>
   dialog {
     width: min(480px, calc(100% - 32px));
-    max-height: calc(100dvh - 32px);
+    max-height: calc(100dvh - max(32px, 2 * var(--notice-room)));
     margin: auto;
     padding: 0;
     border: 1px solid var(--hair);

@@ -70,6 +70,61 @@ pub(super) fn earlier_bar<'a>(chosen: &moves::Segue, allowed: impl Iterator<Item
     Some(Entrance::Riff { at, beat, start: previous })
 }
 
+/// A reverb tail extends the clock, but cannot prepare the next riff.
+/// If both bands sustain, let the new one enter under the old one.
+/// Keep the first word, isolated hits and prepared pickups as played.
+pub(super) fn ease_riff(m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis) {
+    let at = m.in_fade_end_ms;
+    if m.kind != TransitionKind::ReverbWash || m.in_fade_start_ms != m.in_delay_ms
+        || !(1..=DECLICK_MS as i64).contains(&(at - m.in_delay_ms))
+        || m.opening.is_some() || m.in_loop.is_some() || m.out_loop.is_some() || m.out_tail.is_some()
+        || m.tempo_ratio != 1.0 || m.bend.is_some() || m.out_glide.is_some() || !m.in_rates.is_empty() || !m.out_rates.is_empty()
+        || m.roll.is_some() || m.brake.is_some() || m.echo.is_some() || m.out_unsung_from_ms.is_some()
+        || m.reverb.is_some_and(|r| r.freeze_ms != 0 || r.fill_break)
+        || !(-55.0..0.0).contains(&a.lufs) || !(-55.0..0.0).contains(&b.lufs) { return; }
+    let beat = (super::bar_ms(a) / super::bar_beats(a) as f64).round().clamp(300., 750.) as i64;
+    let exit = m.out_start_ms + at;
+    let cue = m.in_start_ms + at - m.in_delay_ms;
+    let (Some(tail), Some(head)) = (bridge::Levels::outro(a), bridge::Levels::intro(b)) else { return };
+    let span = 2 * beat;
+    if super::sings_before(b, (cue + span) as f64) || (0..span).step_by(STEP as usize).any(|t| {
+        moves::sings_over(b, b.head.as_ref(), false, (cue + t) as f64, moves::LEAD_UNDER_DB) != Some(false)
+            || head.db(cue + t, 1).is_none_or(|db| db < b.lufs - 9.0)
+    }) { return; }
+
+    let held = m.out_fade_start_ms == at && m.out_fade_end_ms >= at + 2 * span;
+    if held {
+        // A chord carrying the opening gives us two beats to bring it up.
+        if tail.db(exit, span / STEP).is_none_or(|db| db < a.lufs - 12.0)
+            || m.fader_ride.is_some_and(|r| r.outgoing || r.db > 0.0 || r.approach.is_some()) { return; }
+    } else {
+        // When the band plays right to a cold stop, share just its last
+        // beat. Two drummers at different tempos must not run together.
+        if a.stop_ms <= 0 || a.stop_ms.abs_diff(exit) > beat as u64 || m.out_fade_end_ms.abs_diff(at) > STEP as u64
+            || m.in_delay_ms < beat || m.reverb.is_none() || m.fader_ride.is_some() || m.bass_swap.is_some()
+            || m.in_start_ms > b.silence_start_ms + STEP || sings_after(a, (exit - beat) as f64)
+            || (1..=beat).step_by(STEP as usize).any(|t| {
+                tail.db(exit - t - STEP / 2, 1).is_none_or(|db| db < a.lufs - 6.0)
+                    || moves::sings_over(a, a.tail.as_ref(), true, (exit - t) as f64, moves::LEAD_UNDER_DB) != Some(false)
+            }) { return; }
+    }
+    let mut next = m.clone();
+    if held {
+        next.in_fade_end_ms += span;
+        next.opening = Some(crate::types::Opening::Ramp { from_db: -6.0 });
+    } else {
+        next.in_delay_ms -= beat;
+        next.in_fade_start_ms = next.in_delay_ms;
+        next.out_fade_start_ms = at - beat;
+        next.fade_curve = crate::types::FadeCurve::EqualPower;
+    }
+    let (Some(old), Some(new)) = (forecast(m, a, b, at), forecast(&next, a, b, at)) else { return };
+    if new.dip > old.dip + 0.5 || new.peak > old.peak + 0.5 || new.cost() > old.cost() + 0.5 { return; }
+    next.takeover_ms = bridge::takeover(&next, a, b);
+    next.reason += ", easing the riff over the ending";
+    *m = next;
+}
+
 impl Entrance {
     pub(super) fn shape(self, m: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: &AutoMixSettings) {
         self.on_recording(m, a, b, room, s, a);
@@ -868,7 +923,7 @@ fn over_rests(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, room: Ro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{blank, forecast::swells};
+    use super::super::{blank, forecast::{monitor, swells}};
     use crate::types::{FadeCurve, MixStyle};
 
     fn edge(db: u8) -> Edge {
@@ -901,6 +956,62 @@ mod tests {
             fill_break: false, phrase_db: None, landing_db: None,
         });
         p
+    }
+
+    #[test]
+    fn a_sustained_riff_has_time_to_rise_over_a_held_chord() {
+        let (a, mut b, _, _) = pair();
+        let mut m = wash(20);
+        m.out_fade_start_ms = 2_000;
+        m.out_fade_end_ms = 6_000;
+        m.reverb = None;
+        let mut mix = m.clone();
+        ease_riff(&mut mix, &a, &b);
+        assert_eq!((mix.in_delay_ms, mix.in_start_ms), (m.in_delay_ms, m.in_start_ms));
+        assert_eq!(mix.in_fade_end_ms, 3_000);
+        let gains = crate::automix::mixer::deck_gains(&mix);
+        assert!((0.4..0.8).contains(&gains(2_100.).1));
+        assert!(gains(3_000.).1 >= 0.99);
+
+        // The mixer lets the new bass rise with this fader. The forecast
+        // must not count it at full level as soon as the old bass leaves.
+        let mut swap = mix.clone();
+        swap.out_gain_db = -24.0;
+        swap.bass_swap = Some(BassSwap { at_ms: 1_500, len_ms: 500, cut_hz: BASS_CUT_HZ });
+        let mut low = b.clone();
+        let head = low.head.as_mut().unwrap();
+        head.bass_percent.fill(100);
+        head.mids.fill(200);
+        head.highs.fill(200);
+        let level = |at| monitor::<1>(&swap, &a, &low, at, None, 1.0).unwrap()[0][0];
+        assert!(level(2_100) < 0.6 * level(6_100));
+
+        // A single stroke needs its attack, even in a long transition.
+        b.head.as_mut().unwrap().levels[1..].fill(120);
+        let mut stroke = m.clone();
+        ease_riff(&mut stroke, &a, &b);
+        assert_eq!(stroke, m);
+    }
+
+    #[test]
+    fn two_bands_share_the_last_beat_but_leave_the_last_word_alone() {
+        let (mut a, mut b, _, _) = pair();
+        a.stop_ms = 52_000;
+        let m = wash(20);
+        let mut mix = m.clone();
+        ease_riff(&mut mix, &a, &b);
+        assert_eq!(mix.out_start_ms + mix.in_fade_end_ms, a.stop_ms);
+        assert_eq!(mix.in_delay_ms, m.in_delay_ms - 500);
+        let (out, inc) = crate::automix::mixer::deck_gains(&mix)(1_750.);
+        assert!(out > 0.5 && inc > 0.5);
+        for (last, first) in [(51_800, 4_000), (49_000, 300)] {
+            a.vocal_end_ms = last;
+            b.vocal_start_ms = first;
+            b.vocal_end_ms = 39_000;
+            let mut voice = m.clone();
+            ease_riff(&mut voice, &a, &b);
+            assert_eq!(voice, m);
+        }
     }
 
     #[test]

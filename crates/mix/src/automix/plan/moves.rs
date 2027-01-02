@@ -1646,7 +1646,16 @@ fn segue(p: &Pair, b: &TrackAnalysis, x: &Cut, l: &Landing, beat: f64, on_grid: 
     {
         ((landing - a.exit_ms as f64) / bar).clamp(0.0, 2.0)
     } else { 0.0 };
-    let worth = value + phrase + carry - RIDES_WORTH * late - x.cost - SWITCH_SKIP_COST * skips - if on_grid { 0.0 } else { OFF_GRID_COST };
+    // A reverb tail can last several bars even though both faders switch
+    // within a beat. Prefer the band's actual stop over a phrase marker
+    // that would cut off another bar of playing at full level.
+    let stop = a.stop_ms.min(p.room.out_dur);
+    let cut = m.out_start_ms + m.out_fade_end_ms;
+    let abrupt = opening == 0.0 && !rides && !solo && !soft && !x.chord
+        && stop - cut >= ms(beat) && !sings_after(a, landing)
+        && bridge::Levels::outro(a).and_then(|levels| levels.db(cut, 3)).is_some_and(|db| db >= a.lufs - CUT_UNDER_DB);
+    let lost = if abrupt { RIDES_WORTH * ((stop - cut) as f64 / bar).min(1.0) } else { 0.0 };
+    let worth = value + phrase + carry - lost - RIDES_WORTH * late - x.cost - SWITCH_SKIP_COST * skips - if on_grid { 0.0 } else { OFF_GRID_COST };
     Some(Segue { plan: m, worth, entrance })
 }
 
@@ -2984,6 +2993,28 @@ mod tests {
         assert!(!across(opening(10_000, 0, 0)));
         // Lyrics timed late leave a rest where the stems stop.
         assert!(!enters_mid_line(&lines(&opening(10_000, 8_000, 10_000), &[(10_300, 14_000)]), 10_000.0));
+    }
+
+    #[test]
+    fn a_phrase_bonus_cannot_cut_a_loud_band_off_before_its_stop() {
+        let mut a = TrackAnalysis {
+            duration_ms: 60_000, silence_end_ms: 60_000, stop_ms: 59_000, bpm: 120.0, lufs: -14.0,
+            tail: Some(Edge { levels: vec![28; Edge::LEVELS], parts: vec![28; 4 * Edge::LEVELS], ..Default::default() }),
+            ..Default::default()
+        };
+        let b = TrackAnalysis { duration_ms: 120_000, bpm: 90.0, ..Default::default() };
+        let s = AutoMixSettings { style: MixStyle::Dj, ..Default::default() };
+        let room = Room::new(Some(&a), Some(&b), 0, 0, &s);
+        let worth = |a: &TrackAnalysis, at, cost| {
+            let pair = Pair { a, b: Some(&b), room, s: &s, why_not: "" };
+            let cut = Cut { at, cost, on_line: cost < 0.0, chord: false };
+            let cue = Landing { from: 20.0, at: 20.0, cue: Cue::Start };
+            segue(&pair, &b, &cut, &cue, 500.0, true).unwrap().worth
+        };
+        let stop = worth(&a, 59_000., 0.0);
+        assert!(worth(&a, 53_000., -CUT_LINE_WORTH) < stop);
+        a.tail.as_mut().unwrap().levels[265..].fill(100);
+        assert!(worth(&a, 53_000., -CUT_LINE_WORTH) > stop, "the band has already faded");
     }
 
     #[test]

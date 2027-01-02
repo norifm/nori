@@ -440,7 +440,8 @@ struct ScanView: View {
                     .aspectRatio(1, contentMode: .fit).frame(maxWidth: side)
                     .background(look.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                 } else {
-                    cameraPreview.aspectRatio(0.75, contentMode: .fit).padding(.horizontal, 44)
+                    // As large as the invite's code.
+                    cameraPreview.aspectRatio(1, contentMode: .fit).frame(maxWidth: 196 + 2 * QRCode.quietZone)
                 }
                 Text(hint).type(15)
             }

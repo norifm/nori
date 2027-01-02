@@ -225,7 +225,7 @@
     display: flex;
     justify-content: center;
     align-items: flex-start;
-    padding: min(64px, 8dvh) 16px 16px;
+    padding: max(min(64px, 8dvh), var(--notice-room)) 16px 16px;
     overflow-y: auto;
   }
   .sheet {

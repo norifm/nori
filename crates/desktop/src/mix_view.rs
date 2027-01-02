@@ -101,7 +101,8 @@ impl Picture {
     }
 
     fn chart(view: &MixView) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
-        let w = (view.duration_ms / 8).clamp(1280, 4096);
+        // The overlap takes the center half, and is what Zoom in enlarges.
+        let w = (view.duration_ms / 4).clamp(2560, 4096);
         let h = 480;
         let info = ImageInfo::new((w, h), ColorType::RGBA8888, AlphaType::Premul, None);
         let mut pixels = SharedPixelBuffer::new(w as u32, h as u32);
@@ -109,7 +110,8 @@ impl Picture {
             let mut surface = skia_safe::surfaces::wrap_pixels(&info, pixels.make_mut_bytes(), None, None)?;
             let canvas = surface.canvas();
             canvas.clear(Color::from_argb(255, 24, 24, 27));
-            let (w, h) = (w as f32, h as f32);
+            let (w, h) = (w as f32 / 2., h as f32);
+            canvas.translate((w / 2., 0.));
             let mut ink = Paint::default();
             ink.set_anti_alias(true).set_color(Color::from_argb(30, 255, 255, 255)).set_stroke_width(1.5);
             for &at in &view.beats_ms {
@@ -153,6 +155,20 @@ impl Picture {
             };
             lane(&view.outgoing, 0.24, 0xffc24764, 0xffff98af);
             lane(&view.incoming, 0.76, 0xff248caa, 0xff79d8ec);
+            for (lane, x, mid, color) in [
+                (&view.outgoing, -w / 2., 0.24, 0xffff98af),
+                (&view.incoming, w, 0.76, 0xff79d8ec),
+            ] {
+                let step = w / (2. * lane.solo.len().max(1) as f32);
+                ink.set_color(Color::new(color)).set_stroke_width(step.max(1.));
+                for (i, &v) in lane.solo.iter().enumerate() {
+                    let x = x + (i as f32 + 0.5) * step;
+                    let amp = v as f32 * h * 0.18 / 255.;
+                    canvas.draw_line((x, mid * h - amp), (x, mid * h + amp), &ink);
+                }
+            }
+            ink.set_color(Color::from_argb(90, 255, 255, 255)).set_stroke_width(2.);
+            for x in [0., w] { canvas.draw_line((x, 0.), (x, h), &ink); }
         }
         Some(pixels)
     }
@@ -200,6 +216,7 @@ impl Picture {
         ui.set_mix_bass(!v.outgoing.bass.is_empty());
         ui.set_mix_filter(!v.outgoing.filter.is_empty() || !v.incoming.filter.is_empty());
         ui.set_mix_length(v.duration_ms);
+        ui.set_mix_start(v.start_ms as i32);
         let marks: Vec<_> = v.cues.iter().map(|cue| cue.at_ms as f32 / v.duration_ms as f32).collect();
         ui.on_mix_marker(move |i, span, start, width| marker(&marks, i as usize, span, start, width));
         let cues = v.cues.iter().enumerate().map(|(i, cue)| {

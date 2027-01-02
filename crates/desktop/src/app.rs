@@ -1251,6 +1251,14 @@ struct MixSource {
     span: Option<nori_engine::MixSpan>,
 }
 
+struct MixMeasured(Tx, u64);
+
+impl std::task::Wake for MixMeasured {
+    fn wake(self: Arc<Self>) {
+        self.0.send(Msg::MixMeasured(self.1));
+    }
+}
+
 pub struct App {
     me: AppHandle,
     ui: slint::Weak<AppWindow>,
@@ -1453,6 +1461,7 @@ pub struct App {
     mix_request: u64,
     mix_source: Option<MixSource>,
     mix_start: i64,
+    mix_pair: Option<(u64, u64)>,
     /// The plugin's still sleeve being fetched for the song playing.
     sleeve: Option<Ticket>,
     /// The song playing's moving cover.
@@ -2227,6 +2236,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             mix_request: 0,
             mix_source: None,
             mix_start: 0,
+            mix_pair: None,
             sleeve: None,
             moving: None,
             full_seen: false,
@@ -2421,11 +2431,11 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
     app
 }
 
-/// Keep visible overlays sharp through the lyrics blur and the fades under the player and top bar.
+/// Keep overlays sharp through the lyrics blur and above both bars.
 fn over_page(ui: &AppWindow) -> Vec<Raised> {
     let over = ui.global::<crate::OverPage>();
     let raised = |p: crate::Pane| Raised { rect: [p.x, p.y, p.width, p.height], radius: p.radius };
-    // The note slides offscreen after its text clears. Follow the pill through both animations.
+    // The note keeps sliding after dismissal. Follow it through both animations.
     let note = ui.get_note_pane();
     [
         (note.y + note.height > 0.0).then(|| raised(note)),
@@ -2839,6 +2849,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         a.set_volume(v);
     });
     on!(ui.on_seek, h, |a, f| a.seek(f));
+    on!(ui.on_mix_scrub, h, |a, f| a.scrub_mix(f));
     on!(ui.on_set_volume, h, |a, v| a.set_volume(v));
     on!(ui.on_toggle_shuffle, h, |a| {
         let on = !a.ui().get_shuffle();
@@ -7121,6 +7132,8 @@ impl App {
                 ui.set_mix_ready(false);
                 ui.set_mix_open(false);
                 ui.set_mix_length(0);
+                ui.set_mix_live(-1);
+                ui.set_mix_landing(-1.0);
                 self.mix_details();
                 if self.plugins_fill(nori_plugins::Place::SongInfo) {
                     let (host, tx) = (self.plugin_host().clone(), self.tx.clone());
@@ -7906,6 +7919,23 @@ impl App {
         });
     }
 
+    /// Seeks to `fraction` of the mix graph. The head waits there while the picture still shows the
+    /// mix heard, or the song, that this leaves.
+    fn scrub_mix(&mut self, fraction: f32) {
+        let ui = self.ui();
+        if !ui.get_mix_open() || ui.get_live() || !matches!(self.playback, Playback::Here) { return; }
+        let (Some(s), Some((from, to))) = (&self.session, self.mix_pair) else { return };
+        let Some(target) = s.core.session.mix_seek(from, to, fraction) else { return };
+        let same = s.engine.status_with(|st| st.index == Some(target.index as usize));
+        if !same || ui.get_mix_live() >= 0 { ui.set_mix_landing(fraction); }
+        if same {
+            position_shown(&ui, self.player.as_ref(), target.ms as i32);
+            self.seek_to(target.ms);
+        } else {
+            s.engine.go_to(target.index as usize, target.ms);
+        }
+    }
+
     fn seek(&mut self, fraction: f32) {
         let Some(song) = &self.song else { return };
         let ms = (fraction as f64 * song.duration as f64 * 1000.0) as i64;
@@ -7977,12 +8007,7 @@ impl App {
     fn mix_details(&mut self) {
         let ui = self.ui();
         if !ui.get_details_open() { return; }
-        let source = self.session.as_ref().filter(|_| matches!(self.playback, Playback::Here) && !ui.get_live()).and_then(|s| {
-            let revision = s.core.session.rev();
-            s.engine.status_with(|st| Some(MixSource {
-                index: st.index?, seq: st.seq, revision, live_from: st.mix_clock().map(|(i, _)| i), span: st.mix_out,
-            }))
-        });
+        let source = self.mix_now(&ui);
         if source == self.mix_source { return; }
         self.mix_source = source;
         self.mix_request += 1;
@@ -7997,14 +8022,38 @@ impl App {
             let picture = session.mix_screen(source.index as u32, selected, source.span.is_some(), source.live_from.map(|i| i as u32))
                 .filter(|screen| source.seq.is_none_or(|seq| screen.seq == seq))
                 .map(crate::mix_view::Picture::draw).map(Box::new);
+            let missing = picture.as_ref().filter(|p| p.screen.waveform.is_empty()).map(|p| p.screen.seq);
             tx.send(Msg::MixPicture { request, picture });
+            if let Some(seq) = missing {
+                // Register one refresh, without parking a worker while the song loads.
+                let wake = std::task::Waker::from(Arc::new(MixMeasured(tx, request)));
+                let mut waiting = std::pin::pin!(session.mix_measured(seq));
+                if matches!(std::future::Future::poll(waiting.as_mut(), &mut std::task::Context::from_waker(&wake)), std::task::Poll::Ready(true)) {
+                    wake.wake();
+                }
+            }
         });
+    }
+
+    /// The pair and plan heard now; None while another device or a jam plays.
+    fn mix_now(&self, ui: &AppWindow) -> Option<MixSource> {
+        let s = self.session.as_ref().filter(|_| matches!(self.playback, Playback::Here) && !ui.get_live())?;
+        let revision = s.core.session.rev();
+        s.engine.status_with(|st| Some(MixSource {
+            index: st.index?, seq: st.seq, revision, live_from: st.mix_clock().map(|(i, _)| i), span: st.mix_out,
+        }))
     }
 
     fn mix_cursor(&self, ui: &AppWindow) {
         let position = self.session.as_ref().and_then(|s| s.engine.status_with(nori_engine::Status::mix_clock));
-        let at = position.filter(|(i, _)| self.mix_source.is_some_and(|s| s.live_from == Some(*i)));
-        ui.set_mix_live(at.map_or(-1, |(_, ms)| (ms - self.mix_start).clamp(0, ui.get_mix_length() as i64) as i32));
+        let at = position.filter(|(i, _)| self.mix_source.is_some_and(|s| s.live_from == Some(*i))).map(|(_, ms)| ms - self.mix_start);
+        // Until the next picture is up, the song's own position would land on the pair it has left.
+        let settled = ui.get_mix_ready() && self.mix_now(ui) == self.mix_source;
+        if at.is_none() && !settled { return; }
+        let length = ui.get_mix_length();
+        let aim = (ui.get_mix_landing() * 2.0 - 0.5) * length as f32;
+        if settled && at.is_none_or(|ms| (ms as f32 - aim).abs() < 1500.0) { ui.set_mix_landing(-1.0); }
+        ui.set_mix_live(at.map_or(-1, |ms| ms.clamp(0, length as i64) as i32));
     }
 
     /// Moves the seek bar on, and again when it next moves a step on screen or its labels a second, as
@@ -9868,10 +9917,17 @@ impl App {
                 self.plugins_shown();
                 self.say(&words::plugin_refused(&e), true);
             }
+            Msg::MixMeasured(request) => {
+                if request == self.mix_request && self.ui().get_details_open() {
+                    self.mix_source = None;
+                    self.mix_details();
+                }
+            }
             Msg::MixPicture { request, picture } => {
                 let ui = self.ui();
                 if request != self.mix_request || self.mix_source.is_none() || !ui.get_details_open() { return; }
                 if let Some(picture) = picture {
+                    self.mix_pair = picture.screen.mix.as_ref().map(|m| (m.from_seq, m.to_seq));
                     self.mix_start = picture.screen.mix.as_ref().map_or(0, |m| m.start_ms);
                     picture.show(&ui);
                     self.mix_cursor(&ui);
@@ -13812,13 +13868,14 @@ pub(crate) mod tests {
     #[test]
     fn a_held_note_glows_without_a_box() {
         use crate::{LyricPiece, Panel, SungLine};
-        let model = |ink: f32, swell: f32, big: f32, width: f32| {
+        // The held word starts `at`: after another word, or at the line's own edge, where the scroller cut its light.
+        let model = |at: f32, ink: f32, swell: f32, big: f32, width: f32| {
             let piece = |x: f32, w: f32, end: f32, swell: f32| LyricPiece {
                 row: "Mine is gone".into(), from: x * big / width, to: (x + w) * big / width, x: x * big, w: w * big, a: (x + 0.4 * w) * big / width, b: (x + 0.8 * w) * big / width, a0: ink, aa: ink, ab: end * ink, a1: end * ink, swell, lift: swell, ..Default::default()
             };
-            ModelRc::new(VecModel::from(vec![piece(0.0, 80.0, 1.0, 0.0), piece(80.0, 54.0, 0.36, swell)]))
+            ModelRc::new(VecModel::from(vec![piece(0.0, at, 1.0, 0.0), piece(at, 54.0, 0.36, swell)]))
         };
-        for (name, full) in [("full", true), ("side", false)] {
+        for (name, full, at) in [("full", true, 80.0), ("side", false, 80.0), ("full-first", true, 0.0), ("side-first", false, 0.0)] {
             let rig = super::search_tests::rig(1200.0, 800.0, true);
             let ui = &rig.ui;
             ui.set_lyrics_lines(ModelRc::new(VecModel::from(vec![SungLine { text: "Mine is gone".into(), ..Default::default() }])));
@@ -13832,8 +13889,8 @@ pub(crate) mod tests {
                 ui.set_inspector(Panel::Lyrics);
             }
             let show = |ink: f32, swell: f32| {
-                ui.set_lyric_pieces_full(model(ink, swell, 2.0, ui.get_full_lyrics_width()));
-                ui.set_lyric_pieces_side(model(ink, swell, 1.0, ui.get_sheet_w() - 44.0));
+                ui.set_lyric_pieces_full(model(at, ink, swell, 2.0, ui.get_full_lyrics_width()));
+                ui.set_lyric_pieces_side(model(at, ink, swell, 1.0, ui.get_sheet_w() - 44.0));
                 rig.settle();
                 ui.window().take_snapshot().unwrap()
             };
@@ -17376,10 +17433,18 @@ pub(crate) mod tests {
         let y = || toast.absolute_position().y;
         slide(&ui, y, || ui.set_note("".into()), 18);
         let hidden = y();
-        slide(&ui, y, || ui.set_note("Saved".into()), 18);
+        slide(&ui, y, || {
+            ui.set_note("Saved".into());
+            ui.set_note_action("Undo".into());
+        }, 18);
         let shown = y();
         assert!(hidden < 0.0 && shown >= 0.0);
-        slide(&ui, y, || ui.set_note("".into()), 6);
+        let width = ui.get_note_pane().width;
+        slide(&ui, y, || {
+            ui.set_note("".into());
+            ui.set_note_action("".into());
+        }, 6);
+        assert_eq!(ui.get_note_pane().width, width, "the notice keeps its words while crossing the bar");
         assert!(y() > hidden && y() < shown);
         slide(&ui, y, || ui.set_note("Removed".into()), 18);
         assert_eq!(y(), shown);
@@ -21310,13 +21375,16 @@ pub(crate) mod tests {
         let seeks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let sent = seeks.clone();
         ui.on_seek(move |f| sent.borrow_mut().push(f));
+        let scrubs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sent = scrubs.clone();
+        ui.on_mix_scrub(move |f| sent.borrow_mut().push(f));
         let analysis = nori_core::mix_view::MixAnalysis {
             key: Some(nori_core::mix_view::MixKey { note: "Am".into(), camelot: "8A".into(), confidence: 92, tentative: false }),
             bpm: Some(120.), lufs: Some(-11.5), ..Default::default()
         };
         let lane = |id: &str| MixLane {
             song: Song::only_id(id.into()).into(), bpm: 120, analysis: Some(analysis.clone()), readings: vec![], source: vec![], wave: vec![], upper: vec![],
-            volume: vec![0, 200], bass: vec![], filter: vec![],
+            volume: vec![0, 200], bass: vec![], filter: vec![], solo: (0..384).map(|i| (40 + i * 771 % 200) as u8).collect(),
         };
         let view = MixView {
             outgoing: lane("a"), incoming: lane("b"), from_index: 0, from_seq: 1, to_seq: 2,
@@ -21346,12 +21414,39 @@ pub(crate) mod tests {
         click("Analysis");
         click("See mix");
         assert!(find("Full mix").is_some());
+        click("Full mix");
+        settled(&ui);
         assert!(seeks.borrow().is_empty());
+        click("Playback");
+        assert!((scrubs.borrow()[0] - 0.5).abs() < 0.01);
+        assert!(seeks.borrow().is_empty());
+
+        // A picture on its way leaves the drag alone: it seeks once, where it is let go.
+        let graph = find("Playback").unwrap();
+        let (corner, size) = (graph.absolute_position(), graph.size());
+        let at = |f: f32| slint::LogicalPosition::new(corner.x + size.width * f, corner.y + size.height / 2.);
+        let left = slint::platform::PointerEventButton::Left;
+        let send = |event| ui.window().dispatch_event(event);
+        send(slint::platform::WindowEvent::PointerMoved { position: at(0.1) });
+        send(slint::platform::WindowEvent::PointerPressed { position: at(0.1), button: left });
+        send(slint::platform::WindowEvent::PointerMoved { position: at(0.5) });
+        ui.set_mix_ready(false);
+        send(slint::platform::WindowEvent::PointerMoved { position: at(0.9) });
+        ui.set_mix_ready(true);
+        assert_eq!(scrubs.borrow().len(), 1, "nothing seeks before the release");
+        send(slint::platform::WindowEvent::PointerReleased { position: at(0.9), button: left });
+        assert_eq!(scrubs.borrow().len(), 2);
+        assert!((scrubs.borrow()[1] - 0.9).abs() < 0.01, "{:?}", scrubs.borrow());
+        let wheels = std::rc::Rc::new(std::cell::Cell::new(0));
+        let turned = wheels.clone();
+        ui.on_wheel_seek(move |n| turned.set(turned.get() + n));
+        send(slint::platform::WindowEvent::PointerScrolled { position: at(0.9), delta_x: 0., delta_y: 90. });
+        assert_eq!(wheels.get(), 1);
+        click("Analysis");
         click("Playback");
         assert!((seeks.borrow()[0] - 0.5).abs() < 0.01);
 
-        // The next preview can already be ready as the old mix ends. It
-        // stays on Analysis until the next live mix, even at equal lengths.
+        // A new plan shows its waveform even after inspecting the previous song.
         let pair = screen.mix.as_mut().unwrap();
         pair.from_seq = 2;
         pair.to_seq = 3;
@@ -21359,12 +21454,18 @@ pub(crate) mod tests {
         pair.incoming.song = Song::only_id("c".into()).into();
         screen.seq = 2;
         screen.song = pair.outgoing.song.clone();
-        screen.page = MixPage::Analysis;
+        screen.page = MixPage::Preview;
         ui.set_mix_live(-1);
         crate::mix_view::Picture::draw(screen.clone()).show(&ui);
         settled(&ui);
-        assert!(ui.get_mix_open() && find("See mix").is_some() && find("Handoff").is_none());
-        click("See mix");
+        assert!(ui.get_mix_open() && find("Handoff").is_some());
+        // Paused inside the overlap there is no live mix, yet the clock reads the song's place in it.
+        ui.set_position_ms(185_000);
+        settled(&ui);
+        assert!(find("0:05.0 / 0:14.0").is_some());
+        ui.set_position_ms(110_000);
+        settled(&ui);
+        assert!(find("0:00.0 / 0:14.0").is_some());
         click("Handoff");
         click("Analysis");
         screen.page = MixPage::Live;

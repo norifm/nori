@@ -952,6 +952,15 @@ class PlayerConnection(private val context: Context, private val nori: Nori) {
         if (n > _answered.value) _answered.value = n
     }
 
+    fun seekMix(index: Int, ms: Long) = with { c ->
+        if (mirror != null || index !in 0 until c.mediaItemCount) return@with
+        if (index == _state.value.index) seekTo(ms) else {
+            PlayheadJni.jumped(clock)
+            seekHold = null
+            c.seekTo(index, ms)
+        }
+    }
+
     /** A seek. The bar holds its place ([pendingSeek]) until the engine says it landed there ([followSeek]). */
     fun seekTo(ms: Long) = with { c ->
         mirror?.let { m -> press(m, Press.Seek(ms)); return@with }

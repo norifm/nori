@@ -82,7 +82,7 @@ rustPlatform.buildRustPackage.override { stdenv = clangStdenv; } {
   installPhase = ''
     runHook preInstall
     mkdir -p "$out" skia-binaries
-    cp target/*/release/build/skia-bindings-*/out/skia/{libskia.a,libskia-bindings.a,bindings.rs} skia-binaries/
+    cp target/*/release/build/skia-bindings{-*,/*}/out/skia/{libskia.a,libskia-bindings.a,bindings.rs} skia-binaries/
     rev=$(python3 -c 'import json; print(json.load(open(".cargo_vcs_info.json"))["git"]["sha1"][:20])')
     key="$rev-${clangStdenv.hostPlatform.rust.rustcTarget}-ganesh-gl-jpegd-jpege-pdf-vulkan"
     tar --sort=name --mtime=@1 --owner=0 --group=0 -cf - skia-binaries | gzip -n -1 > "$out/skia-binaries-$key.tar.gz"

@@ -78,7 +78,7 @@
 
 <style>
   .card {
-    max-height: min(600px, calc(100dvh - 64px));
+    --card-limit: 600px;
   }
   .field {
     flex-shrink: 0;

@@ -798,16 +798,8 @@ impl Draw {
             } else {
                 (&self.pill, self.pyramid.as_ref().unwrap().tint[2])
             };
-            let u = uniforms(
-                rect,
-                [w, h, w, h],
-                [pill_radius(role) * scale, 0.0, 0.0, 0.0],
-                [red, green, blue, 0.0],
-                [0.0; 4],
-                gone,
-            );
+            let u = pill_uniforms(rect, pill_radius(role) * scale, [red, green, blue], [w, h], gone, &raised, scale);
             pass(program, u, [page, backdrop], true);
-            let u = uniforms(rect, [w, h, w, h], [0.0; 4], [0.0; 4], [0.0; 4], gone);
             pass(&self.copy, u, [texture, texture], true);
         }
         // The caption buttons lie over the top fade, on no glass of their own.

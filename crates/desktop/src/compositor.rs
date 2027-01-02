@@ -236,6 +236,8 @@ struct Shared {
     focus: RefCell<Option<FocusSource>>,
     /// Queried each frame for what the app raises over the page (a dialog's pane, a card).
     raised: RefCell<Option<RaisedSource>>,
+    /// Hit test the same shapes that were visible on the last frame.
+    painted: RefCell<Vec<Raised>>,
     menu: MenuBar,
     /// Run as the event loop ends, however it ends: on macOS the app menu's and the Dock's Quit, and logging
     /// out, end the process from inside the loop, which never returns to the caller of `run`.
@@ -565,7 +567,17 @@ pub struct Raised {
     pub radius: f32,
 }
 
-/// How many raised shapes the shaders take; more are drawn blurred.
+impl Raised {
+    fn contains(self, at: LogicalPosition) -> bool {
+        let [x, y, w, h] = self.rect;
+        let r = self.radius.min(w.min(h) / 2.0);
+        let dx = ((at.x - x - w / 2.0).abs() - w / 2.0 + r).max(0.0);
+        let dy = ((at.y - y - h / 2.0).abs() - h / 2.0 + r).max(0.0);
+        dx * dx + dy * dy <= r * r
+    }
+}
+
+/// How many raised shapes the shaders can keep clear at once.
 const RAISED_MAX: usize = 4;
 
 impl Shared {
@@ -586,7 +598,7 @@ impl Shared {
             let r = pill_rect(role, win, corner, sidebar);
             let (top, bottom) = if role == Role::Top { (0.0, r.y + r.h + KEEP) } else { (r.y - KEEP, win.height) };
             if at.x >= r.x - KEEP && at.x < r.x + r.w + KEEP && at.y >= top && at.y < bottom {
-                return role;
+                return if self.painted.borrow().iter().any(|r| r.contains(at)) { Role::Page } else { role };
             }
         }
         Role::Page
@@ -669,16 +681,19 @@ impl Shared {
         self.sidebar.get().at(self.clock.now())
     }
 
-    /// What stands over the page this frame: what the app raises and the page's open menus. The fades under
-    /// the pills leave it out, and so does the lyrics focus blur.
-    fn raised(&self) -> Vec<Raised> {
+    /// The bars and the lyrics blur leave these shapes clear. Give open menus
+    /// priority over background notices when the shader's slots fill up.
+    fn raised(&self) -> std::cell::Ref<'_, Vec<Raised>> {
         let mut raised = self.raised.borrow().as_ref().map_or_else(Vec::new, |f| f());
         for (layer, role) in self.layers.borrow().iter() {
             if role.get() == Some(Role::Page) {
-                raised.extend(popups(&layer.window));
+                raised.splice(..0, popups(&layer.window));
             }
         }
-        raised
+        raised.retain(|r| r.rect[2] > 0.0 && r.rect[3] > 0.0);
+        raised.truncate(RAISED_MAX);
+        self.painted.replace(raised);
+        self.painted.borrow()
     }
 
     /// The lyrics focus blur to draw this frame, with `raised` over it.
@@ -815,6 +830,7 @@ pub fn install(data: &std::path::Path) -> Result<Compositor, String> {
         whole: Cell::new(true),
         focus: RefCell::new(None),
         raised: RefCell::new(None),
+        painted: RefCell::default(),
         menu: MenuBar::default(),
         on_exit: RefCell::new(None),
         on_wake: RefCell::new(None),
@@ -2443,6 +2459,12 @@ fn uniforms(rect: [f32; 4], view: [f32; 4], shape: [f32; 4], face: [f32; 4], lig
         out.copy_from_slice(&value.to_ne_bytes());
     }
     bytes
+}
+
+/// Background and controls share the same mask, including on software renderers.
+fn pill_uniforms(rect: [f32; 4], radius: f32, [r, g, b]: [f32; 3], [w, h]: [f32; 2], gone: [f32; 4], raised: &[Raised], scale: f32) -> Uniforms {
+    let u = uniforms(rect, [w, h, w, h], [radius, 0.0, 0.0, 0.0], [r, g, b, 0.0], [0.0; 4], gone);
+    with_raised(u, raised, scale)
 }
 
 /// Where a window's menus and hints are open (each fills its popup).
