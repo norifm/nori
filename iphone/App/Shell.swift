@@ -46,7 +46,7 @@ struct Root: View {
         .id(nori.language)
         .overlay { ThanksOverlay() }
         .overlay(alignment: .top) { VStack(spacing: 0) { Toast(); JamCalls() } }
-        .fullScreenCover(isPresented: $nori.asksSetup, onDismiss: nori.offerLatePairing) { SetupPages() }
+        .fullScreenCover(isPresented: $nori.asksSetup, onDismiss: nori.offerLatePairing) { SetupPages().modifier(SheetToast()) }
         .sheet(isPresented: $nori.asksToPair) { SyncUpgrade { nori.wanted = .pair("") } }
         .sheet(item: $nori.signIn) { SignInPage(ask: $0) }
         .sheet(item: $nori.pairing) { PairSheet(profile: $0) }
@@ -268,10 +268,32 @@ struct WindowReader: UIViewRepresentable {
     func updateUIView(_: Reader, context: Context) {}
 }
 
+// Only the front sheet can take a tap. Keep one notice and its original
+// timeout as sheets open over one another or return to the page.
+@MainActor @Observable private final class ToastSheets {
+    static let shared = ToastSheets()
+    var stack: [UUID] = []
+}
+
+struct SheetToast: ViewModifier {
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .top) { Toast(sheet: id) }
+            .onAppear {
+                if !ToastSheets.shared.stack.contains(id) { ToastSheets.shared.stack.append(id) }
+            }
+            .onDisappear { ToastSheets.shared.stack.removeAll { $0 == id } }
+    }
+}
+
 /// What the app says for a moment, at the top of whatever is on the screen; a flick up puts it away.
-struct Toast: View {
+private struct Toast: View {
+    var sheet: UUID?
+
     var body: some View {
-        if let said = Nori.shared.toast {
+        if ToastSheets.shared.stack.last == sheet, let said = Nori.shared.toast {
             MessagePill(words: said.words, action: said.action, close: { Nori.shared.hush() }) { Nori.shared.hush(); said.run() }
                 .wearing(PlayerSheet.shared.stands ? SleeveDeck.shared.look ?? Theme.shared.look : Theme.shared.look)
                 .padding(.horizontal, 12)

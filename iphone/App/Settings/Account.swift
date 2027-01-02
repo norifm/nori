@@ -397,6 +397,7 @@ struct SignInPage: View {
         .wearing(look)
         .background(look.paper)
         .interactiveDismissDisabled(finishing)
+        .modifier(SheetToast())
     }
 
     /// The profile's SOCKS proxy, which its sign-in page goes through as its music does.

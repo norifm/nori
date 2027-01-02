@@ -765,6 +765,7 @@ extension View {
 
     func sheetDepth() -> some View {
         background { SheetDepth().allowsHitTesting(false).accessibilityHidden(true) }
+            .modifier(SheetToast())
     }
 }
 
