@@ -887,6 +887,40 @@ fn dj_tempo_bends_during_the_mix() {
     assert!(p.bend.is_none() && p.tempo_ramp_ms > 0, "{}", p.reason);
 }
 
+#[test]
+fn a_half_time_match_must_not_need_two_solo_tempo_changes() {
+    for (out, inc) in [(140.0, 80.0), (80.0, 140.0), (140.0, 70.0), (70.0, 140.0)] {
+        let (a, b) = (profiled(track(out), band), profiled(track(inc), band));
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.out_glide.is_none() && p.out_rates.is_empty() && p.in_rates.is_empty(), "{p:?}");
+        assert_eq!((p.tempo_ratio, p.tempo_ramp_ms), (1.0, 0), "{}", p.reason);
+        if out == 70.0 || inc == 70.0 {
+            assert!(p.kind.beat_matched() && p.duration_ms > 16_000, "{}", p.reason);
+        } else {
+            assert!(p.duration_ms > 0 && !p.kind.beat_matched(), "{}", p.reason);
+        }
+        check_skip(&p, &a, &b, 240_000);
+    }
+}
+
+#[test]
+fn a_wide_bend_finishes_inside_the_mix_or_leaves_the_verse_at_its_own_tempo() {
+    let a = profiled(track(128.0), band);
+    for bpm in [117.0, 140.0, 110.0] {
+        let b = sung_bars(TrackAnalysis { vocal_start_ms: 750, vocal_end_ms: 190_000, ..track(bpm) });
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.out_glide.is_none() && p.tempo_ramp_ms == 0 && p.in_start_ms < b.vocal_start_ms, "{p:?}");
+        assert_eq!(p.in_ratio_at(p.duration_ms as f64), 1.0);
+        if bpm == 110.0 {
+            assert_eq!(p.tempo_ratio, 1.0);
+        } else {
+            let bend = p.bend.expect(&p.reason);
+            assert!(bend.start_ms >= p.in_heard_ms() && bend.end_ms <= p.out_fade_end_ms);
+            swaps_on_both_downbeats(&p, &a, &b);
+        }
+    }
+}
+
 /// A tempo gap past the style's limit is met halfway, in both styles: the outgoing song alone glides, two percent
 /// a bar at most, to the tempo between the two; the incoming one comes in where the glide ends, both then at one
 /// tempo, each within half the gap of its own, the swap on a downbeat; after it the incoming one eases back. Past
@@ -4984,18 +5018,18 @@ fn an_opening_played_not_sung_keeps_its_body() {
     assert!(p.kind.beat_matched() && p.vocal_duck.is_none(), "{:?}: {}", p.vocal_duck, p.reason);
 }
 
-/// Into a slower song over a short mix: the outgoing tempo is ridden down before it, a percent a bar, and the next song
-/// plays at its own from its first beat. Over a long mix it bends inside.
 #[test]
-fn a_short_mix_has_its_tempo_change_before_it() {
+fn a_short_mix_changes_tempo_inside_the_overlap() {
     let a = profiled(track(128.0), band);
     let b = profiled(track(120.0), band);
     let p = plan(Some(&a), Some(&b), 240_000, 240_000, &AutoMixSettings { max_transition_s: 8.0, ..dj() });
-    let g = p.out_glide.expect(&p.reason);
-    assert!(p.kind.beat_matched() && p.bend.is_none() && (p.tempo_ratio - 1.0).abs() < 1e-9, "{}", p.reason);
-    assert!((g.to - 120.0 / 128.0).abs() < 1e-9 && p.in_delay_ms == g.window.end_ms, "{g:?}: {}", p.reason);
-    let bars = (g.window.end_ms - g.window.start_ms) as f64 / bar_ms(&a);
-    assert!((1.0 - g.to) * 100.0 / bars <= RIDE_PCT_PER_BAR + 0.01, "{bars:.1} bars of glide");
+    assert!(p.kind.beat_matched() && p.out_glide.is_none() && p.bend.is_some(), "{p:?}");
+    assert_eq!((p.in_delay_ms, p.tempo_ramp_ms), (0, 0));
+    assert_eq!(p.in_ratio_at(p.duration_ms as f64), 1.0);
+    assert!(p.duration_ms <= 8_000);
+    let bend = p.bend.unwrap();
+    let bars = (p.out_song_ms(bend.end_ms as f64) - p.out_song_ms(bend.start_ms as f64)) / bar_ms(&a);
+    assert!((p.tempo_ratio - 1.0) * 100.0 / bars <= moves::RAMP_PCT_PER_BAR);
     let near = profiled(track(125.0), band);
     let p = plan(Some(&a), Some(&near), 240_000, 240_000, &dj());
     assert!(p.out_glide.is_none() && p.bend.is_some(), "{}", p.reason);
@@ -5476,6 +5510,38 @@ fn a_slowing_ending_is_left_before_it_slows() {
         assert_eq!(p.kind, TransitionKind::BeatMatched, "{}", p.reason);
         assert!(p.out_start_ms + p.duration_ms <= slows + 250, "{:?}: ends at {} after it slows at {slows}: {}", s.style, p.out_start_ms + p.duration_ms, p.reason);
     }
+}
+
+#[test]
+fn a_dj_keeps_a_driving_beat_and_a_sparse_verse_together_only_briefly() {
+    let a = profiled(track(128.0), band);
+    for bpm in [90.0, 120.0, 128.0] {
+        let b = profiled(TrackAnalysis { vocal_start_ms: 750, vocal_end_ms: 190_000, ..track(bpm) }, |i| {
+            BarProfile { level_db: -6.0, low_db: -20.0, pulse: 0.1, voice: 1.0, ..band(i) }
+        });
+        let p = plan(Some(&a), Some(&b), 240_000, 240_000, &dj());
+        assert!(p.duration_ms > 0 && p.out_fade_end_ms - p.in_heard_ms() <= 6_000, "{p:?}");
+        assert!(p.in_start_ms < b.vocal_start_ms && p.out_glide.is_none() && p.tempo_ratio == 1.0, "{p:?}");
+        check_skip(&p, &a, &b, 240_000);
+
+        // A bare last line needs the same space when the drums come in.
+        let sung = TrackAnalysis { vocal_end_ms: b.silence_end_ms, ..b };
+        let p = plan(Some(&sung), Some(&a), 240_000, 240_000, &dj());
+        assert!(p.duration_ms > 0 && p.out_fade_end_ms - p.in_heard_ms() <= 6_000, "{p:?}");
+        assert_eq!(sung_cut_s(&p, &sung, MixStyle::Dj), 0.0, "{p:?}");
+    }
+}
+
+#[test]
+fn measured_drums_distinguish_a_bare_verse_from_a_singer_over_the_same_beat() {
+    let a = TrackAnalysis { tail: listened(0..0), ..profiled(track(128.0), band) };
+    let mut b = TrackAnalysis { head: listened(0..Edge::LEVELS), vocal_start_ms: 750, vocal_end_ms: 190_000, ..profiled(track(128.0), band) };
+    let play = |b: &TrackAnalysis| plan(Some(&a), Some(b), 240_000, 240_000, &dj());
+    let together = play(&b);
+    assert!(together.kind.beat_matched() && together.duration_ms > 16_000, "{}", together.reason);
+    b.head.as_mut().unwrap().parts[..Edge::LEVELS].fill(180);
+    let p = play(&b);
+    assert!(p.out_fade_end_ms - p.in_heard_ms() <= 6_000 && p.in_start_ms < b.vocal_start_ms, "{p:?}");
 }
 
 /// Where one end has no beat a blend runs long at any tempo, the beatless side carrying it, in both styles.
@@ -7117,13 +7183,13 @@ fn a_quiet_opening_is_lifted_after_a_loud_song_and_let_go_before_it_fills_out() 
 }
 
 #[test]
-fn riding_one_deck_to_a_nearby_tempo_needs_no_instrumental_intro() {
+fn a_bend_into_a_nearby_tempo_keeps_the_first_line() {
     let a = profiled(track(119.0), band);
     let b = TrackAnalysis { vocal_start_ms: 8_060, vocal_end_ms: 194_000, ..profiled(track(128.0), band) };
     let s = AutoMixSettings { max_transition_s: 9.0, ..dj() };
     let p = plan(Some(&a), Some(&b), 240_000, 240_000, &s);
-    assert!(p.out_glide.is_some_and(|g| g.to > 1.04), "{}", p.reason);
-    assert_eq!(p.tempo_ratio, 1.0);
+    assert!(p.out_glide.is_none() && p.bend.is_some(), "{p:?}");
+    assert_eq!(p.in_ratio_at(p.duration_ms as f64), 1.0);
     assert!(p.in_start_ms < b.vocal_start_ms);
 }
 

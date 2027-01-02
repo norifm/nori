@@ -166,6 +166,47 @@ pub(super) fn kick(b: &BarProfile) -> bool {
     b.low_db >= KICK_LOW_DB && b.pulse >= KICK_PULSE
 }
 
+/// Keep the change between sustained drums and a sparse vocal brief.
+/// An instrumental pad can still carry a long blend.
+pub(super) const DRUMS_AND_VOICE_MS: i64 = 6_000;
+
+pub(super) fn drums_against_voice(a: &TrackAnalysis, b: &TrackAnalysis) -> bool {
+    enum Sound { Drums, BareVoice, Other }
+
+    // Count active blocks over the audible end of the recording. A single
+    // hit or a word followed by several seconds of rest is not a phrase.
+    fn parts(song: &TrackAnalysis, edge: &Edge, tail: bool) -> Option<Sound> {
+        const N: usize = (DRUMS_AND_VOICE_MS / Edge::LEVEL_MS) as usize;
+        if !(-60.0..0.0).contains(&song.lufs) || edge.parts.len() != 4 * edge.levels.len() { return None; }
+        let start = if tail {
+            let from = (song.duration_ms - edge.levels.len() as i64 * Edge::LEVEL_MS).max(0);
+            music_end(song, song.duration_ms) - from - DRUMS_AND_VOICE_MS
+        } else { song.silence_start_ms };
+        let i = usize::try_from(start.div_euclid(Edge::LEVEL_MS)).ok()?;
+        let active = |part, db| Some(edge.part(part).get(i..i + N)?.iter()
+            .filter(|&&v| -0.5 * f32::from(v) >= song.lufs - db).count());
+        let drums = active(ear::DRUMS, NO_DRUMS_DB)?;
+        if drums * 2 >= N { return Some(Sound::Drums); }
+        if drums * 10 <= N && active(ear::VOICE, LEAD_UNDER_DB)? * 2 >= N { return Some(Sound::BareVoice); }
+        Some(Sound::Other)
+    }
+
+    // Older analyses have only bar profiles. Allow a fill or a breath.
+    fn phrase<'a>(bars: impl Iterator<Item = &'a BarProfile>) -> Sound {
+        let mut drums = 0;
+        let mut voice = 0;
+        for bar in bars.skip_while(|x| x.level_db < AUDIBLE_DB).take(4) {
+            if kick(bar) && bar.level_db >= LOUD_DB { drums += 1; }
+            if beatless(bar) && bar.low_db <= -12.0 && bar.voice >= 0.3 { voice += 1; }
+        }
+        if drums >= 3 { Sound::Drums } else if voice >= 3 { Sound::BareVoice } else { Sound::Other }
+    }
+
+    let old = a.tail.as_ref().and_then(|e| parts(a, e, true)).unwrap_or_else(|| phrase(a.outro_bars.iter().rev()));
+    let new = b.head.as_ref().and_then(|e| parts(b, e, false)).unwrap_or_else(|| phrase(b.intro_bars.iter()));
+    matches!((old, new), (Sound::Drums, Sound::BareVoice) | (Sound::BareVoice, Sound::Drums))
+}
+
 /// Where the outgoing song's closing run of beatless bars starts, ms, when it is at least [`BEATLESS_MIN_BARS`]
 /// long and reaches its end.
 fn beatless_tail(a: &TrackAnalysis) -> Option<f64> {

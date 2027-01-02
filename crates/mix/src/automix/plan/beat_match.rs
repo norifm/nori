@@ -11,8 +11,14 @@ pub(super) fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: 
     let limit = tempo_limit(s);
     let max_pct = limit * 100.0;
     let prof = profile(s.style);
-    let alone = if crosses_tempos(s) { 100.0 * NEXT_FREE } else { max_pct };
-    let split = if pct <= alone + 1e-9 {
+    // A bend starts with the incoming deck at the old tempo and ends
+    // with the outgoing deck at the new one. Check both directions.
+    let needs_split = if crosses_tempos(s) {
+        ratio.max(1.0 / ratio) > 1.0 + limit + 1e-9
+    } else {
+        pct > max_pct + 1e-9
+    };
+    let split = if !needs_split {
         None
     } else if crosses_tempos(s) {
         let next = drift_limit(s).min(NEXT_LIMIT);
@@ -25,8 +31,20 @@ pub(super) fn beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s: 
     } else {
         None
     };
-    if pct > alone + 1e-9 && split.is_none() {
+    if needs_split && split.is_none() {
         return Err(Miss::Rejected(format!("tempo gap {pct:.1} % over the {max_pct:.1} % limit")));
+    }
+    // A split moves both songs while each plays alone. Keep it for
+    // instrumental openings at a common pulse. A good half-time match
+    // already fits the bend without stretching both sides of the mix.
+    if split.is_some() && s.style == MixStyle::Dj {
+        if bpm_b != b_bpm {
+            return Err(Miss::Rejected(format!("tempo gap {pct:.1} % even at half or double time")));
+        }
+        let opening = b.silence_start_ms as f64 + 4.0 * bar_ms(b);
+        if sings_before(b, opening) || moves::first_lead(b).is_some_and(|t| (t as f64) < opening) {
+            return Err(Miss::Rejected(format!("tempo gap {pct:.1} % into a sung opening")));
+        }
     }
     if (ratio - 1.0).abs() < 0.0005 {
         ratio = 1.0;
@@ -426,10 +444,10 @@ pub(super) fn finish_window(a: &TrackAnalysis, b: &TrackAnalysis, room: Room, s:
     if w.landing == Landing::Drop && !w.double && !w.runup_sung && s.style == MixStyle::Dj && s.filter_effects {
         moves::roll(&mut p, a, b, k.beat, s.previous == Some(TransitionKind::BeatMatched));
     }
-    // A DJ leaves the old song on without its bass for a while: gone at once, the new one was only cut to.
     if k.profile.layers {
         ease_back(&mut p, b);
     }
+    // A DJ leaves the old song on without its bass for a while: gone at once, the new one was only cut to.
     if k.profile.layers && p.roll.is_none_or(|r| r.incoming) && p.brake.is_none() {
         // Over a bar at least, or it is cut off.
         let len = (p.out_fade_end_ms - p.out_fade_start_ms).max(0) as f64;
@@ -478,7 +496,6 @@ pub(super) fn stretched_singing(p: &TransitionPlan, a: &TrackAnalysis, room: Roo
 }
 
 pub(super) fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &AutoMixSettings, k: &Lock, w: &Window, short: Option<Short>, notes: &[&str]) -> Result<TransitionPlan, String> {
-    let room = k.room;
     let dur_ms = w.dur.round() as i64;
     let met = (w.swap.round() as i64).clamp(0, dur_ms);
     // Straight in on a quiet opening there is nothing yet to hand over to: the old song keeps its body until the new one
@@ -573,20 +590,19 @@ pub(super) fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &Auto
     let warped = locked == warp::Locked::Warped;
     // No bend that would stretch the outgoing voice past [`SUNG_STRETCH_PCT`]: the incoming song then eases back
     // after the mix instead, and the mix keeps its length.
-    let bend_from = w.out_at(w.dur - (BEND_BARS * k.bar).min(w.dur - loop_end));
+    let span = (BEND_BARS * k.bar).min(w.dur - loop_end);
+    let bend_from = w.out_at(w.dur - span);
     let sung_bend = (1.0 / k.ratio - 1.0).abs() * 100.0 > SUNG_STRETCH_PCT && sings_after(a, bend_from);
     if k.profile.bend && k.split.is_none() && !warped && !sung_bend && (1.0 / k.ratio - 1.0).abs() <= k.limit + 1e-9 {
-        // A big change within a few bars is heard as the song braking: ridden before the mix instead, where it can be.
-        let steep = k.pct * k.bar > BEND_PCT_PER_BAR * (BEND_BARS * k.bar).min(w.dur - loop_end);
-        let mut ridden = p.clone();
-        if steep && glide_ahead(&mut ridden, a, b, k, (1.0 / k.ratio, 1.0), RIDE_PCT_PER_BAR)
-            && warp::check(&ridden, &k.beats, ridden.out_fade_start_ms as f64).is_ok() && stretched_singing(&ridden, a, room).is_none() {
-            p = ridden;
-        } else {
-            bend(&mut p, k, loop_end);
-            if p.bend.is_some() {
-                warp::check(&p, &k.beats, p.out_fade_start_ms as f64)?;
-            }
+        // A loop may leave only a bar or two for the change. Try another
+        // window before moving the old song on its own or braking abruptly.
+        let change = (k.ratio.max(1.0 / k.ratio) - 1.0) * 100.0;
+        if change > moves::RAMP_PCT_PER_BAR && change * k.bar > moves::RAMP_PCT_PER_BAR * (span + 1.0) {
+            return Err("too few bars for the tempo change".into());
+        }
+        bend(&mut p, k, loop_end);
+        if p.bend.is_some() {
+            warp::check(&p, &k.beats, p.out_fade_start_ms as f64)?;
         }
     }
     let mut bits: Vec<String> = notes.iter().filter(|n| !n.is_empty()).map(|n| n.to_string()).collect();
@@ -614,9 +630,6 @@ pub(super) fn finish_beat_matched(a: &TrackAnalysis, b: &TrackAnalysis, s: &Auto
     }
     if let Some(b) = p.bend {
         bits.push(format!("tempo bending over the last {:.0} bars", k.profile_bars(b)));
-    }
-    if p.out_glide.is_some() {
-        bits.push("ridden to its tempo before it".to_string());
     }
     if !p.out_rates.is_empty() {
         bits.push("both on one beat clock".to_string());

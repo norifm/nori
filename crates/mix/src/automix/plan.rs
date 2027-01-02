@@ -202,7 +202,15 @@ pub fn plan(out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_durati
 fn planned(
     out: Option<&TrackAnalysis>, inc: Option<&TrackAnalysis>, out_ms: i64, in_ms: i64, s: &AutoMixSettings, search: Search, told: Option<&mut Offers>,
 ) -> search::Selection {
-    let mut selection = search::planned(out, inc, out_ms, in_ms, s, search, told);
+    // Apply the same limits to the initial search, alternate grids and
+    // repairs. A shorter window alone can still leave a long solo glide.
+    let mut settings = s.clone();
+    if s.style == MixStyle::Dj && !s.gapless && s.max_transition_s.is_finite()
+        && usable(out, out_ms).zip(usable(inc, in_ms)).is_some_and(|(a, b)| moves::drums_against_voice(a, b)) {
+        settings.max_transition_s = s.max_transition_s.min(moves::DRUMS_AND_VOICE_MS as f32 / 1000.0);
+        settings.max_tempo_change_pct = 0.0;
+    }
+    let mut selection = search::planned(out, inc, out_ms, in_ms, &settings, search, told);
     if let Some((a, b)) = out.zip(inc).filter(|_| s.style == MixStyle::Dj) {
         let p = &mut selection.plan;
         if p.kind == TransitionKind::ReverbWash && p.reverb.is_none() {
