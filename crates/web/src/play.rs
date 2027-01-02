@@ -16,7 +16,7 @@ use nori_core::settings::SavedServer;
 use nori_core::{LyricsTiming, OriginKind, PageOrigin, Song};
 use nori_engine::words_elsewhere::ForWords;
 use nori_engine::{AudioOutput, Body, ByteSource, Event, Feed, Filling, OpenError, OutputFormat, State};
-use nori_host::player::QueueShown;
+use nori_host::player::{MixSource, QueueShown};
 use nori_host::session::{Driven, Note, Open, Said, Session};
 use nori_look::lyrics::LyricClock;
 use nori_player::queue::PlaybackError;
@@ -961,12 +961,13 @@ impl Nori {
     /// What the player shows playing (`nori_host::player`): this browser's playback, the account's
     /// device playing while it is another one, or a jam guest's host: `{ state, playing, index, id,
     /// page, positionMs, pace, mixing, buffering, song, queue, current, from, nextSongs, nextSeconds, reorderable, shuffle, repeat, device,
-    /// deviceKind, modes, previousQueue, jam, system, asks, underruns, transition }` (`asks`: a jam guest's picks are asked of the host,
+    /// deviceKind, modes, previousQueue, jam, system, asks, underruns, transition, mix, mixMs }` (`asks`: a jam guest's picks are asked of the host,
     /// and its lyric taps reach nothing). `queue` is in play order, each song with its list `index`;
     /// `page` the page that queue was started from; `current` the place in it of the song heard; `from` the album what plays next comes from (`QueueRows::from`), `nextSongs` and `nextSeconds` how many songs play next and for how long; `device` the name of the device playing elsewhere
     /// and `deviceKind` its kind (`Phone`, `Desktop`, ...), `modes` its AutoMix and autofill; `system` whether the browser's media session
     /// shows it (`Playback::shown_to_system`);
-    /// `transition` the plan out of the song here, `{ kind, into, reason }`.
+    /// `transition` the plan out of the song here, `{ kind, into, reason }`;
+    /// `mix` the transition [`Nori::mix_screen`] draws (`mix_here`), and `mixMs` where the one heard is on its outgoing song's clock.
     /// The page numbers its requests in order. `queue` is null when `held` received those same rows, and
     /// only what changed when it received the ones before (`DisplayedQueue::rows_for`). `moves`: the page reads
     /// a new order of its rows. One loaded before an update may be older than this module, and does not say so.
@@ -990,6 +991,7 @@ impl Nori {
             let status = here.then(|| h.engine.status());
             let there = h.elsewhere().map(|e| e.mirror);
             let marks = n.mix_marks();
+            let mix = status.as_ref().and_then(|s| mix_here(h, s));
             let playback = json!({
                 "state": format!("{:?}", n.state),
                 "playing": n.playing,
@@ -1023,6 +1025,8 @@ impl Nori {
                 "asks": h.rules().asks,
                 "underruns": status.as_ref().map_or(0, |s| s.underruns),
                 "transition": status.as_ref().and_then(|s| core.session.transition_notes(s.index, s.id.as_ref()?, false).0).map(|t| json!({ "kind": format!("{:?}", t.kind), "into": t.incoming_id.text(), "reason": t.reason })),
+                "mix": mix,
+                "mixMs": status.as_ref().and_then(|s| s.mix_clock()).map_or(0, |(_, ms)| ms),
             });
             let already_sent = matches!((held, queue.since), (Some(held), Some(since)) if held >= since);
             let rows = (!already_sent).then(|| queue.rows_for(core, held, moves == Some(true)));
@@ -1031,6 +1035,24 @@ impl Nori {
             Ok(report)
         })
         .unwrap_or_else(|| Ok(crate::packed(&())))
+    }
+
+    /// The transition `now` named as `mix`, drawn from the plan the player holds: a `MixView`
+    /// (`nori_core::mix_view`), or null once there is none.
+    pub fn mix_screen(&self) -> Vec<u8> {
+        let view = self.with(|h| {
+            if h.guest || h.elsewhere().is_some() || !h.core.session.automixes() {
+                return None;
+            }
+            MixSource::read(h)?.screen(&h.core.session, None)?.mix
+        });
+        packed(&view.flatten())
+    }
+
+    /// Seeks to `position` (0 to 1) of the mix between queue entries `from` and `to`: whether both still
+    /// follow each other here. Nothing moves otherwise.
+    pub fn mix_seek(&self, from: f64, to: f64, position: f32) -> bool {
+        self.with(|h| h.core.session.automixes() && h.seek_mix(from as u64, to as u64, position).is_some()).unwrap_or(false)
     }
 
     /// Runs the engine and hands on what was said: ms until it wants to run again, -1 for when the page
@@ -1384,6 +1406,36 @@ impl Nori {
             None => Ok(false),
         }
     }
+}
+
+/// The pair of queue entries shown in the player. The transition clock runs at playback
+/// speed even while the tempo of either song changes.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MixHere {
+    from: u64,
+    to: u64,
+    start_ms: i64,
+    duration_ms: i64,
+    live: bool,
+    speed: f32,
+}
+
+fn mix_here(h: &Session, s: &nori_engine::Status) -> Option<MixHere> {
+    let session = &h.core.session;
+    if h.guest || s.waiting || (s.mix_out.is_none() && !s.mixing) || !session.automixes() {
+        return None;
+    }
+    let source = MixSource::from_status(s, session.rev())?;
+    let plan = source.summary(session)?;
+    Some(MixHere {
+        from: plan.from,
+        to: plan.to,
+        start_ms: plan.start_ms,
+        duration_ms: plan.duration_ms,
+        live: source.live_from.is_some(),
+        speed: s.speed,
+    })
 }
 
 /// Who waits for this browser to decide, as the page words it: the core's `JamCall`.

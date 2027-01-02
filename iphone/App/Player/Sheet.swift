@@ -110,7 +110,6 @@ struct PlayerLayer: View {
                     .allowsHitTesting(sheet.isOpen)
                     // Off rather than false while it is open: false would bring back what its parts hide, the cover's pictures.
                     .accessibilityHidden(true, isEnabled: !sheet.isOpen)
-                    .accessibilityAction(.escape) { sheet.close() }
             }
         }
         .onGeometryChange(for: CGSize.self) { p in CGSize(width: p.size.width + p.safeAreaInsets.leading + p.safeAreaInsets.trailing, height: p.size.height + p.safeAreaInsets.top + p.safeAreaInsets.bottom) } action: { sheet.screen = $0 }

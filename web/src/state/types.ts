@@ -147,7 +147,33 @@ export type Now = {
   asks: boolean;
   underruns: number;
   transition?: { kind: string; into: string; reason: string } | null;
+  /** The AutoMix transition heard here (`live`) or planned out of this song, between two queue entries. */
+  mix?: { live: boolean; from: number; to: number; startMs: number; durationMs: number; speed: number } | null;
+  /** Where the transition heard is, on its outgoing song's clock. */
+  mixMs: number;
 };
+
+/** One song's half of a transition (the core's `MixLane`). The curves are 0 to 255, evenly spaced over the mix. */
+export type MixLane = {
+  song: { title: string };
+  bpm: number;
+  analysis: { key: MixKey | null; shifted_key: MixKey | null } | null;
+  readings: { song_ms: number | null; gain_db: number | null }[];
+  source: number[];
+  wave: number[];
+  upper: number[];
+  volume: number[];
+  bass: number[];
+  /** 0 where no filter is on. */
+  filter: number[];
+  /** The part playing alone before or after the mix. */
+  solo: number[];
+};
+type MixKey = { note: string; camelot: string; tentative: boolean };
+export type MixMove = "Blend" | "Roll" | "Filter" | "RollFilter" | "BassSwap" | "Handoff" | "Echo" | "Reverb" | "Brake" | "Loop";
+export type MixCue = { at_ms: number; action: MixMove; end_ms: number; from_hz: number | null; to_hz: number | null };
+/** The plan the player holds for two queue entries, drawn (the core's `MixView`). */
+export type MixView = { outgoing: MixLane; incoming: MixLane; from_seq: number; to_seq: number; start_ms: number; duration_ms: number; cues: MixCue[]; beats_ms: number[] };
 
 // Field names as nori-model's serde has them.
 export type LyricLine = { start_ms: number; end_ms: number; text: string; translation?: string | null; background?: boolean; backing?: string; voice?: number };

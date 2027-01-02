@@ -343,6 +343,7 @@ class Say(private val r: Resources) {
     val noTransition = r.getString(R.string.mix_no_transition)
     val noWaveform = r.getString(R.string.mix_no_waveform)
     val seeMix = r.getString(R.string.mix_see)
+    val mixPlanned = r.getString(R.string.mix_planned)
     val fullMix = r.getString(R.string.mix_full)
     val zoomMix = r.getString(R.string.mix_zoom)
     val followMix = r.getString(R.string.mix_follow)

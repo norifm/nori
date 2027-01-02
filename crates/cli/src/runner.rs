@@ -1378,6 +1378,22 @@ impl Runner {
             }
             _ => {}
         }
+        let mix = &mut app.player_mix;
+        if here && app.full && app.effective.auto_mix.on() && (now.mixing || now.mix_out.is_some()) {
+            let source = nori_host::player::MixSource::read(s).filter(|src| src.summary(&app.shared).is_some());
+            if mix.open && (source != mix.source || mix.view.is_none()) {
+                mix.view = source.and_then(|src| src.screen(&app.shared, None)?.mix.map(Box::new));
+                mix.open = mix.view.is_some();
+            }
+            mix.source = source;
+            mix.position_ms = if mix.open && now.mixing {
+                s.engine.status_with(nori_engine::Status::mix_clock)
+                    .filter(|(index, _)| source.is_some_and(|src| src.live_from == Some(*index)))
+                    .map(|(_, ms)| ms)
+            } else { None };
+        } else {
+            *mix = Default::default();
+        }
         if app.lyrics_shown() {
             self.lyrics_step(app);
         }
@@ -1790,6 +1806,9 @@ impl Runner {
             (Cmd::Next, Some(s)) => s.next(),
             (Cmd::Previous, Some(s)) => s.previous(),
             (Cmd::Seek(ms), Some(s)) => s.seek(ms),
+            (Cmd::SeekMix { from, to, position }, Some(s)) => {
+                s.seek_mix(from, to, position);
+            }
             (Cmd::Volume(v), Some(s)) => {
                 s.set_volume(v);
                 // A guest's volume is this computer's, while the player shows the jam.

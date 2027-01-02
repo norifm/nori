@@ -44,6 +44,8 @@ type Control = "toggle" | "play_on" | "play_original" | "pause" | "jump" | "next
 class Player {
   now = $state.raw<Now | null>(null);
   anchor = $state.raw<Anchor>({ ms: 0, at: 0, pace: 0, until: 0, length: 0 });
+  /** The same for the transition heard, on its outgoing song's clock. */
+  mixAnchor = $state.raw<Anchor>({ ms: 0, at: 0, pace: 0, until: 0, length: 0 });
   /** What the lyrics view shows, the lyrics found among it, and the lit line and how much of it is sung. */
   lyrics = $state.raw<LyricsNow | null>(null);
   shown = $derived(this.lyrics?.state === "shown" ? this.lyrics : null);
@@ -99,7 +101,15 @@ class Player {
 
   /** Where the song is at `t` on the page's clock. */
   position(t = performance.now()): number {
-    const a = this.anchor;
+    return this.placeOn(this.anchor, t);
+  }
+
+  /** Where the transition heard is, on its outgoing song's clock. */
+  mixPosition(t = performance.now()): number {
+    return this.placeOn(this.mixAnchor, t);
+  }
+
+  private placeOn(a: Anchor, t: number): number {
     return Math.max(0, Math.min(a.ms + (Math.min(t, a.until) - a.at) * a.pace, a.length || Infinity));
   }
 
@@ -392,6 +402,20 @@ class Player {
     await this.control("seek", ms);
   }
 
+  /** Seeks to `position` (0 to 1) of the mix between queue entries `from` and `to`; false when they no
+   * longer follow each other. */
+  async seekMix(from: number, to: number, position: number): Promise<boolean> {
+    if (!rpc.player) return false;
+    try {
+      const moved = await ask("mix_seek", from, to, position);
+      await this.refresh();
+      return moved;
+    } catch (e) {
+      if (!(e instanceof rpc.Elsewhere)) ui.say(W.playbackFailed(e));
+      return false;
+    }
+  }
+
   /** Reads what plays; draws it again only when more than the position moved. Read while another profile
    * opened, it is no one's, and the next read draws. */
   readonly refresh = oneAtATime(() => this.read());
@@ -409,6 +433,14 @@ class Player {
     // The position as it runs on is kept unless it is off by more than a frame or two.
     const was = this.anchor;
     if (a.pace !== was.pace || a.until !== was.until || a.length !== was.length || Math.abs(this.position(t) - a.ms) > 40) this.anchor = a;
+    if (n?.mix?.live) {
+      // The mix clock follows playback speed, independent of the tempo of the song on screen.
+      const pace = running || fading ? n.mix.speed : 0;
+      const previous = this.mixAnchor;
+      if (!this.now?.mix?.live || pace !== previous.pace || until !== previous.until || Math.abs(this.mixPosition(t) - n.mixMs) > 40) {
+        this.mixAnchor = { ms: n.mixMs, at: t, pace, until, length: 0 };
+      }
+    }
     if (key === this.key) return;
     this.key = key;
     const [before, shown, cover] = [this.now?.id, this.now?.system, this.now?.song?.cover];
@@ -509,7 +541,7 @@ class Player {
     this.up = false;
     this.key = -1;
     const ms = this.position();
-    if (this.now && !this.now.device) this.now = { ...this.now, state: "Paused", playing: false, buffering: false };
+    if (this.now && !this.now.device) this.now = { ...this.now, state: "Paused", playing: false, buffering: false, mix: null };
     this.anchor = { ...this.anchor, ms, at: performance.now(), pace: 0 };
   }
 
@@ -591,7 +623,7 @@ class Player {
     addEventListener("keydown", (e) => {
       const t = e.target as HTMLElement;
       // Space and the rest are the shortcuts' (shortcuts.svelte.ts). A dialog over the player (a sheet, the lyrics' source) closes itself on Escape, and only it.
-      if (e.key === "Escape" && !t.closest?.("dialog") && ui.full) ui.full = false;
+      if (e.key === "Escape" && !t.closest?.("dialog") && ui.full) ui[ui.mix ? "mix" : "full"] = false;
     });
   }
 }

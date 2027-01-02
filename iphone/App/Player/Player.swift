@@ -2,20 +2,35 @@ import AVKit
 import SwiftUI
 
 /// The player: the cover from edge to edge melting into the page, the title with the seal and more, the seek
-/// bar, then lyrics, previous, play, next and queue, then where the sound goes. Lyrics and the queue take the
+/// bar, then lyrics, previous, play, next and queue, then where the sound goes. Lyrics, the queue and the mix take the
 /// cover's place, and the controls they share move between their places. While another device plays, it shows
 /// and controls that device's music; a jam guest's is the jam's.
 struct Player: View {
     let push: (Route) -> Void
 
-    enum Panel { case art, lyrics, queue }
-    @State private var panel = Panel.art
+    enum Panel { case art, lyrics, queue, mix }
+    /// The geometry reader must observe a panel loaded asynchronously even when playback is paused.
+    @Observable fileprivate final class Panels {
+        var current = Panel.art
+        var mix: MixPicture?
+    }
+
+    @State private var panels = Panels()
+    private var panel: Panel { panels.current }
     /// The panels shown now: the one left stays until the change is over.
     @State private var away = Mover(0)
     @State private var flying = false
     @State private var sheet: PageSheet?
     @State private var devices = false
     @State private var parts = Parts()
+    @State private var wantsMix = false
+
+    private var mixHere: Bool {
+        let now = Nori.shared.now
+        return now.device == nil && !now.jam && now.song?.station != true && Casts.shared.now == nil && Setting.value("autoMix") != "OFF"
+    }
+
+    private var transition: Now.Mix? { mixHere ? Nori.shared.now.mix : nil }
 
     /// How tall the controls are, as they were laid out.
     private struct Parts: Equatable {
@@ -44,7 +59,7 @@ struct Player: View {
             }
             .background { LoopDirector(art: panel == .art && !flying) }
             .onChange(of: place, initial: true) { deck.placed(place) }
-            .onChange(of: panel == .queue || wide, initial: true) { PlayerSheet.shared.fliesCover = !(panel == .queue || wide) }
+            .onChange(of: panel == .queue || panel == .mix || wide, initial: true) { _, hidden in PlayerSheet.shared.fliesCover = !hidden }
         }
         // A name typed in a sheet over the player leaves it where it is.
         .ignoresSafeArea(.keyboard)
@@ -56,8 +71,30 @@ struct Player: View {
         // Lyrics keep the screen on as long as they follow the music.
         .onChange(of: panel == .lyrics && PlayerSheet.shared.shown && (now.jam ? Nori.shared.jam?.playing ?? false : now.playing)) { _, on in Awake.shared.lyrics = on }
         .onChange(of: PanelAsked.shared.panel, initial: true) { _, asked in if let asked { PanelAsked.shared.panel = nil; show(asked) } }
-        .onChange(of: PlayerSheet.shared.shown) { _, on in if on { deck.seen() } else { deck.rest() } }
+        .onChange(of: PlayerSheet.shared.shown) { _, on in
+            if on { deck.seen() } else {
+                deck.rest()
+                wantsMix = false
+                if panel == .mix { show(.art) }
+            }
+        }
         .onChange(of: Nori.shared.returns) { if PlayerSheet.shared.shown { deck.seen() } }
+        .accessibilityAction(.escape) {
+            if panel == .mix { show(.art) } else { PlayerSheet.shared.close() }
+        }
+        .task(id: wantsMix ? transition : nil) {
+            guard wantsMix else { return }
+            if let plan = transition, let next = await MixPicture.load(plan) {
+                guard !Task.isCancelled, wantsMix, transition == plan else { return }
+                show(.mix, mix: next)
+            } else {
+                // A seek or skip can briefly leave the engine without a plan.
+                if panel == .mix, mixHere { try? await Task.sleep(for: .seconds(1)) }
+                guard !Task.isCancelled else { return }
+                wantsMix = false
+                if panel == .mix { show(.art) }
+            }
+        }
         // A station has no lyrics.
         .onChange(of: now.song?.station == true) { _, station in if station, panel == .lyrics { show(.art) } }
     }
@@ -85,13 +122,13 @@ struct Player: View {
     @ViewBuilder private func upright(_ song: Item, _ now: Now, _ place: SleevePlace, _ size: CGSize, _ safe: UIEdgeInsets) -> some View {
         let art = panel == .art, end = size.height - foot(safe)
         let free = max(0, spare(size, safe, place.rect.height))
-        // With the cover the spare room is shared out between them; under a panel they stand at the foot.
-        let output = end - parts.output - (art ? free * 0.25 / 0.37 : 0)
-        let transport = output - parts.transport - (art ? free * 0.10 / 0.37 : 0)
+        // The mix takes the cover’s place without moving the controls.
+        let output = end - parts.output - (art || panel == .mix ? free * 0.25 / 0.37 : 0)
+        let transport = output - parts.transport - (art || panel == .mix ? free * 0.10 / 0.37 : 0)
         let seek = transport - parts.seek, title = seek - parts.title
         let top = max(safe.top, 20) + 22, room = (panel == .lyrics ? seek : title) - top
 
-        Resting(place: place, away: away, flying: flying, dissolve: panel == .queue ? 0 : 1)
+        Resting(place: place, away: away, flying: flying, dissolve: panel == .queue || panel == .mix ? 0 : 1)
             .contentShape(Rectangle())
             .frame(width: size.width, height: size.height)
             .dragsSheet(art) { g, ended in
@@ -106,7 +143,11 @@ struct Player: View {
         if panel == .queue {
             QueuePanel(sheet: { sheet = $0 }, push: push, back: { show(.art) }).padding(.horizontal, QueuePanel.side).frame(width: size.width, height: max(1, room)).offset(y: top).transition(.opacity)
         }
-        // Lyrics and the queue scroll, so there only the strip above them puts the player away.
+        if panel == .mix, let picture = panels.mix {
+            MixPanel(picture: picture, back: { show(.art) }, height: max(1, room))
+                .frame(width: size.width, height: max(1, room)).offset(y: top).transition(.opacity)
+        }
+        // The panels scroll, so there only the strip above them puts the player away.
         if !art { Color.clear.frame(width: size.width, height: top + 4).contentShape(Rectangle()).dragsSheet() }
 
         titleRow(song).measured { parts.title = $0 }.dragsSheet(art).offset(y: title).opacity(panel == .lyrics ? 0 : 1).allowsHitTesting(panel != .lyrics).accessibilityHidden(panel == .lyrics)
@@ -141,13 +182,18 @@ struct Player: View {
 
     // MARK: sideways
 
-    /// On its side the cover, the lyrics or the queue stand on the left, the controls in a column beside them.
+    /// On its side the cover or a panel stands on the left, the controls in a column beside it.
     @ViewBuilder private func across(_ song: Item, _ now: Now, _ place: SleevePlace, _ size: CGSize, _ safe: UIEdgeInsets) -> some View {
         let at = place.rect.maxX - 28
         SwiftUI.Group {
             switch panel {
             case .art: SleeveRecords(place: place).frame(width: size.width, height: size.height, alignment: .topLeading)
             case .lyrics: LyricsPanel(song: song, back: { show(.art) }, more: { menu(song) }, headed: false).padding(.leading, safe.left).frame(width: at, height: size.height)
+            case .mix:
+                if let picture = panels.mix {
+                    MixPanel(picture: picture, back: { show(.art) }, height: size.height)
+                        .padding(.leading, safe.left).frame(width: at, height: size.height)
+                }
             case .queue: QueuePanel(sheet: { sheet = $0 }, push: push, back: { show(.art) }).padding(.horizontal, QueuePanel.side).padding(.leading, safe.left).padding(.top, 12).frame(width: at, height: size.height)
             }
         }
@@ -192,7 +238,13 @@ struct Player: View {
 
     private func tone(_ role: Look.Role) -> Color { (SleeveDeck.shared.look ?? Theme.shared.look)[role] }
 
-    private func seekBar(_ now: Now) -> some View { SeekBar(now: now, shown: PlayerSheet.shared.shown).padding(.horizontal, Self.gutter).padding(.vertical, 4) }
+    private func seekBar(_ now: Now) -> some View {
+        SeekBar(now: now, shown: PlayerSheet.shared.shown, mix: transition, mixOpen: panel == .mix && mixHere) {
+            if panel == .mix { show(.art) } else { wantsMix.toggle() }
+        }
+        .padding(.horizontal, Self.gutter).padding(.vertical, 4)
+        .zIndex(1)
+    }
 
     private func transports(_ now: Now) -> some View {
         // What a jam's guest may not use is left out; its play is its own listening.
@@ -270,13 +322,17 @@ struct Player: View {
 
     /// The panels dissolve into each other while the controls they share move. Between the cover and the lyrics
     /// one cover travels: the sleeve shrinks into the lyrics' small one and grows back out of it.
-    private func show(_ next: Panel) {
-        guard next != panel else { return }
+    private func show(_ next: Panel, mix: MixPicture? = nil) {
+        if next != .mix { wantsMix = false }
+        guard next != panel else { panels.mix = mix; return }
         let ms = Stage.shared.moveMs, flies = (panel == .art || next == .art) && (panel == .lyrics || next == .lyrics) && UIApplication.shared.window.map { $0.bounds.height > $0.bounds.width } ?? true
         let change: Animation? = Theme.shared.still ? nil : .timingCurve(0.4, 0, 0.2, 1, duration: ms / 1000)
         flying = flies && Theme.shared.moves
         if flies { away.glide(next == .lyrics ? 1 : 0, ms: ms, curve: [0.4, 0, 0.2, 1]) { flying = false } } else { away.snap(next == .lyrics ? 1 : 0) }
-        withAnimation(change) { panel = next }
+        withAnimation(change) {
+            panels.current = next
+            panels.mix = mix
+        }
     }
 
     private func menu(_ song: Item) {

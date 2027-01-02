@@ -142,6 +142,10 @@ impl State {
         self.made.iter().rev().find(|m| m.pair.is_some_and(|(from, _)| from == seq))
     }
 
+    fn mix_between(&self, from: u64, to: u64) -> Option<&Plan> {
+        self.out_of(from).filter(|m| m.pair == Some((from, to)))?.plan.as_ref()
+    }
+
     fn handed_for(&mut self, id: &ItemKey, seq: u64) -> Option<Plan> {
         let mut h = self.handed.take()?;
         if h.song != *id || h.entry.is_some_and(|s| s != seq) {
@@ -697,8 +701,14 @@ impl Planner {
 
     /// A screen needs the exact pair, even when both songs occur again later in the queue.
     pub fn mix_between(&self, from: u64, to: u64) -> Option<Plan> {
+        self.state.lock().mix_between(from, to).cloned()
+    }
+
+    /// A player badge needs the plan's times without copying its curves on each status update.
+    pub fn mix_times(&self, from: u64, to: u64) -> Option<(i64, i64)> {
         let state = self.state.lock();
-        state.out_of(from).filter(|m| m.pair == Some((from, to)))?.plan.clone()
+        let mix = &state.mix_between(from, to)?.mixer;
+        (mix.duration_ms > 0).then_some((mix.out_start_ms, mix.duration_ms))
     }
 
     /// Tells `told` after each plan made, from the thread that asked for it; None stops.

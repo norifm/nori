@@ -724,6 +724,10 @@ extension Now {
         fadingMs = d["fadingMs"] as? Int ?? 0
         pace = d["pace"] as? Double ?? 1
         mixing = d["mixing"] as? Bool ?? false
+        if let m = d["mix"] as? [String: Any], let from = m["from"] as? UInt64, let to = m["to"] as? UInt64,
+           let index = m["index"] as? Int, let start = m["start"] as? Int, let length = m["length"] as? Int {
+            mix = Mix(from: from, to: to, index: index, live: m["live"] as? Bool == true, start: start, length: length)
+        }
         if let m = d["mixMarks"] as? [Double], m.count == 2 { mixMarks = (m[0], m[1]) }
         repeatMode = d["repeat"] as? Int ?? 0
         shuffle = d["shuffle"] as? Bool ?? false

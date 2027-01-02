@@ -39,6 +39,9 @@ class PlayerViewModel(app: Application) : NoriViewModel(app) {
     val mixing: StateFlow<Boolean> = player.mixing
     /** The mixes in and out of the song, which the seek bar marks. */
     val mixMarks: StateFlow<dev.nori.music.playback.MixMarks> = player.mixMarks
+    /** AutoMix is on here. A crossfade marks the seek bar too, but has no mix to open from it. */
+    val autoMix: StateFlow<Boolean> = nori.settings.effective.map { it.autoMix != dev.nori.music.ffi.settings.AutoMixMode.OFF }
+        .distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), nori.settings.effective.value.autoMix != dev.nori.music.ffi.settings.AutoMixMode.OFF)
 
     private val _pluginStatus = kotlinx.coroutines.flow.MutableStateFlow<List<String>>(emptyList())
     /** The lines plugins say under the output row, as last asked. */

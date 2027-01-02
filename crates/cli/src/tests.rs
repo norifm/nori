@@ -1650,6 +1650,83 @@ fn full_player_shows_the_song_and_the_mix() {
 }
 
 #[test]
+fn full_player_mix_replaces_art_and_seeks_the_displayed_pair() {
+    use nori_host::player::MixSource;
+    let mut a = app();
+    let mut art = crate::art::Art::new(ratatui_image::picker::Picker::halfblocks());
+    let pixels = (0..4096).flat_map(|i| {
+        let (x, y) = (i % 64 - 32i32, i / 64 - 32);
+        if x * x + y * y < 16 * 16 { [242, 154, 109, 255] } else { [35, 29, (86 + y) as u8, 255] }
+    }).collect();
+    art.put("sky".into(), &std::sync::Arc::new(nori_covers::memory::Image { width: 64, height: 64, pixels }));
+    let first = Song { cover_art: Some("sky".into()), artist: "Violet Hours".into(), album: "Night Drive".into(), suffix: "flac".into(), ..song("a", "Satellite", 240) };
+    a.heard(Some(first.clone()));
+    a.now.position_ms = 102_000;
+    a.now.state = State::Paused;
+    key(&mut a, KeyCode::Char('P'));
+    let before = draw_with(&mut a, 60, 38, Some(&mut art));
+    assert!(!before.contains("∿"));
+    dump("before", &before);
+    key(&mut a, KeyCode::Char('W'));
+    assert!(!a.player_mix.open);
+
+    a.effective.auto_mix = nori_core::settings::AutoMixMode::Dj;
+    let (from, to) = (ItemKey::own("a"), ItemKey::own("b"));
+    a.shared.set(vec![from.clone(), to.clone(), from.clone()], Some(0), false, None);
+    a.shared.register(vec![first, song("b", "Daybreak", 180)]);
+    a.shared.window();
+    let (one, two, again) = a.shared.playlist(|list| (list.seqs()[0], list.seqs()[1], list.seqs()[2]));
+    let plan = nori_core::automix::plan::plan(None, None, 240_000, 180_000, &Default::default());
+    a.shared.planner.handed(&from, &to, &plan);
+    a.shared.planner.plan_for(&from, one).unwrap();
+    a.now.mix_out = Some(nori_engine::MixSpan { start_ms: plan.out_start_ms, length_ms: plan.duration_ms });
+    let source = MixSource { index: 0, seq: Some(one), revision: a.shared.rev(), span: a.now.mix_out, live_from: None };
+    assert!(source.summary(&a.shared).is_some());
+    assert!(MixSource { seq: Some(again), ..source }.summary(&a.shared).is_none());
+    a.transition = a.shared.transition_notes(Some(0), &from, false).0;
+    a.player_mix.source = Some(source);
+    draw(&mut a, 80, 24);
+    let without_art = hit_rect(&a, Hit::Button(Button::Mix));
+    let planned = draw_with(&mut a, 60, 38, Some(&mut art));
+    assert!(planned.contains("∿ Mix  W"), "{planned}");
+    dump("planned", &planned);
+    let button = hit_rect(&a, Hit::Button(Button::Mix));
+    click(&mut a, button.x, button.y);
+    assert!(a.player_mix.open);
+    let mut view = source.screen(&a.shared, None).unwrap().mix.unwrap();
+    // Supply two peak envelopes without decoding audio.
+    view.outgoing.bpm = 124;
+    view.incoming.bpm = 122;
+    view.outgoing.wave = (0..44).map(|i| ((160 + i * 31 % 96) * (44 - i) / 44) as u8).collect();
+    view.incoming.wave = view.outgoing.wave.iter().rev().copied().collect();
+    a.player_mix.view = Some(Box::new(view));
+    let compact = draw(&mut a, 80, 24);
+    assert_eq!(hit_rect(&a, Hit::Button(Button::Mix)), without_art, "without a cover the button must stay under the pointer");
+    assert!(compact.contains("Volume") && compact.contains("124 BPM"), "{compact}");
+    dump("no-art", &compact);
+    let open = draw_with(&mut a, 60, 38, Some(&mut art));
+    assert!(open.contains("Daybreak") && open.contains("124 BPM") && open.contains("◆") && open.contains("▶"), "{open}");
+    dump("open", &open);
+    a.now.mixing = true;
+    assert_eq!(hit_rect(&a, Hit::Button(Button::Mix)), button);
+    a.now.position_ms = plan.out_start_ms + plan.duration_ms / 3;
+    a.player_mix.position_ms = Some(a.now.position_ms);
+    let live = draw_with(&mut a, 60, 38, Some(&mut art));
+    assert!(live.contains("∿ Mixing") && live.contains("┃"), "{live}");
+    dump("live", &live);
+    let r = a.hits.iter().find(|(_, h)| matches!(h, Hit::MixGraph(_))).unwrap().0;
+    click(&mut a, r.x, r.y);
+    assert_eq!(a.cmds.last(), Some(&Cmd::SeekMix { from: one, to: two, position: 0.25 }));
+    key(&mut a, KeyCode::Esc);
+    assert!(a.full && !a.player_mix.open && a.player_mix.view.is_none());
+    key(&mut a, KeyCode::Char('W'));
+    assert!(a.player_mix.open);
+    key(&mut a, KeyCode::Char('W'));
+    key(&mut a, KeyCode::Esc);
+    assert!(!a.full);
+}
+
+#[test]
 fn lyrics_panel() {
     use nori_core::lyrics_follow::LyricsNow;
     use nori_core::{LyricLine, LyricWord, Lyrics};

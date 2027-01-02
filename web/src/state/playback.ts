@@ -59,7 +59,7 @@ export class PlaybackReads {
     if (!held && !Array.isArray(sent)) return;
     const queue = sent ? { request, revision, rows: Array.isArray(sent) ? sent : changed(held!.rows, sent) } : held!;
     this.queue = queue;
-    const status = { ...report, positionMs: 0, queue: queue.request };
+    const status = { ...report, positionMs: 0, mixMs: 0, queue: queue.request };
     if (!same(this.status, status)) {
       this.status = status;
       this.redraw++;

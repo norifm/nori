@@ -524,7 +524,8 @@ void nori_ios_home_row_move(int32_t from, int32_t to);
 /// Whether a song (1), album (2) or artist (3) shows starred (1), its record saying `listed`.
 int32_t nori_ios_starred(int32_t kind, const char *id, int32_t listed);
 
-/// What plays now, owned. NULL when nothing is open.
+/// What plays now, owned. NULL when nothing is open. `mix` names the local AutoMix plan
+/// {from, to, index, live, start, length} by queue sequences and outgoing index, or null.
 NoriValue *nori_ios_now(void);
 
 /// A decoded cover: straight RGBA, `len` bytes, valid until `owner` is given to nori_ios_cover_release.

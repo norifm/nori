@@ -20,6 +20,7 @@
   import Icon from "./Icon.svelte";
   import OutputButton from "./OutputButton.svelte";
   import Seek from "./Seek.svelte";
+  import MixSheet from "./MixSheet.svelte";
   import PaneView from "./PaneView.svelte";
   import PanelTabs from "./PanelTabs.svelte";
   import Volume from "./Volume.svelte";
@@ -36,6 +37,18 @@
     ui.full = false;
     ui.pane = null;
   };
+  // The transition planned or heard here, which the word under the seek bar opens over the player.
+  const plan = $derived(n && !n.device && !n.jam && !s.station && !player.held && !player.outputMissing ? n.mix : null);
+  const mixOpen = $derived(ui.mix && !!plan);
+  let word = $state<HTMLButtonElement>();
+  let back = $state<HTMLButtonElement>();
+  $effect(() => {
+    if (!plan) ui.mix = false;
+  });
+  // However it closes, the focus returns to the word, or to Back once no transition is left to name.
+  $effect(() => {
+    if (mixOpen) return () => (word ?? back)?.focus();
+  });
   /** A name's page, opened from the player: it takes the player's step in the history (`go`). */
   const leave = (e: MouseEvent, top: ItemPage, id: string) => {
     e.preventDefault();
@@ -72,11 +85,28 @@
   }
 </script>
 
+<!-- Between the times under the seek bar: the transition planned out of the song or heard, which opens it. -->
+{#snippet transition()}
+  {#if plan}
+    <button
+      class="mix"
+      class:live={plan.live}
+      bind:this={word}
+      aria-haspopup="dialog"
+      data-hint={W.seeMix}
+      in:fade={{ duration: still() ? 0 : motion.fadeMs }}
+      onclick={() => (ui.mix = true)}
+    ><Icon name="sine-wave" />{plan.live ? W.mixing : W.mix}</button>
+  {:else if ui.wide && n?.mixing && !n.mix}
+    <span class="mix">{W.autoMix}</span>
+  {/if}
+{/snippet}
+
 <div class="full tinted recolors" class:wide={ui.wide} class:paned={!!pane} class:queued={pane === "queue"} role="dialog" aria-modal="true" aria-label={s.title} id="full" style={look?.vars ?? worn.vars}>
   <!-- The next song's wash fades in over the last one's, as the desktop's two layers cross; the same
        cover's dyed on new paper crosses as the colors do. -->
   {#key look?.wash}{#if look?.wash}<canvas class="wash" use:paint={look.wash} transition:fade={{ duration: still() ? 0 : recolored ? RECOLOR_MS : 800 }} aria-hidden="true"></canvas>{/if}{/key}
-  <button class="close" aria-label={W.back} data-hint onclick={close}><Icon name="arrow-left" /></button>
+  <button class="close" bind:this={back} aria-label={W.back} data-hint onclick={close}><Icon name="arrow-left" /></button>
   {#if ui.wide}
     <section class="left">
       <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -91,7 +121,7 @@
       </div>
       <OutputButton named />
       {#if player.held}<button class="badge held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
-      <div class="seek"><Seek mixing={n?.mixing ? W.autoMix : ""} /></div>
+      <div class="seek"><Seek middle={transition} /></div>
       <div class="transport" class:local={!!remote.guestAudio}><Controls big /></div>
       {#if remote.guestAudio || remote.can("volume") || remote.adminSpeaker}
         <div class="volume" class:local={!!remote.guestAudio}>
@@ -136,7 +166,7 @@
         {#if !s.unsealed && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
         <button class="glyph" aria-label={W.more} data-hint onclick={(e) => void songMenu(s, beside(e), { inPlayer: true })}><Icon name="more-horiz" /></button>
       </div>
-      <Seek />
+      <Seek middle={transition} />
       <div class="pane-tabs">
         <button class="glyph quiet" class:on={pane === "lyrics"} aria-pressed={pane === "lyrics"} aria-label={W.lyrics} data-hint data-pane="lyrics" onclick={() => ui.show("lyrics")}><Icon name="quote-message" /></button>
         <Controls big ends={false} />
@@ -145,13 +175,14 @@
       <div class="badges">
         <OutputButton named />
         {#if n?.device && !n.jam}<Volume />{/if}
-        {#if n?.mixing}<span class="badge">{W.autoMix}</span>{/if}
+        {#if n?.mixing && !n.mix}<span class="badge">{W.autoMix}</span>{/if}
         {#if remote.adminSpeaker}<Volume speakerOnly />{:else if n?.jam}<span class="badge">{remote.guestAudio === "HostPaused" ? W.jamHostPaused : W.jam}</span>{/if}
         {#if player.held}<button class="badge held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
       </div>
     </section>
   {/if}
 </div>
+{#if ui.mix && plan}<MixSheet {plan} />{/if}
 
 <style>
   .full {
@@ -226,6 +257,36 @@
   }
   .art {
     position: relative;
+  }
+  /* A quiet word with a target around it, in the height the times have. */
+  .mix {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    font-weight: 600;
+    color: inherit;
+  }
+  span.mix {
+    letter-spacing: 1.4px;
+    text-transform: uppercase;
+  }
+  button.mix::before {
+    content: "";
+    position: absolute;
+    inset: 0 -14px -12px;
+  }
+  button.mix:not(.live):hover {
+    color: var(--ink);
+  }
+  .mix :global(.icon) {
+    width: 14px;
+    height: 14px;
+    transition: color var(--move-ms) ease-in-out;
+  }
+  button.mix.live {
+    color: var(--accent);
   }
   .title-row {
     display: flex;
@@ -305,6 +366,7 @@
     border-radius: 3px;
   }
   .seek :global(.times) {
+    height: 24px;
     padding-top: 4px;
     font-size: 10px;
   }

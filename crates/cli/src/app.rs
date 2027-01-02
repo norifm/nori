@@ -146,6 +146,7 @@ pub enum Cmd {
     Next,
     Previous,
     Seek(i64),
+    SeekMix { from: u64, to: u64, position: f32 },
     Volume(f32),
     Jump(usize),
     Remove(usize),
@@ -479,6 +480,7 @@ impl Cmd {
             Cmd::Next => "next".into(),
             Cmd::Previous => "previous".into(),
             Cmd::Seek(ms) => format!("seek {ms}"),
+            Cmd::SeekMix { position, .. } => format!("seek mix {position}"),
             Cmd::Volume(v) => format!("volume {v}"),
             Cmd::Jump(i) => format!("jump {i}"),
             Cmd::Shuffle(on) => format!("shuffle {on}"),
@@ -3098,6 +3100,7 @@ pub enum Hit {
     /// A list's whole area, for the wheel.
     List(ListRef),
     Seek,
+    MixGraph(Rect),
     Volume,
     Button(Button),
     SearchField,
@@ -3164,6 +3167,7 @@ pub enum Button {
     /// Opens the page of the device at this place of [`Devices::list`].
     DevicePage(usize),
     FollowLyrics,
+    Mix,
     Full,
     PlayAll,
     ShuffleAll,
@@ -3295,6 +3299,14 @@ impl std::ops::Deref for Queued {
 }
 
 #[derive(Default)]
+pub struct PlayerMix {
+    pub source: Option<nori_host::player::MixSource>,
+    pub open: bool,
+    pub view: Option<Box<nori_core::mix_view::MixView>>,
+    pub position_ms: Option<i64>,
+}
+
+#[derive(Default)]
 pub struct App {
     /// The queue session over the settings, which the screens read.
     pub shared: std::sync::Arc<nori_core::queue::Session>,
@@ -3368,6 +3380,7 @@ pub struct App {
     pub rules: ProfileRules,
     /// The songs left out of every mix.
     pub excluded: std::collections::HashSet<nori_core::ItemKey>,
+    pub player_mix: PlayerMix,
     /// The planned transition out of `song`.
     pub transition: Option<nori_core::automix::planner::TransitionNote>,
     /// The transition that brought `song` in, while still mixing.
@@ -4218,7 +4231,17 @@ impl App {
         }
     }
 
+    fn toggle_mix(&mut self) {
+        if self.full && self.player_mix.source.is_some() {
+            self.player_mix.open = !self.player_mix.open;
+            if !self.player_mix.open {
+                self.player_mix.view = None;
+            }
+        }
+    }
+
     fn close_full(&mut self) {
+        self.player_mix = PlayerMix::default();
         self.full = false;
         self.focus = Focus::Main;
         self.reveal_library();
@@ -4995,7 +5018,8 @@ impl App {
     pub fn clock_alone(&self, now: Instant) -> Option<[Rect; 3]> {
         let still = self.now.runs(now) && self.overlay.is_none() && self.drag.is_none();
         let sketching = self.shown.sketch.is_some() || self.shown.reveal.is_some();
-        self.shown.clock_at.filter(|_| still && !sketching && self.next_change(now).is_none_or(|at| at > now))
+        let moving_mix = self.player_mix.open && self.now.mixing;
+        self.shown.clock_at.filter(|_| still && !sketching && !moving_mix && self.next_change(now).is_none_or(|at| at > now))
     }
 
     /// When something other than the clock changes on its own.
@@ -6620,6 +6644,7 @@ impl App {
             Action::Panel(p) => self.set_panel(p),
             Action::Noise => self.noise_next(),
             Action::Full => self.toggle_full(),
+            Action::Mix => self.toggle_mix(),
             Action::Sort | Action::ReverseSort => self.sort_list(a),
             Action::Favorites if self.view == View::Stats && self.pages.is_empty() && !self.full => {
                 let all = nori_core::browse::StatsSource::ALL;
@@ -6861,7 +6886,9 @@ impl App {
     /// Back: out of the full player, then out of a page.
     fn back(&mut self) {
         if self.full {
-            if self.lyrics_sel.is_some() && self.panel == Panel::Lyrics {
+            if self.player_mix.open {
+                self.toggle_mix();
+            } else if self.lyrics_sel.is_some() && self.panel == Panel::Lyrics {
                 self.lyrics_sel = None;
             } else {
                 self.close_full();
@@ -8797,6 +8824,12 @@ impl App {
         match h {
             Hit::PlaylistTitle => self.playlist_menu(),
             Hit::Tab(view) => self.go(view),
+            Hit::MixGraph(area) => {
+                if let Some(view) = &self.player_mix.view {
+                    // Only the overlap (middle half of the shared timeline) is drawn here.
+                    self.cmds.push(Cmd::SeekMix { from: view.from_seq, to: view.to_seq, position: 0.25 + 0.5 * share(area, col) });
+                }
+            }
             Hit::Seek => self.drag = Some(Drag::Seek(share(self.seek_rect, col))),
             Hit::Volume => {
                 self.drag = Some(Drag::Volume);
@@ -8912,7 +8945,9 @@ impl App {
             Button::Panel(p) => self.set_panel(p),
             Button::DevicePage(i) => self.device_page_open(i),
             Button::FollowLyrics => self.lyrics_sel = None,
+            Button::Full if self.player_mix.open => self.toggle_mix(),
             Button::Full => self.toggle_full(),
+            Button::Mix => self.toggle_mix(),
             Button::PlayAll => self.play_all(false),
             Button::ShuffleAll => self.play_all(true),
             Button::Star => self.star_page(),

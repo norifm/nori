@@ -182,6 +182,11 @@ struct Now {
     var bits = 0
     var stamp = Date()
     var mixing = false
+    /// The local AutoMix plan, identified by both queue entries even when a song repeats.
+    struct Mix: Equatable {
+        let from: UInt64, to: UInt64, index: Int, live: Bool, start: Int, length: Int
+    }
+    var mix: Mix?
     /// The mixes on the seek bar, 0 to 1 along it: into the song until `into` (0: none), out of it from `out` (1: none).
     var mixMarks = (into: 0.0, out: 1.0)
     /// Waiting for bytes after a seek or open: the place stands still until sound is heard again.

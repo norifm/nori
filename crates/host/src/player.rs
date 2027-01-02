@@ -76,6 +76,56 @@ impl Playback {
     }
 }
 
+/// Identity of a local mix picture. The song taking over can already have
+/// its own next plan, so keep following the outgoing deck through the handoff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MixSource {
+    pub index: usize,
+    pub seq: Option<u64>,
+    pub revision: u64,
+    pub live_from: Option<usize>,
+    pub span: Option<MixSpan>,
+}
+
+/// The small part of a plan the player shows before opening the graph.
+pub struct MixSummary {
+    pub from: u64,
+    pub to: u64,
+    pub start_ms: i64,
+    pub duration_ms: i64,
+}
+
+impl MixSource {
+    pub fn read(session: &Handle) -> Option<Self> {
+        let revision = session.core.session.rev();
+        session.engine.status_with(|st| Self::from_status(st, revision))
+    }
+
+    pub fn from_status(st: &nori_engine::Status, revision: u64) -> Option<Self> {
+        Some(Self { index: st.index?, seq: st.seq, revision, live_from: st.mix_clock().map(|(i, _)| i), span: st.mix_out })
+    }
+
+    /// Reject a stale plan after a reorder or replacement, including when a song occurs twice.
+    pub fn summary(self, session: &nori_core::queue::Session) -> Option<MixSummary> {
+        let index = self.live_from.or_else(|| self.span.map(|_| self.index))?;
+        let (from, to) = session.playlist(|list| {
+            let current = *list.seqs().get(self.index)?;
+            if self.seq.is_some_and(|seq| seq != current) { return None; }
+            let from = *list.seqs().get(index)?;
+            let to = *list.seqs().get(list.next_of(index, list.repeat())?)?;
+            (current == from || current == to).then_some((from, to))
+        })?;
+        let (start_ms, duration_ms) = session.planner.mix_times(from, to)?;
+        Some(MixSummary { from, to, start_ms, duration_ms })
+    }
+
+    /// The queue may have changed since the player reported this entry.
+    pub fn screen(self, session: &nori_core::queue::Session, selected: Option<nori_core::ItemKey>) -> Option<nori_core::mix_view::MixScreen> {
+        session.mix_screen(self.index as u32, selected, self.span.is_some(), self.live_from.map(|i| i as u32))
+            .filter(|screen| self.seq.is_none_or(|seq| screen.seq == seq))
+    }
+}
+
 /// What the player shows playing, read at one moment.
 #[derive(Debug, Clone)]
 pub struct Now {
@@ -288,6 +338,22 @@ impl QueueShown {
 }
 
 impl Handle {
+    /// Revalidate the displayed pair at release. A drag can outlive a queue
+    /// edit or a switch to another device. Preserve the current pause state.
+    pub fn seek_mix(&self, from: u64, to: u64, position: f32) -> Option<nori_core::mix_view::MixSeek> {
+        if self.guest || self.elsewhere().is_some() { return None; }
+        let plan = MixSource::read(self)?.summary(&self.core.session)?;
+        if (from, to) != (plan.from, plan.to) { return None; }
+        let target = self.core.session.mix_seek(from, to, position)?;
+        let index = target.index as usize;
+        if self.engine.status_with(|st| st.index == Some(index)) {
+            self.seek(target.ms);
+        } else {
+            self.engine.go_to(index, target.ms);
+        }
+        Some(target)
+    }
+
     /// Whose playback the player shows.
     pub fn playback(&self) -> Playback {
         if self.guest {

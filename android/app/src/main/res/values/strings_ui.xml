@@ -186,6 +186,7 @@
     <string name="mix_no_transition">No transition planned</string>
     <string name="mix_no_waveform">Waveform unavailable</string>
     <string name="mix_see">See mix</string>
+    <string name="mix_planned">Mix</string>
     <string name="mix_bass">Bass</string>
     <string name="mix_full">Full mix</string>
     <string name="mix_zoom">Zoom in</string>

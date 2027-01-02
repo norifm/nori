@@ -176,6 +176,7 @@
     <string name="mix_no_transition">暂无过渡计划</string>
     <string name="mix_no_waveform">暂无波形</string>
     <string name="mix_see">查看混音</string>
+    <string name="mix_planned">混音</string>
     <string name="mix_bass">低音</string>
     <string name="mix_full">完整混音</string>
     <string name="mix_zoom">放大</string>

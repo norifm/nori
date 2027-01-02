@@ -179,6 +179,7 @@
     <string name="mix_no_transition">Sin transición prevista</string>
     <string name="mix_no_waveform">Forma de onda no disponible</string>
     <string name="mix_see">Ver mezcla</string>
+    <string name="mix_planned">Mix</string>
     <string name="mix_bass">Graves</string>
     <string name="mix_full">Mezcla completa</string>
     <string name="mix_zoom">Ampliar</string>

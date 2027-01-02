@@ -1678,6 +1678,68 @@ mod tests {
         assert_eq!(s.engine.status().index, Some(1));
     }
 
+    /// The button under the seek bar and its picture: planned, heard with the clock of the song it leaves, a
+    /// seek back into the first song, and gone with AutoMix.
+    #[test]
+    fn the_player_shows_the_mix_planned_then_heard() {
+        let _one = one_session();
+        hear_reports();
+        let dir = nori_testdir::TempDir::new("ios-mix");
+        let _close = Close;
+        let (unit, out, clock) = Unit::new();
+        super::start_on(dir.path(), profile(), Box::new(out), false, None, None, clock).unwrap();
+        let s = super::held().unwrap();
+        s.core.session.settings.update(|p| {
+            p.auto_fill = None;
+            p.third_party_lookups = false;
+            p.auto_mix = nori_core::settings::AutoMixMode::Dj;
+        });
+        let songs = ["a", "b"].map(|id| Song { duration: 40, album_id: Some(format!("al-{id}")), ..song(id) }).to_vec();
+        downloaded(&songs, 40);
+        let tone: Vec<i16> = (0..44_100).flat_map(|i| [((i as f64 * 0.06).sin() * 8_000.0) as i16; 2]).collect();
+        for song in &songs {
+            let mut a = nori_player::automix::analysis::Analyzer::new(44_100, 40_000);
+            for _ in 0..40 {
+                a.feed_interleaved(&tone, 2, |v: i16| v as f32 / 32_768.0);
+            }
+            let id = nori_core::Keyed::key(song);
+            let measured = s.core.analysis_measure(&id, a).unwrap().expect("measured");
+            s.core.analysis_read(&id, measured, &Default::default(), &Default::default()).unwrap().expect("stored");
+        }
+        let mix = || unsafe { crate::value::take(crate::pages::nori_ios_now()) }["mix"].clone();
+        let clock = || {
+            let (mut from, mut ms) = (-1, -1);
+            // SAFETY: both are on this stack.
+            (unsafe { crate::phone::mix::nori_ios_mix_clock(&mut from, &mut ms) } != 0).then_some((from, ms))
+        };
+        assert!(mix().is_null());
+        assert!(crate::phone::mix::nori_ios_mix_screen().is_null());
+        crate::pages::nori_ios_play_list(crate::pages::keep_list(82, songs, None), 0, 0);
+        unit.play_until("a mix planned", || mix()["live"] == false);
+        assert_eq!(clock(), None, "planned, not heard");
+        let shown = unsafe { crate::value::take(crate::phone::mix::nori_ios_mix_screen()) };
+        assert_eq!(shown["page"], "Preview");
+        let view = &shown["mix"];
+        assert_eq!((&view["from_seq"], &view["to_seq"]), (&mix()["from"], &mix()["to"]));
+        let (from, to, start) = (view["from_seq"].as_u64().unwrap(), view["to_seq"].as_u64().unwrap(), view["start_ms"].as_i64().unwrap());
+        assert!(view["outgoing"]["wave"].as_array().is_some_and(|w| !w.is_empty()) && view["cues"][0]["action"].is_string());
+
+        unit.play_until("the mix heard", || mix()["live"] == true && s.engine.status().index == Some(1));
+        assert!(clock().is_some_and(|(from, ms)| from == 0 && ms >= start), "the first song's clock after the second took over");
+        let live = unsafe { crate::value::take(crate::phone::mix::nori_ios_mix_screen()) };
+        assert_eq!(live["page"], "Live");
+        assert_eq!(live["mix"]["from_seq"], from);
+
+        let seek = crate::phone::mix::nori_ios_mix_seek;
+        assert_eq!((seek(from, to + 9, 0.1), seek(from, to, f32::NAN)), (-1, -1));
+        assert_eq!(seek(from, to, 0.125), 0, "back into the first song");
+        unit.play_until("the first song again", || s.engine.status().index == Some(0) && mix()["live"] == false);
+
+        s.core.session.settings.update(|p| p.auto_mix = nori_core::settings::AutoMixMode::Off);
+        assert!(mix().is_null(), "AutoMix is off");
+        assert_eq!(seek(from, to, 0.125), -1);
+    }
+
     #[test]
     fn a_late_shuffle_cannot_start_on_a_reopened_profile() {
         let _one = one_session();

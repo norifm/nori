@@ -210,6 +210,34 @@ export const W = localized({
   sharedPlaylists: "Shared playlists",
   favorite: "Favorite",
   autoMix: "AutoMix",
+  /** The transition planned or heard, drawn in the player (MixView.svelte). */
+  mix: "Mix",
+  mixing: "Mixing",
+  mixPreview: "Preview",
+  seeMix: "See mix",
+  followMix: "Follow mix",
+  fullMix: "Full mix",
+  zoomMix: "Zoom in",
+  mixBass: "Bass",
+  /** What a transition does at a cue, and in a line (the core's `MixMove`). */
+  mixMove: { Blend: "Blend in", Roll: "Roll", Filter: "Filter", RollFilter: "Roll & filter", BassSwap: "Bass swap", Handoff: "Handoff", Echo: "Echo", Reverb: "Reverb", Brake: "Brake", Loop: "Loop" },
+  mixMoveInfo: {
+    Blend: "The next song fades in.",
+    Roll: "The beat repeats in shorter slices.",
+    Filter: "The filter changes the tone.",
+    RollFilter: "The beat repeats as the filter sweeps.",
+    BassSwap: "The bass moves to the next song.",
+    Handoff: "The next song takes over.",
+    Echo: "The outgoing song echoes away.",
+    Reverb: "The sound trails off into reverb.",
+    Brake: "The outgoing song slows to a stop.",
+    Loop: "A section repeats to keep the beat.",
+  },
+  /** A place in a mix, to a tenth of a second: "0:07.4". */
+  mixTime: (ms: number) => {
+    const tenths = Math.floor((ms + 50) / 100);
+    return `${Math.floor(tenths / 600)}:${String(Math.floor(tenths / 10) % 60).padStart(2, "0")}.${tenths % 10}`;
+  },
   /** A song's album as the player names it, when it has none but a release to open. */
   single: "Single",
   empty: "Nothing here yet",

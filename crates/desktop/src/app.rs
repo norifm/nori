@@ -35,7 +35,7 @@ use nori_core::menus::PlaylistRefusal;
 use nori_core::sources::{PlaylistAt, PlaylistChange as PlaylistEditRequest, PlaylistChanged, PlaylistWrite};
 use nori_core::home::HomePlace;
 use nori_host::pages::{HomePart, PageAsk, PageGot, ShelfItems};
-use nori_host::player::{Playback, QueueShown};
+use nori_host::player::{MixSource, Playback, QueueShown};
 use crate::settings::{chore_name, Act, SourceMark, Target};
 use crate::song_rows::{self, Mark, Rows, SongRows, Songs};
 use crate::sung::Part;
@@ -43,7 +43,7 @@ use crate::words;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown, SignInWhy};
 use nori_core::providers::AfterAdding;
 
-use crate::{AppWindow, ArtistLink, CaptionBar, Card, CountedTab, Credits, Detail, DownloadLine, FilterChip, FilterChoice, FilterRow, FolderCrumb, FolderNode, FoundGroup, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
+use crate::{AppWindow, ArtistLink, CaptionBar, Card, CountedTab, Credits, Detail, DownloadLine, FilterChip, FilterChoice, FilterRow, FolderCrumb, FolderNode, FoundGroup, IdentityLine, LibraryTabs, LoginKind, LyricPiece, MixStatus, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
 
 /// The first of the song lists that are what the plugins found, one for each group in turn (`App::song`'s
 /// lists).
@@ -1288,15 +1288,6 @@ enum DownloadLocationChange {
     Applying { move_existing: bool },
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct MixSource {
-    index: usize,
-    seq: Option<u64>,
-    revision: u64,
-    live_from: Option<usize>,
-    span: Option<nori_engine::MixSpan>,
-}
-
 struct MixMeasured(Tx, u64);
 
 impl std::task::Wake for MixMeasured {
@@ -1509,6 +1500,8 @@ pub struct App {
     /// The song whose details are shown, for the plugins' lines that come after.
     details_song: Option<nori_core::ItemKey>,
     mix_request: u64,
+    /// Now Playing's word was pressed: the mix opens once its picture is drawn.
+    mix_asked: bool,
     mix_source: Option<MixSource>,
     mix_start: i64,
     mix_pair: Option<(u64, u64)>,
@@ -2119,7 +2112,6 @@ impl nori_mpris::Window for crate::compositor::Remote {
 fn fixed_words(ui: &AppWindow) {
     ui.set_greeting(crate::words::listen_now().into());
     ui.set_show_all_text(crate::words::show_all().into());
-    ui.set_mixing_label(crate::words::mixing().into());
     ui.set_first_run_words(words::first_run());
     ui.set_open_in_browser_text(tr("Open in browser").into());
     ui.set_copy_link_text(tr("Copy link").into());
@@ -2288,6 +2280,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             plugin_menus: Default::default(),
             details_song: None,
             mix_request: 0,
+            mix_asked: false,
             mix_source: None,
             mix_start: 0,
             mix_pair: None,
@@ -2905,6 +2898,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_seek, h, |a, f| a.seek(f));
     on!(ui.on_mix_scrub, h, |a, f| a.scrub_mix(f));
+    on!(ui.on_mix_asked, h, |a| a.ask_mix());
     on!(ui.on_set_volume, h, |a, v| a.set_volume(v));
     on!(ui.on_toggle_shuffle, h, |a| {
         let on = !a.ui().get_shuffle();
@@ -2962,6 +2956,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
         let full = a.ui().get_full_player();
         if full && !a.full_seen {
             a.ask_player_status();
+            a.show_mix_status(&a.ui());
         }
         a.full_seen = full;
     });
@@ -7182,13 +7177,8 @@ impl App {
                 ui.set_details(ModelRc::new(VecModel::from(details.collect::<Vec<_>>())));
                 ui.set_details_open(true);
                 self.details_song = Some(nori_core::Keyed::key(&one));
-                self.mix_source = None;
-                ui.set_mix_ready(false);
-                ui.set_mix_open(false);
-                ui.set_mix_length(0);
-                ui.set_mix_live(-1);
-                ui.set_mix_landing(-1.0);
-                self.mix_details();
+                self.mix_asked = false;
+                self.mix_afresh();
                 if self.plugins_fill(nori_plugins::Place::SongInfo) {
                     let (host, tx) = (self.plugin_host().clone(), self.tx.clone());
                     nori_host::spawn("nori-plugin-info", move || tx.send(Msg::SongInfo { song: one.id.clone(), groups: nori_core::transport::block_on(host.song_info(one, nori_words::language().into())) }));
@@ -7994,14 +7984,13 @@ impl App {
         let ui = self.ui();
         if !ui.get_mix_open() || ui.get_live() || !matches!(self.playback, Playback::Here) { return; }
         let (Some(s), Some((from, to))) = (&self.session, self.mix_pair) else { return };
-        let Some(target) = s.core.session.mix_seek(from, to, fraction) else { return };
-        let same = s.engine.status_with(|st| st.index == Some(target.index as usize));
+        let current = s.engine.status_with(|st| st.index);
+        let Some(target) = s.seek_mix(from, to, fraction) else { return };
+        let same = current == Some(target.index as usize);
         if !same || ui.get_mix_live() >= 0 { ui.set_mix_landing(fraction); }
         if same {
             position_shown(&ui, self.player.as_ref(), target.ms as i32);
-            self.seek_to(target.ms);
-        } else {
-            s.engine.go_to(target.index as usize, target.ms);
+            self.lyrics_step(true);
         }
     }
 
@@ -8071,26 +8060,66 @@ impl App {
         self.mark_playing();
     }
 
+    /// A plain crossfade also marks the seek bar. Only a plan for these queue entries has a graph.
+    fn show_mix_status(&self, ui: &AppWindow) {
+        if !ui.get_full_player() { return; }
+        let Some(s) = &self.session else { return };
+        let live = ui.get_mixing();
+        let local = matches!(self.playback, Playback::Here);
+        let status = if !local {
+            if live { MixStatus::Remote } else { MixStatus::None }
+        } else if !live && ui.get_mix_out() >= 1. || !s.core.session.automixes() {
+            MixStatus::None
+        } else if MixSource::read(s).and_then(|src| src.summary(&s.core.session)).is_some() {
+            if live { MixStatus::Live } else { MixStatus::Planned }
+        } else {
+            MixStatus::None
+        };
+        ui.set_mix_status(status);
+    }
+
+    /// Opens See mix straight from Now Playing, without Details before or after it.
+    fn ask_mix(&mut self) {
+        let ui = self.ui();
+        if !matches!(ui.get_mix_status(), MixStatus::Planned | MixStatus::Live) || ui.get_dialog_open() { return; }
+        self.details_song = None;
+        self.mix_asked = true;
+        self.mix_afresh();
+        // Nothing to draw: a later pair must not open it by itself.
+        self.mix_asked &= self.mix_source.is_some();
+    }
+
+    /// Reads the picture anew for the sheet opening on it.
+    fn mix_afresh(&mut self) {
+        let ui = self.ui();
+        self.mix_source = None;
+        ui.set_mix_ready(false);
+        ui.set_mix_open(false);
+        ui.set_mix_length(0);
+        ui.set_mix_live(-1);
+        ui.set_mix_landing(-1.0);
+        self.mix_details();
+    }
+
     /// Rebuild only when the local pair or its plan changes. Ignore a late
     /// result after the sheet has opened on a different song.
     fn mix_details(&mut self) {
         let ui = self.ui();
-        if !ui.get_details_open() { return; }
+        if !self.mix_wanted(&ui) { return; }
         let source = self.mix_now(&ui);
         if source == self.mix_source { return; }
         self.mix_source = source;
         self.mix_request += 1;
         ui.set_mix_ready(false);
         let (Some(source), Some(s)) = (source, &self.session) else {
+            self.mix_asked = false;
             if ui.get_mix_open() { ui.set_details_open(false); }
             return;
         };
         let selected = if ui.get_mix_open() { None } else { self.details_song.clone() };
         let (session, request, tx) = (s.core.session.clone(), self.mix_request, self.tx.clone());
         nori_host::spawn("nori-mix-picture", move || {
-            let picture = session.mix_screen(source.index as u32, selected, source.span.is_some(), source.live_from.map(|i| i as u32))
-                .filter(|screen| source.seq.is_none_or(|seq| screen.seq == seq))
-                .map(crate::mix_view::Picture::draw).map(Box::new);
+            let picture = source.screen(&session, selected).map(crate::mix_view::Picture::draw).map(Box::new);
             let missing = picture.as_ref().filter(|p| p.screen.waveform.is_empty()).map(|p| p.screen.seq);
             tx.send(Msg::MixPicture { request, picture });
             if let Some(seq) = missing {
@@ -8104,13 +8133,15 @@ impl App {
         });
     }
 
+    /// A mix picture is asked for: by Details, or by Now Playing's word.
+    fn mix_wanted(&self, ui: &AppWindow) -> bool {
+        ui.get_details_open() || self.mix_asked
+    }
+
     /// The pair and plan heard now; None while another device or a jam plays.
     fn mix_now(&self, ui: &AppWindow) -> Option<MixSource> {
         let s = self.session.as_ref().filter(|_| matches!(self.playback, Playback::Here) && !ui.get_live())?;
-        let revision = s.core.session.rev();
-        s.engine.status_with(|st| Some(MixSource {
-            index: st.index?, seq: st.seq, revision, live_from: st.mix_clock().map(|(i, _)| i), span: st.mix_out,
-        }))
+        MixSource::read(s)
     }
 
     fn mix_cursor(&self, ui: &AppWindow) {
@@ -10000,18 +10031,19 @@ impl App {
                 self.say(&words::plugin_refused(&e), true);
             }
             Msg::MixMeasured(request) => {
-                if request == self.mix_request && self.ui().get_details_open() {
+                if request == self.mix_request && self.mix_wanted(&self.ui()) {
                     self.mix_source = None;
                     self.mix_details();
                 }
             }
             Msg::MixPicture { request, picture } => {
                 let ui = self.ui();
-                if request != self.mix_request || self.mix_source.is_none() || !ui.get_details_open() { return; }
+                if request != self.mix_request || self.mix_source.is_none() || !self.mix_wanted(&ui) { return; }
+                let asked = std::mem::take(&mut self.mix_asked);
                 if let Some(picture) = picture {
                     self.mix_pair = picture.screen.mix.as_ref().map(|m| (m.from_seq, m.to_seq));
                     self.mix_start = picture.screen.mix.as_ref().map_or(0, |m| m.start_ms);
-                    picture.show(&ui);
+                    if asked { picture.open(&ui); } else { picture.show(&ui); }
                     self.mix_cursor(&ui);
                 } else if ui.get_mix_open() {
                     ui.set_details_open(false);
@@ -11010,6 +11042,7 @@ impl App {
             }
         }
         self.queue_settings_shown();
+        self.show_mix_status(&ui);
         self.library_waits_changed();
         self.devices_shown();
         let today = crate::look::Today::now();
@@ -12512,6 +12545,7 @@ impl App {
         let marks = now.mix_marks();
         ui.set_mix_in(marks.into);
         ui.set_mix_out(marks.out);
+        self.show_mix_status(&ui);
         if self.shows() == View::Page {
             self.hero_shown();
         }
@@ -12578,7 +12612,7 @@ impl App {
         // A mirror can show Play while its stream is still opening. Both the
         // seek bar and lyrics wait for the first advancing clock.
         self.pace = now.pace;
-        if ui.get_details_open() {
+        if self.mix_wanted(&ui) {
             self.mix_details();
             self.mix_cursor(&ui);
         }
@@ -19757,7 +19791,6 @@ pub(crate) mod tests {
     #[test]
     fn mixing_is_only_visible_in_fullscreen() {
         let ui = testing_window();
-        ui.set_mixing_label(words::mixing().into());
         // Home's For you is read: no placeholder shimmers behind the player.
         ui.set_picks_loaded(true);
         ui.set_has_song(true);
@@ -19769,12 +19802,12 @@ pub(crate) mod tests {
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
             slint::platform::update_timers_and_animations();
             let before = ui.window().take_snapshot().unwrap();
-            ui.set_mixing(true);
+            ui.set_mix_status(MixStatus::Live);
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
             slint::platform::update_timers_and_animations();
             let during = ui.window().take_snapshot().unwrap();
             assert_eq!(before.as_slice() != during.as_slice(), full, "mixing is shown below the fullscreen seek bar");
-            ui.set_mixing(false);
+            ui.set_mix_status(MixStatus::None);
             i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
             slint::platform::update_timers_and_animations();
             let after = ui.window().take_snapshot().unwrap();
@@ -19900,7 +19933,6 @@ pub(crate) mod tests {
         let ui = testing_window();
         ui.set_picks_loaded(true);
         ui.set_show_all_text(words::show_all().into());
-        ui.set_mixing_label(words::mixing().into());
         let shelf = cards((0..100).map(|i| Card { id: i.to_string().into(), art: i.to_string().into(), ..Default::default() }));
         ui.set_shelf_cards(shelf.clone());
         ui.set_shelves(ModelRc::new(VecModel::from(vec![Shelf { title: "Recently played".into(), loaded: true, cards: shelf, ..Default::default() }])));
@@ -21642,6 +21674,201 @@ pub(crate) mod tests {
         assert_eq!(seeks.borrow().len(), 2);
         click("Close");
         assert!(!ui.get_details_open());
+    }
+
+    /// Now Playing on a made-up pair: drawn covers, no engine and no sound.
+    fn mix_stage(ui: &AppWindow) -> nori_core::mix_view::MixScreen {
+        use nori_core::mix_view::{MixAnalysis, MixCue, MixKey, MixLane, MixMove, MixPage, MixReading, MixScreen, MixView};
+        ui.on_art(|id, _, _| {
+            let warm = id == "a";
+            let mut art = SharedPixelBuffer::<Rgba8Pixel>::new(460, 460);
+            for (i, p) in art.make_mut_slice().iter_mut().enumerate() {
+                let (x, y) = ((i % 460) as i32, (i / 460) as i32);
+                let ring = ((x - 230).pow(2) + (y - 250).pow(2)).isqrt() / 34 % 2 == 0;
+                let (r, g, b) = if warm { (196 - y / 6, 92 + x / 9, 84) } else { (52, 120 + x / 9, 158 - y / 9) };
+                let lift = if ring { 18 } else { 0 };
+                *p = Rgba8Pixel { r: (r + lift) as u8, g: (g + lift) as u8, b: (b + lift) as u8, a: 255 };
+            }
+            Image::from_rgba8(art)
+        });
+        ui.set_picks_loaded(true);
+        ui.set_has_song(true);
+        ui.set_playing(true);
+        ui.set_now_art("a".into());
+        ui.set_now_title("Glass Harbour".into());
+        ui.set_now_artist("Alpha Waves".into());
+        ui.set_now_album("Tidal Rooms".into());
+        ui.set_duration_ms(194_000);
+        ui.set_mix_out(180. / 194.);
+        ui.set_lyrics_lines(ModelRc::new(VecModel::from((1..8).map(|i| crate::SungLine { text: format!("Placeholder line {i}").into(), ..Default::default() }).collect::<Vec<_>>())));
+        let wave = |seed: usize, level: fn(f32) -> f32| (0..384).map(|i| (level(i as f32 / 383.) * (120 + (i * seed) % 130) as f32) as u8).collect::<Vec<u8>>();
+        let lane = |id: &str, title: &str, artist: &str, bpm: i32, note: &str, camelot: &str, seed: usize, level: fn(f32) -> f32| MixLane {
+            song: Song { id: id.into(), title: title.into(), artist: artist.into(), cover_art: Some(id.into()), ..Default::default() }.into(),
+            bpm,
+            analysis: Some(MixAnalysis {
+                key: Some(MixKey { note: note.into(), camelot: camelot.into(), confidence: 92, tentative: false }),
+                bpm: Some(bpm as f64), lufs: Some(-11.5), ..Default::default()
+            }),
+            readings: (0..=14).map(|i| MixReading { song_ms: Some(if id == "a" { 180_000 } else { 0 } + i * 1000), gain_db: Some(-i) }).collect(),
+            source: wave(seed, |_| 1.), wave: wave(seed, level), upper: wave(seed + 6, level).iter().map(|v| v / 2).collect(),
+            volume: (0..384).map(|i| (level(i as f32 / 383.) * 255.) as u8).collect(),
+            bass: (0..384).map(|i| if (i < 192) == (id == "a") { 230 } else { 20 }).collect(), filter: vec![], solo: wave(seed, |_| 1.),
+        };
+        let cue = |at_ms, end_ms, action| MixCue { at_ms, action, end_ms, from_hz: None, to_hz: None };
+        let view = MixView {
+            outgoing: lane("a", "Glass Harbour", "Alpha Waves", 120, "Am", "8A", 771, |t| 1. - t),
+            incoming: lane("b", "Night Ferry", "Beta Coast", 122, "Em", "9A", 613, |t| t),
+            from_index: 0, from_seq: 1, to_seq: 2, start_ms: 180_000, duration_ms: 14_000, beats_ms: (0..28).map(|i| i * 500).collect(),
+            cues: vec![cue(0, 7_000, MixMove::Blend), cue(7_000, 7_000, MixMove::BassSwap), cue(11_000, 11_000, MixMove::Handoff)],
+        };
+        MixScreen { song: view.outgoing.song.clone(), seq: 1, page: MixPage::Preview, analysis: view.outgoing.analysis.clone(), waveform: vec![128; 1024], mix: Some(view) }
+    }
+
+    #[test]
+    fn now_playings_mix_opens_the_dialog_and_leaves_no_details_behind() {
+        use i_slint_backend_testing::ElementHandle;
+        use nori_core::mix_view::MixPage::{Live, Preview};
+        let ui = testing_window();
+        let screen = mix_stage(&ui);
+        // What the last Track Info left: it must not show through.
+        ui.set_details(ModelRc::new(VecModel::from(vec![Detail { label: "Bit depth".into(), value: "24 bit".into(), ..Default::default() }])));
+        let asked = Rc::new(std::cell::Cell::new(0));
+        let count = asked.clone();
+        ui.on_mix_asked(move || count.set(count.get() + 1));
+        let scrubs = Rc::new(RefCell::new(Vec::new()));
+        let sent = scrubs.clone();
+        ui.on_mix_scrub(move |f| sent.borrow_mut().push(f));
+        ui.set_full_player(true);
+        ui.set_full_panel(Panel::Lyrics);
+        ui.show().unwrap();
+        let find = |name| ElementHandle::find_by_accessible_label(&ui, name).last();
+        let click = |name| click_middle(&ui, &find(name).unwrap_or_else(|| panic!("missing {name}")));
+        let details = || find("Bit depth").is_some() || find("See mix").is_some();
+        let picture = |page| {
+            let mut screen = screen.clone();
+            screen.page = page;
+            crate::mix_view::Picture::draw(screen)
+        };
+        // As the app answers, once the picture is read.
+        let enter = |name, page| {
+            let times = asked.get();
+            click(name);
+            assert_eq!(asked.get(), times + 1);
+            assert!(!ui.get_dialog_open() && !details(), "nothing opens before the picture is there");
+            picture(page).open(&ui);
+            settled(&ui);
+            assert!(ui.get_mix_open() && ui.get_dialog_open() && find("Playback").is_some() && !details());
+            assert!(!ui.get_mix_analysis(), "it opens on the mix");
+        };
+        let left = |how: &str| {
+            settled(&ui);
+            assert!(!ui.get_dialog_open() && !ui.get_details_open() && !ui.get_mix_open() && !details(), "{how} leaves no sheet");
+            assert!(find("Playback").is_none() && ui.get_full_player(), "{how} returns to Now Playing");
+            assert_eq!((ui.get_mix_picture().size().width, ui.get_full_panel()), (0, Panel::Lyrics));
+        };
+        let escape = || ui.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
+        for (w, h, size) in [(1280, 820, "wide"), (700, 820, "narrow"), (1000, 620, "short")] {
+            ui.window().set_size(slint::PhysicalSize::new(w, h));
+            ui.set_position_ms(110_000);
+            ui.set_display_position_ms(110_000);
+            ui.set_mix_live(-1);
+            settled(&ui);
+            assert!(find("Mix").is_none() && find("Mixing").is_none(), "nothing without a plan");
+            ui.set_mix_status(MixStatus::Planned);
+            // Compare like for like, without the last click's hover.
+            let rest = || {
+                ui.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(2., h as f32 - 2.) });
+                settled(&ui)
+            };
+            let player = rest();
+            shot(&ui, &format!("planned-{size}"));
+
+            enter("Mix", Preview);
+            shot(&ui, &format!("open-planned-{size}"));
+            click("Playback");
+            assert!((scrubs.borrow_mut().pop().unwrap() - 0.5_f32).abs() < 0.01, "the graph seeks");
+            click("Close");
+            left("Close");
+            let after = rest();
+            shot(&ui, &format!("closed-{size}"));
+            assert!(after.as_slice() == player.as_slice(), "the player is as it was at {size}");
+
+            ui.set_mix_status(MixStatus::Live);
+            ui.set_position_ms(184_000);
+            ui.set_display_position_ms(184_000);
+            rest();
+            shot(&ui, &format!("live-{size}"));
+            enter("Mixing", Live);
+            ui.set_mix_live(4_000);
+            settled(&ui);
+            shot(&ui, &format!("open-live-{size}"));
+            click("Bass swap");
+            assert!(find("Follow mix").is_some() && scrubs.borrow().is_empty(), "a move only inspects");
+            shot(&ui, &format!("inspect-{size}"));
+            escape();
+            left("Escape");
+
+            enter("Mixing", Live);
+            assert!(find("Follow mix").is_none(), "it opens afresh");
+            ui.invoke_back_step();
+            left("Back");
+
+            enter("Mixing", Live);
+            press(ui.window(), 4., h as f32 - 4., slint::platform::PointerEventButton::Left);
+            left("A press beside it");
+            ui.set_mix_status(MixStatus::None);
+            settled(&ui);
+        }
+        ui.window().set_size(slint::PhysicalSize::new(1280, 820));
+
+        // Track Info keeps its own way in, before and after the direct one.
+        ui.set_details_open(true);
+        picture(Preview).show(&ui);
+        settled(&ui);
+        assert!(details() && !ui.get_mix_open() && find("Playback").is_none());
+        shot(&ui, "track-info");
+        click("See mix");
+        assert!(ui.get_mix_open() && find("Playback").is_some());
+        shot(&ui, "track-info-see-mix");
+        click("Close");
+        left("Close");
+        ui.set_details_open(true);
+        settled(&ui);
+        assert!(find("Bit depth").is_some() && !ui.get_mix_open(), "Track Info opens on its facts");
+        escape();
+        settled(&ui);
+
+        // A picture that comes too late opens nothing: the player was left, the plan went, or another dialog opened.
+        let late = |picture: crate::mix_view::Picture| { picture.open(&ui); settled(&ui); assert!(!ui.get_mix_open() && !ui.get_details_open()); };
+        ui.set_full_player(false);
+        late(picture(Live));
+        ui.set_full_player(true);
+        let mut alone = screen.clone();
+        alone.mix = None;
+        late(crate::mix_view::Picture::draw(alone));
+        ui.set_shortcuts_open(true);
+        late(picture(Live));
+        ui.set_shortcuts_open(false);
+
+        // The mix another device plays has no picture here.
+        ui.set_mix_status(MixStatus::Remote);
+        settled(&ui);
+        assert_eq!(find("Mixing").unwrap().accessible_role(), Some(i_slint_backend_testing::AccessibleRole::Text));
+        let times = asked.get();
+        click("Mixing");
+        assert_eq!(asked.get(), times);
+        shot(&ui, "remote");
+
+        // Loading and errors are said in its place.
+        ui.set_mix_status(MixStatus::Planned);
+        ui.set_buffering(true);
+        settled(&ui);
+        assert!(find("Mix").is_none());
+        ui.set_buffering(false);
+        ui.set_note_error(true);
+        ui.set_note("Waiting for server".into());
+        settled(&ui);
+        assert!(find("Mix").is_none());
     }
 
     /// Saves the window as `name`.raw (its size, then RGBA) under NORI_DESKTOP_SHOTS, when set.
