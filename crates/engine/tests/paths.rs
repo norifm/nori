@@ -180,7 +180,7 @@ impl Read for Breaks {
 struct Songs(Arc<Server>, Vec<(String, String, i64)>, Vec<(String, String, i32)>);
 
 impl Library for Songs {
-    fn request_resume(&self, _: &ItemKey, request: impl FnOnce() -> nori_player::pipeline::Resume) {
+    fn request_resume(&self, _: &ItemKey, request: &mut dyn FnMut() -> nori_player::pipeline::Resume) {
         if let Some(ms) = self.0.resume_ms {
             request().answer(Some(ms));
         }

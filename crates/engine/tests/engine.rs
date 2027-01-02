@@ -369,7 +369,7 @@ struct Songs {
 }
 
 impl Library for Songs {
-    fn request_resume(&self, _: &ItemKey, request: impl FnOnce() -> nori_player::pipeline::Resume) {
+    fn request_resume(&self, _: &ItemKey, request: &mut dyn FnMut() -> nori_player::pipeline::Resume) {
         if let Some(ms) = *self.server.resume.lock() {
             request().answer(Some(ms));
         }

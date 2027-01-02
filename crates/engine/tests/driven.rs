@@ -78,7 +78,7 @@ fn a_driven_engine_plays_songs_as_their_bytes_come() {
     let queue = SharedQueue::default();
     queue.0.lock().set(vec![ItemKey::own("a"), ItemKey::own("b")], Some(0), false, 0);
     let (clock, card, bytes) = (Virtual::default(), Card::new(), Arc::new(Pushes::default()));
-    let (engine, mut driven) = Engine::driven(Songs { bytes: bytes.clone() }, sim::App::new(), queue, Box::new(card.clone()), Config::default(), clock.clone(), || {}, |_| {});
+    let (engine, mut driven) = Engine::driven(Songs { bytes: bytes.clone() }, sim::App::new(), queue, Box::new(card.clone()), Config::default(), clock.clone(), || {}, drop);
     engine.play_at(0, 0);
     let mut fills = Vec::new();
     let mut turns = 0;
@@ -145,7 +145,7 @@ fn a_press_shows_in_the_status_before_the_engine_takes_it() {
     let queue = SharedQueue::default();
     queue.0.lock().set(vec![ItemKey::own("a"), ItemKey::own("b")], Some(0), false, 0);
     let (clock, card, bytes) = (Virtual::default(), Card::new(), Arc::new(Pushes::default()));
-    let (engine, mut driven) = Engine::driven(Songs { bytes }, sim::App::new(), queue, Box::new(card), Config::default(), clock, || {}, |_| {});
+    let (engine, mut driven) = Engine::driven(Songs { bytes }, sim::App::new(), queue, Box::new(card), Config::default(), clock, || {}, drop);
     let shown = |e: &Engine| e.status_with(|s| (s.state, s.index, s.position_ms));
     engine.play_at(1, 2_000);
     assert_eq!(shown(&engine), (State::Playing, Some(1), 2_000), "played");
@@ -171,7 +171,7 @@ fn played_and_moved_at_once_after_a_faded_pause_is_heard() {
     let queue = SharedQueue::default();
     queue.0.lock().set(vec![ItemKey::own("a")], Some(0), false, 0);
     let (clock, card, bytes) = (Virtual::default(), Card::new(), Arc::new(Pushes::default()));
-    let (engine, mut driven) = Engine::driven(Songs { bytes: bytes.clone() }, sim::App::new(), queue, Box::new(card.clone()), Config::default(), clock.clone(), || {}, |_| {});
+    let (engine, mut driven) = Engine::driven(Songs { bytes: bytes.clone() }, sim::App::new(), queue, Box::new(card.clone()), Config::default(), clock.clone(), || {}, drop);
     let mut fills = Vec::new();
     let mut drive = |ms: i64| {
         let end = clock.now_ns() + ms * 1_000_000;
@@ -217,7 +217,7 @@ fn only_a_newer_next_can_skip_after_an_interruption() {
         session.set(vec![ItemKey::own("last")], Some(0), false, None);
         let queue = nori_engine::core::CoreQueue(session.clone());
         let songs = Songs { bytes: Arc::default() };
-        let (engine, mut driven) = Engine::driven(songs, sim::App::new(), queue, Box::new(Card::new()), Config::default(), Virtual::default(), || {}, |_| {});
+        let (engine, mut driven) = Engine::driven(songs, sim::App::new(), queue, Box::new(Card::new()), Config::default(), Virtual::default(), || {}, drop);
         engine.play_at(0, 0);
         driven.turn();
         if matches!(action, "call" | "loss" | "duck") {

@@ -163,7 +163,7 @@ pub type Events = Box<dyn FnMut(Event) + Send>;
 /// The engine of [`Session::open_driven`], turned by its caller, and the songs measured as they arrive
 /// on its turns.
 pub struct Driven {
-    engine: nori_engine::Driven<CoreLibrary, CoreApp, CoreQueue, Events, nori_engine::Monotonic>,
+    engine: nori_engine::Driven<CoreApp, CoreQueue, Events, nori_engine::Monotonic>,
     player: Arc<Engine>,
     analyses: Arc<Analyses>,
     /// Analyses stored as songs came ([`Analyses::news`]), as last seen: a new one replans the transition.

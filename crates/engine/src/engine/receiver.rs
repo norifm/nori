@@ -399,7 +399,7 @@ impl Playout {
     }
 }
 
-impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E, C> {
+impl<A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<A, Q, E, C> {
     pub(super) fn receiver_command(&mut self, command: Command, now: i64) {
         let listening = self.receiver.as_mut().expect("attached");
         let playing = listening.snapshot.state == State::Playing;

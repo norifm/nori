@@ -214,7 +214,7 @@ fn a_passage_belongs_to_the_copy_it_was_made_from() {
     assert!(until("it was never done", || p.done()));
     let _stream = songs.open(&id, 0, Default::default()).unwrap_or_else(|(_, why)| panic!("{why}"));
     assert_eq!(p.done(), Some(true), "the same stream");
-    songs.library.0 = From::File(path);
+    songs.library = Box::new(Songs(From::File(path)));
     assert!(!songs.apart(&id, &Passage::new((1_000, 2_000))));
     let _file = songs.open(&id, 0, Default::default()).unwrap_or_else(|(_, why)| panic!("{why}"));
     assert_eq!(p.done(), Some(false));
