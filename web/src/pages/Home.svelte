@@ -7,8 +7,9 @@
   // device left, offered to carry on here; then "For you", the mixes made from
   // what plays here and the favourites (as the desktop's and Android's Home: at once as last drawn, then
   // brought up to date); then the rows kept in their order (the core's, from the Home rows setting), each
-  // a shelf of prints (of songs, rows in columns) whose title opens the whole row, the plugins' shelves in
-  // their places among them (the core's `home_woven`). A row with nothing in it is not drawn.
+  // a shelf of prints (of songs, rows in columns; `Tiles`, the core's `home_shapes`: two rows of small tiles)
+  // whose title opens the whole row, the plugins' shelves in their places among them (the core's
+  // `home_woven`). A row with nothing in it is not drawn.
   import { folder } from "../state/folder.svelte";
   import { bound, library, reading } from "../state/library.svelte";
   import { slots } from "../state/slots.svelte";
@@ -23,17 +24,18 @@
   import SectionTitle from "../ui/SectionTitle.svelte";
   import Shelf from "../ui/Shelf.svelte";
   import SongShelf from "../ui/SongShelf.svelte";
+  import TileShelf from "../ui/TileShelf.svelte";
   import { come, go, settle } from "../ui/motion";
 
-  type Row = { row: string; albums: Album[]; playlists: Playlist[]; songs: Song[] };
+  type Row = { row: string; shape: string; albums: Album[]; playlists: Playlist[]; songs: Song[] };
   const page = reading("home", () => "home", async (_, shown: (part: Row[]) => void) => {
-    const rows = await ask("home_rows");
+    const rows = unpack<[string, string][]>(await ask("home_rows"));
     const shelves: Row[] = [];
     // A shelf waits for all those above it, including any that failed without showing a cached page.
     let ready = 0;
-    await Promise.all(rows.map(async (row, at) => {
+    await Promise.all(rows.map(async ([row, shape], at) => {
       const came = (part: Partial<Row>) => {
-        shelves[at] = { row, albums: [], playlists: [], songs: [], ...part };
+        shelves[at] = { row, shape, albums: [], playlists: [], songs: [], ...part };
         while (shelves[ready]) ready++;
         if (at < ready) shown(shelves.slice(0, ready));
       };
@@ -107,7 +109,7 @@
     {#if s && (s.albums.length || s.playlists.length || s.songs.length)}
       <section class="shelf" data-row={s.row}>
         <SectionTitle title={W.homeRows[s.row] ?? s.row} href={href("row", s.row)} />
-        {#if s.songs.length}<SongShelf songs={s.songs} />{:else}<Cards albums={s.albums} playlists={s.playlists} row stationary />{/if}
+        {#if s.songs.length}<SongShelf songs={s.songs} />{:else if s.shape === "Tiles" && s.albums.length}<TileShelf albums={s.albums} />{:else}<Cards albums={s.albums} playlists={s.playlists} row stationary />{/if}
       </section>
     {:else if f}
       <section class="shelf" data-feed={at}>
