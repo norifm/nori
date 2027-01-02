@@ -99,7 +99,7 @@
 <dialog class="menu sheet" bind:this={dialog} style:--reveal={reveal.current} inert={!ui.open?.head} oncancel={(e) => { e.preventDefault(); close(); }} onclick={backdrop} aria-label={sheet.head?.title}>
   <div class="grab" role="presentation" onpointerdown={grab} onpointermove={follow} onpointerup={release} onlostpointercapture={release}><span class="handle"></span></div>
   <header class="head">
-    {#if sheet.head?.cover !== undefined}<span class="art"><Cover src={sheet.head?.cover || undefined} /></span>{/if}
+    {#if sheet.head?.cover !== undefined}<span class="art"><Cover src={sheet.head?.cover || undefined} fallback={sheet.head?.fallback} /></span>{/if}
     <span class="words">
       <span class="title clip">{sheet.head?.title}</span>
       {#if sheet.head?.line}<span class="sub clip">{sheet.head?.line}</span>{/if}

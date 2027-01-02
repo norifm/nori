@@ -10,6 +10,7 @@
   import { found } from "../state/find.svelte";
   import { hostConfig } from "../state/hostConfig.svelte";
   import { worn } from "../state/theme.svelte";
+  import { knownCount } from "../state/items";
   import { known } from "../state/known";
   import { detailPage, library, sealed } from "../state/library.svelte";
   import { importMissed, type ImportAsk } from "../state/imports.svelte";
@@ -42,6 +43,7 @@
     void library.opened;
     return data?.playlist ?? known("playlist", id, { source, mixed });
   });
+  const count = $derived(pl && knownCount(pl));
   // Its seal, where it shows one: saved to the account's library, or sealed in this browser where the account
   // can't keep it (the core's).
   const seals = $derived(typeof pl?.starred === "boolean");
@@ -173,9 +175,9 @@
       note={worn.playlistNotes ? (data ? data.note : pl.headerNote) : undefined}
       fallback="playlist"
       item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, at, !!pl.editable)}
-      label={data ? (!songs.length ? "" : data.filling ? W.songCount(data.total) : W.listCaption(data.total, data.seconds)) : pl.songCount ? (pl.duration ? W.listCaption(pl.songCount, pl.duration) : W.songCount(pl.songCount)) : ""}
+      label={data ? (data.filling ? (data.total ? W.songCount(data.total) : "") : !songs.length ? W.songCount(0) : W.listCaption(data.total, data.seconds)) : count === undefined ? "" : W.nextCaption(count, pl.duration)}
       playable={!!data && songs.length > 0}
-      reading={!page.error && !songs.length && (data ? data.filling : pl.songCount !== 0)}
+      reading={!page.error && !songs.length && (data ? data.filling : count !== 0)}
       {empty}
       page={{ kind: "Playlist", id, source: at.source }}
       onplay={(s) => void player.play(shownSongs, 0, s, "Playlist", id, at.source)}

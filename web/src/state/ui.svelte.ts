@@ -10,9 +10,9 @@ import { W } from "../words";
 export type Item = { label: string; icon?: string; run: () => unknown; disabled?: boolean; chosen?: boolean; lit?: boolean; turns?: () => Item; mark?: { icon: ProfileIcon; letter: string; kind: string; picture?: string | null }; line?: string };
 /** What the full player shows beside the cover (on a phone: in its place). */
 export type Pane = "lyrics" | "queue" | "devices";
-/** A menu's head: what it is about (a song: its cover, title and line), the bare glyphs beside its title, and
- * its format ("FLAC 16/44.1"), said on the line of glyphs under it. */
-export type Head = { title: string; line?: string; cover?: string; glyphs?: Item[]; quality?: string };
+/** A menu's head: what it is about (a song: its cover, or the `fallback` glyph, its title and line), the bare
+ * glyphs beside its title, and its format ("FLAC 16/44.1"), said on the line of glyphs under it. */
+export type Head = { title: string; line?: string; cover?: string; fallback?: string; glyphs?: Item[]; quality?: string };
 /** Where a menu opens: beside a button's box, or at the pointer (`point`, a box of no size). */
 export type Anchor = {
   left: number;

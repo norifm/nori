@@ -12,6 +12,7 @@
   import { remote } from "../state/remote.svelte";
   import { itemMark, songMenu } from "../state/menus";
   import { sources } from "../state/sources.svelte";
+  import { PLACEHOLDER } from "../state/items";
   import { know } from "../state/known";
   import { href, itemHref, route, searchFor } from "../state/route.svelte";
   import { forgetSearch, forgetSearches, more, pick, remember, results, search, typed, type Item, type Kind, type View } from "../state/search.svelte";
@@ -98,7 +99,7 @@
       }
       case "playlists": {
         const p = view.playlists[t.at];
-        const line = p.songCount ? W.songCount(p.songCount) : (p.comment ?? "");
+        const line = W.playlistLine(p);
         const menu = itemMark("playlist", p.id, { title: p.name, line, cover: p.cover }, p, !!p.editable);
         return { name: p.name, line, cover: p.cover, remote: !!p.remote, href: itemHref("playlist", p.id, p), round: false, mark: sources.mark(p), menu };
       }
@@ -170,7 +171,7 @@
                     <SectionTitle title={W.topResult} />
                     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
                     <div class="top" {...c.menu} inert={v.libraryOnly && c.remote} onclick={() => (c.href ? openTop(v, t, c.href) : playTop(v, t))} id="search-top">
-                      <div class="art"><Cover src={c.cover} radius="0" fallback={t.kind === "artists" ? "user" : "music-note"} mark={c.mark} /></div>
+                      <div class="art"><Cover src={c.cover} radius="0" fallback={t.kind === "artists" ? PLACEHOLDER.artist : t.kind === "playlists" ? PLACEHOLDER.playlist : PLACEHOLDER.song} mark={c.mark} /></div>
                       <div class="words">
                         <span class="label">{W.topKind[t.kind]}</span>
                         <span class="title">{#if c.remote && !c.line}<Icon name="cloud-download" inline />{/if}{c.name}</span>

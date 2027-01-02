@@ -48,7 +48,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
 <dialog class="card" id="share" tabindex="-1" bind:this={dialog} onclose={close} onclick={(e) => e.target === dialog && close()} aria-label={W.share}>
   <header class="head">
-    <span class="art"><Cover src={s.cover || undefined} /></span>
+    <span class="art"><Cover src={s.cover || undefined} fallback={s.kind === "Playlist" ? "playlist" : undefined} /></span>
     <span class="words">
       <span class="title clip">{s.title}</span>
       {#if s.line}<span class="sub clip">{s.line}</span>{/if}

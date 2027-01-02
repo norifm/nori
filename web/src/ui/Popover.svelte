@@ -95,7 +95,7 @@
 <div class="popover drop" class:picker={!!m.picker} class:wide={profiles} class:fit={!m.head && !m.tools.length && !profiles} role="menu" aria-label={m.head?.title} aria-labelledby={m.picker?.id} bind:this={menu} style={place}>
   {#if m.head}
     <div class="head">
-      {#if m.head.cover !== undefined}<span class="art"><Cover src={m.head.cover || undefined} radius="var(--inner)" /></span>{/if}
+      {#if m.head.cover !== undefined}<span class="art"><Cover src={m.head.cover || undefined} fallback={m.head.fallback} radius="var(--inner)" /></span>{/if}
       <span class="words"><span class="title clip">{m.head.title}</span>{#if m.head.line}<span class="sub clip">{m.head.line}</span>{/if}</span>
       {#each m.head.glyphs ?? [] as it, i (i)}{@render glyph(it)}{/each}
     </div>

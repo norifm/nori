@@ -11,7 +11,7 @@ import { remote } from "./remote.svelte";
 import { go, goItem, href, itemHref, route } from "./route.svelte";
 import { refreshPlaylistSearch } from "./search.svelte";
 import { pointer, ui, type Anchor, type Head, type Item } from "./ui.svelte";
-import { itemOf } from "./items";
+import { itemOf, PLACEHOLDER } from "./items";
 import type { Kept, MenuAction, PlaylistChoice, PlaylistAt, Song, SongAt, Whole } from "./types";
 
 /** Picks a playlist for `songs`, or makes a new one with them: offered once the choices are read of the
@@ -49,7 +49,7 @@ async function withSongs(kind: "album" | "folder", id: string, kept: Kept, run: 
  * change (`editable`), edit or delete it. */
 export function wholeMenu(kind: Whole, id: string, head: Head, at: Anchor, kept: Kept, editable = false) {
   ui.menu(
-    head,
+    { ...head, fallback: PLACEHOLDER[kind] },
     [[
       { label: W.play, icon: "play", run: () => player.playWhole(kind, id, false, kept) },
       { label: W.playNext, icon: "playlist-play", run: () => player.queueWhole(kind, id, true, kept) },
