@@ -83,6 +83,35 @@
     if ((e.target as HTMLElement).closest?.("dialog, input, textarea, select, [contenteditable]")) return;
     ui.side = null;
   };
+  // A modal makes the rest of the document inert, including notice buttons.
+  // Keep the notice in that dialog and above its scrolling or animated content.
+  function showToast(node: HTMLElement) {
+    const home = node.parentElement!;
+    const removed = new MutationObserver(() => {
+      if (!node.isConnected) place();
+    });
+    function place() {
+      removed.disconnect();
+      const dialog = document.activeElement?.closest("dialog:modal") ?? document.querySelector("dialog:modal");
+      const host = dialog ?? home;
+      if (node.parentElement !== host) host.append(node);
+      node.showPopover?.();
+      // Svelte can unmount a dialog without a close event.
+      for (let parent = dialog?.parentElement; parent; parent = parent.parentElement) {
+        removed.observe(parent, { childList: true });
+      }
+    }
+    function toggled(event: Event) {
+      if (event.target instanceof HTMLDialogElement) place();
+    }
+    place();
+    document.addEventListener("toggle", toggled, true);
+    return () => {
+      document.removeEventListener("toggle", toggled, true);
+      removed.disconnect();
+      node.remove();
+    };
+  }
   /** The page's props, by its address. */
   const pageProps = $derived.by(() => {
     const a = route.arg;
@@ -149,8 +178,8 @@
 {#if ui.editingPlaylist}<PlaylistEditor edit={ui.editingPlaylist} />{/if}
 {#if ui.picking}<PlaylistPicker />{/if}
 <JamCalls />
-{#if ui.toast}<div class="toast" class:lifted={remote.asked.length > 0 && !ui.full} role="status">
-    {ui.toast}{#if ui.toastAction}<button onclick={ui.toastAction.run}>{ui.toastAction.label}</button>{/if}
+{#if ui.toast}<div class="toast" popover="manual" {@attach showToast} class:lifted={remote.asked.length > 0 && !ui.full} role="status">
+    {ui.toast}{#if ui.toastAction}<button type="button" onclick={ui.toastAction.run}>{ui.toastAction.label}</button>{/if}
   </div>{/if}
 
 <style>
@@ -269,6 +298,8 @@
   }
   .toast {
     position: fixed;
+    inset: auto;
+    margin: 0;
     left: 50%;
     bottom: calc(var(--bar-h) + 12px);
     transform: translateX(-50%);
@@ -280,7 +311,6 @@
     font-size: 15px;
     z-index: 60;
     max-width: calc(100vw - 32px);
-    pointer-events: none;
     display: flex;
     align-items: center;
     gap: 12px;
