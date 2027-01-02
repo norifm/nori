@@ -77,7 +77,7 @@ use parking_lot::{Mutex, RwLock};
 use rusqlite::{params, Connection};
 
 pub use nori_db::{self as db, background};
-pub use nori_model::{alog, deciders, door, heap, lines, locked, model, numbers, recovery, CoreError, SmartProblem, Unopened};
+pub use nori_model::{alog, app_version, deciders, door, heap, lines, locked, model, numbers, recovery, set_app_version, CoreError, SmartProblem, Unopened};
 #[cfg(feature = "plugins")]
 pub use nori_backup as backup;
 #[cfg(feature = "cert")]

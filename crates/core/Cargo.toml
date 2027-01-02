@@ -1,6 +1,5 @@
 [package]
 name = "nori-core"
-version.workspace = true
 edition.workspace = true
 # One test binary (tests/main.rs): fewer to link after an edit.
 autotests = false
@@ -17,7 +16,7 @@ name = "core"
 path = "tests/main.rs"
 
 [features]
-default = ["ffi", "plugins", "cert"]
+default = ["plugins", "cert"]
 # Plugins' providers (crates/plugins): every client but the web.
 plugins = ["dep:nori-plugins", "dep:nori-backup"]
 # A profile's client certificate (crates/cert): every client but the web.

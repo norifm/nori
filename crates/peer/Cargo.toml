@@ -1,6 +1,5 @@
 [package]
 name = "nori-peer"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Ordered data channels between Jam listeners, over WebRTC or the browser's page"

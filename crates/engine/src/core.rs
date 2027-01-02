@@ -408,7 +408,7 @@ impl Library for CoreLibrary {
         progress_writer(&self.client, id)
     }
 
-    fn request_resume(&self, id: &ItemKey, request: impl FnOnce() -> nori_player::pipeline::Resume) {
+    fn request_resume(&self, id: &ItemKey, request: &mut dyn FnMut() -> nori_player::pipeline::Resume) {
         self.client.request_resume(id, request);
     }
 

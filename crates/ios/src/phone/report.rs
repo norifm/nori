@@ -8,8 +8,6 @@ use std::path::Path;
 
 use super::{open, plugged, Answer, Failed};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
-
 /// The last tap's or the last check's newer release, whose notes are kept as AltStore is asked for it.
 static FOUND: std::sync::Mutex<Option<AppUpdate>> = std::sync::Mutex::new(None);
 
@@ -57,7 +55,7 @@ pub(super) fn crash(version: String, platform: String, crash: String) -> Value {
 /// page, file, bytes, skipped}`.
 pub(super) fn check(asked: bool) -> Answer {
     let client = open(|s| s.client.clone())?;
-    let found = block_on(client.update_check(asked, VERSION.into(), vec![IPHONE.into()])).map_err(Failed::Net)?;
+    let found = block_on(client.update_check(asked, nori_core::app_version().into(), vec![IPHONE.into()])).map_err(Failed::Net)?;
     Ok(match found {
         UpdateCheck::NotDue => json!({ "state": "NotDue" }),
         UpdateCheck::UpToDate { latest } => json!({ "state": "UpToDate", "version": latest }),
@@ -86,5 +84,6 @@ pub(super) fn installing() -> Answer {
 
 /// The notes of the update that brought this version, once.
 pub(super) fn changelog() -> Answer {
-    Ok(json!({ "version": VERSION, "notes": open(|s| s.client.update_changelog(VERSION.into()))? }))
+    let version = nori_core::app_version();
+    Ok(json!({ "version": version, "notes": open(|s| s.client.update_changelog(version.into()))? }))
 }

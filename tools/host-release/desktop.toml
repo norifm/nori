@@ -1,0 +1,66 @@
+# The desktop app and CLI share most dependencies. Compile them once to native code
+# instead of optimizing their LLVM IR again at each final link.
+[profile.dist]
+lto = "off"
+
+# These build dependencies construct and print millions of tokens in Slint's
+# generator. Optimizing them pays for itself on the first interface build.
+[profile.dist.package.proc-macro2]
+opt-level = "s"
+
+[profile.dist.package.quote]
+opt-level = "s"
+
+# Optimize the runtime shared by every component for opening and scrolling
+# lists. The generated window keeps its separate size setting.
+[profile.dist.package.i-slint-core]
+opt-level = 3
+
+# Use "z" for the large shared crates and the plugin compiler. Applying it
+# across the graph slows SQLite searches and scrolling in Slint.
+[profile.dist.package.nori-plugins]
+opt-level = "z"
+
+[profile.dist.package.nori-plugin-bindings]
+opt-level = "z"
+
+[profile.dist.package.nori-remote]
+opt-level = "z"
+
+[profile.dist.package.nori-sync]
+opt-level = "z"
+
+# Split the plugin host across LLVM workers. Keep the workspace's speed
+# optimization for calls into sound stages on the audio thread.
+[profile.dist.package.wasmtime]
+codegen-units = 8
+
+[profile.dist.package.wasmtime-internal-cranelift]
+opt-level = "z"
+
+[profile.dist.package.wasmtime-environ]
+opt-level = "z"
+
+# On a cold Windows build a single LLVM unit for the plugin compiler can leave
+# all but one core idle for minutes, even with just line tables in the PDB.
+[profile.dist.package.cranelift-codegen]
+opt-level = "z"
+codegen-units = 16
+
+# Parallelize the large crates rebuilt on a version bump. Keep the playback and
+# decoder crates at the workspace's optimization level and single codegen unit.
+[profile.dist.package.nori-core]
+opt-level = "z"
+codegen-units = 8
+
+[profile.dist.package.nori-host]
+opt-level = "z"
+codegen-units = 8
+
+[profile.dist.package.nori-desktop]
+opt-level = "z"
+codegen-units = 16
+
+[profile.dist.package.nori-cli]
+opt-level = "z"
+codegen-units = 16

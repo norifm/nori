@@ -1,6 +1,5 @@
 [package]
 name = "nori-audio"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Sound controls, DSP, output policy and playback records shared with the library"

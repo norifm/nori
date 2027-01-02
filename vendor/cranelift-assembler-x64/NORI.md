@@ -10,6 +10,10 @@ skips instruction generation and the library omits the modules that need it.
 Cross-compiling Nori for x86 still builds the full assembler. If a client starts
 generating x64 code **on** ARM, enable this crate’s `full` feature.
 
+The library uses `NORI_GENERATED_SOURCE_DIR` only for `include!` so
+`tools/warm_target.py` can move a build to another checkout. The binary
+that prints absolute paths still uses `OUT_DIR`.
+
 Run the assembler tests on ARM with default features and again with
 `--features full` to exercise the instruction tests. Check both architectures
 when updating Wasmtime. Drop this patch once

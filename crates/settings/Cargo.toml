@@ -1,6 +1,5 @@
 [package]
 name = "nori-settings"
-version.workspace = true
 edition.workspace = true
 
 # The settings: their codec and rules, the live copy kept in the app's database, the model a client's

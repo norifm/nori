@@ -633,7 +633,11 @@ impl Engine {
             let _ending = ending;
             let me = std::thread::current();
             let woken = Box::new(move || own.wake(&me));
-            worker(library, app, queue, output, offload, config, clock, rx, devices, woken, events, (shared, taken), loading).run();
+            // Keep the callback on this thread's stack. Its concrete type would otherwise
+            // generate another copy of the entire playback worker for each listener.
+            let mut events = events;
+            let listener: &mut dyn FnMut(Event) = &mut events;
+            worker(library, app, queue, output, offload, config, clock, rx, devices, woken, listener, (shared, taken), loading).run();
         });
         let thread = join.thread().clone();
         let wake = Arc::new(move || hook.wake(&thread));
@@ -643,7 +647,7 @@ impl Engine {
     /// The engine on the caller's thread, for a platform without threads (the web): the caller runs
     /// [`Driven::turn`] whenever `wake` is called and once the time it returns has passed on `clock`.
     #[allow(clippy::too_many_arguments)]
-    pub fn driven<L, A, Q, E, C>(library: L, app: A, queue: Q, output: Box<dyn AudioOutput>, config: Config, clock: C, wake: impl Fn() + Send + Sync + Clone + 'static, events: E) -> (Engine, Driven<L, A, Q, E, C>)
+    pub fn driven<L, A, Q, E, C>(library: L, app: A, queue: Q, output: Box<dyn AudioOutput>, config: Config, clock: C, wake: impl Fn() + Send + Sync + Clone + 'static, events: E) -> (Engine, Driven<A, Q, E, C>)
     where
         L: Library,
         A: App + Send + 'static,
@@ -1298,7 +1302,7 @@ fn fetching_on<C: Clock + Sync>(clock: &C) -> Fetching {
 /// The engine's worker over `library`, `app` and `queue`, taking commands from `rx`; `woken` wakes it
 /// for a device change sent through `devices`.
 #[allow(clippy::too_many_arguments)]
-fn worker<L, A, Q, E, C>(library: L, app: A, queue: Q, output: Box<dyn AudioOutput>, offload: Option<Box<dyn OffloadOutput>>, config: Config, clock: C, rx: Receiver<Command>, devices: Sender<Command>, woken: Box<dyn Fn() + Send + Sync>, events: E, status: (Arc<Mutex<Status>>, Arc<AtomicU32>), fetching: Arc<Fetching>) -> Worker<L, A, Q, E, C>
+fn worker<L, A, Q, E, C>(library: L, app: A, queue: Q, output: Box<dyn AudioOutput>, offload: Option<Box<dyn OffloadOutput>>, config: Config, clock: C, rx: Receiver<Command>, devices: Sender<Command>, woken: Box<dyn Fn() + Send + Sync>, events: E, status: (Arc<Mutex<Status>>, Arc<AtomicU32>), fetching: Arc<Fetching>) -> Worker<A, Q, E, C>
 where
     L: Library,
     A: App,
@@ -1344,9 +1348,9 @@ where
 }
 
 /// An engine its caller runs ([`Engine::driven`]).
-pub struct Driven<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock>(Worker<L, A, Q, E, C>);
+pub struct Driven<A: App, Q: Queue, E: FnMut(Event), C: Clock>(Worker<A, Q, E, C>);
 
-impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Driven<L, A, Q, E, C> {
+impl<A: App, Q: Queue, E: FnMut(Event), C: Clock> Driven<A, Q, E, C> {
     /// Takes the commands sent and plays on: ms until the next turn is due (`None`: when woken), or
     /// `None` once the engine stopped.
     pub fn turn(&mut self) -> Option<Option<i64>> {
@@ -1373,8 +1377,8 @@ impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Driven<L, A, Q, E,
     }
 }
 
-struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {
-    p: Player<Sources<L>, RingTrack, A, Q>,
+struct Worker<A: App, Q: Queue, E: FnMut(Event), C: Clock> {
+    p: Player<Sources, RingTrack, A, Q>,
     off: Option<Offload>,
     rx: Receiver<Command>,
     events: E,
@@ -1447,9 +1451,9 @@ struct Worker<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> {
     receiver: Option<Box<receiver::Listening>>,
 }
 
-impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E, C> {
+impl<A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<A, Q, E, C> {
     #[allow(clippy::too_many_arguments)]
-    fn new(p: Player<Sources<L>, RingTrack, A, Q>, off: Option<Offload>, rx: Receiver<Command>, events: E, (status, pressed): (Arc<Mutex<Status>>, Arc<AtomicU32>), config: Config, clock: C, prepared: Arc<dyn Fn() + Send + Sync>) -> Self {
+    fn new(p: Player<Sources, RingTrack, A, Q>, off: Option<Offload>, rx: Receiver<Command>, events: E, (status, pressed): (Arc<Mutex<Status>>, Arc<AtomicU32>), config: Config, clock: C, prepared: Arc<dyn Fn() + Send + Sync>) -> Self {
         let seqs = p.queue.read(|q| q.seqs().clone());
         let (idle_release_ms, watch) = (config.idle_release_ms, config.watch);
         let mut w = Worker {

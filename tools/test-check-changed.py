@@ -309,14 +309,36 @@ class Programs(unittest.TestCase):
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "CI target selection needs bash and jq")
+    def test_full_shards_cover_each_program_once(self):
+        self.write("other/Cargo.toml", "[package]\nname = 'nori-mix'\nedition = '2021'\n[features]\nserde = []\n")
+        self.write("other/src/lib.rs", '#[cfg(all(test, not(feature = "serde")))] compile_error!("missing serde");\n#[test] fn mix() {}')
+        self.write("user/Cargo.toml", "[package]\nname = 'nori-player'\nedition = '2021'\n[features]\nneural-beats = []\n")
+        self.write("user/src/lib.rs", '#[cfg(all(test, not(feature = "neural-beats")))] compile_error!("missing beats");\n#[test] fn play() {}')
+        self.write("low/tests/engine.rs", "#[test] fn plays() {}")
+        self.write("user/tests/pipeline.rs", "#[test] fn decodes() {}")
+        self.write("user/tests/neural_memory.rs", "#[test] fn bounded() {}")
+        self.prepare_ci()
+        programs = [{"low::engine"}, {"nori-player::neural_memory"}, {"low"},
+                    {"nori-mix", "nori-player", "nori-player::pipeline"}]
+        for shard, expected in enumerate(programs, 1):
+            env = dict(os.environ, RUSTC_WRAPPER="", RUNNER_TEMP=str(self.root), NORI_TEST_SHARD=str(shard),
+                       NORI_WORKSPACE_CHECKS="docs" if shard == 3 else "", NORI_FOCUSED="", NORI_TESTED=str(self.root / f"passed-{shard}.json"))
+            result = subprocess.run(["bash", Path(".github/actions/nextest.sh").resolve(), "--workspace",
+                                     "--offline"], env=env, cwd=self.root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(set(tested.load(env["NORI_TESTED"])), expected)
+            self.assertEqual("Doc-tests" in result.stderr, shard == 3)
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "CI target selection needs bash and jq")
     def test_focused_shards_keep_the_selected_programs_and_leave_unrelated_tests_unbuilt(self):
         self.write("user/src/main.rs", "fn main() {}\n#[test] fn args() {}")
         self.write("user/tests/start.rs", "#[test] fn starts() {}")
+        self.write("user/tests/pipeline.rs", "#[test] fn decodes() {}")
         self.write("other/tests/engine.rs", 'compile_error!("engine has its own shard");')
         self.write("other/tests/unrelated.rs", 'compile_error!("not selected");')
         self.write("other/src/main.rs", 'compile_error!("not selected");')
         self.prepare_ci()
-        for shard, expected in [("2", {"user::start", "user::bin/user"}), ("3", {"user"})]:
+        for shard, expected in [("2", {"user::start", "user::pipeline", "user::bin/user"}), ("3", {"user"})]:
             env = dict(os.environ, RUSTC_WRAPPER="", RUNNER_TEMP=str(self.root), NORI_TEST_SHARD=shard,
                        NORI_FOCUSED="package(user)", NORI_TESTED=str(self.root / f"passed-{shard}.json"))
             subprocess.run(["bash", Path(".github/actions/nextest.sh").resolve(), "--workspace",
@@ -325,6 +347,8 @@ class Programs(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "CI target selection needs bash and jq")
     def test_workspace_checks_are_required_even_after_the_binary_passed(self):
+        self.write("other/Cargo.toml", "[package]\nname = 'nori-mix'\nedition = '2021'\n")
+        self.write("other/src/lib.rs", "#[test] fn mix() {}")
         self.write("user/tests/start.rs", "#[test] fn starts() {}")
         self.write("user/examples/example.rs", "fn main() {}")
         self.prepare_ci()
@@ -339,6 +363,7 @@ class Programs(unittest.TestCase):
         self.assertEqual(passed.returncode, 0, passed.stderr)
         self.write("user/examples/example.rs", 'compile_error!("broken example");')
         self.assertNotEqual(check("examples-and-docs").returncode, 0)
+        self.assertNotEqual(check("examples").returncode, 0)
         self.assertEqual(check("docs").returncode, 0)
         self.write("other/src/lib.rs", "//! ```\n//! assert!(false);\n//! ```\n")
         self.assertNotEqual(check("docs").returncode, 0)

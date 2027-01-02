@@ -12,15 +12,15 @@ inputs:
     default: 'false'
 outputs:
   save:
-    description: Whether this job is building today's first copy from the workflow's master commit
+    description: Whether this master build can refresh the archive
     value: ${{ steps.restore.outputs.save }}
   restored:
-    description: Whether an earlier build's archive was downloaded
-    value: ${{ steps.download.outcome == 'success' }}
+    description: Whether an earlier build's archive was unpacked
+    value: ${{ steps.restore.outputs.restored }}
 runs:
   using: composite
   steps:
-    # Each platform needs hundreds of MB once a day. Keep only the immutable artifact ID
+    # Each platform needs hundreds of MB. Keep only the immutable artifact ID
     # in the branch-scoped cache to leave space for the more frequently refreshed test archives.
     - id: key
       shell: bash
@@ -31,14 +31,16 @@ runs:
         if [[ -z "$TOOLCHAIN" ]]; then TOOLCHAIN=$(rustc -vV | sha256sum | cut -c1-16); fi
         prefix="cargo-dist-$TARGET-$RUNNER_OS-$RUNNER_ARCH-$TOOLCHAIN"
         echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
-        echo "NORI_DIST_KEY=$prefix-$(date -u +%Y%m%d)" >> "$GITHUB_ENV"
+        echo "NORI_DIST_KEY=$prefix-$GITHUB_SHA" >> "$GITHUB_ENV"
     - id: ref
       if: inputs.cold != 'true'
       uses: actions/cache/restore@v6
       with:
         path: ${{ runner.temp }}/nori-dist-ref
-        key: ${{ env.NORI_DIST_KEY }}
-        restore-keys: ${{ steps.key.outputs.prefix }}-
+        key: ${{ env.NORI_DIST_KEY }}.${{ github.run_id }}.${{ github.run_attempt }}
+        restore-keys: |
+          ${{ env.NORI_DIST_KEY }}.
+          ${{ steps.key.outputs.prefix }}-
     - id: source
       shell: bash
       if: steps.ref.outputs.cache-matched-key
@@ -62,11 +64,7 @@ runs:
       shell: bash
       env:
         DOWNLOADED: ${{ steps.download.outcome }}
-        TODAY: ${{ steps.ref.outputs.cache-hit }}
+        MATCHED_KEY: ${{ steps.ref.outputs.cache-matched-key }}
       run: |
         if [[ $DOWNLOADED != success ]]; then rm -rf "$RUNNER_TEMP/nori-dist"; fi
         "$GITHUB_ACTION_PATH/../../../tools/host-release/dist-cache.sh" restore
-        # A manually selected branch or tag may be built by a workflow dispatched on master.
-        if [[ $TODAY != true && $GITHUB_REF == refs/heads/master && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]; then
-          echo 'save=true' >> "$GITHUB_OUTPUT"
-        fi

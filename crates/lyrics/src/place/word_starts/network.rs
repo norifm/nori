@@ -3,6 +3,7 @@ use super::{
     evidence::{Band, Evidence},
     Sung, KEEP, WIDTH,
 };
+use nori_lyrics_kernel::{add, batch, normalize, silu};
 use std::array;
 
 pub(super) mod cuts;
@@ -103,58 +104,6 @@ struct Map<const N: usize> {
     rows: Vec<[f32; N]>,
 }
 
-// Avoid a software fused operation on targets without vector FMA.
-#[inline(always)]
-fn accumulate(value: f32, weight: f32, sum: f32) -> f32 {
-    if cfg!(any(
-        target_feature = "fma",
-        all(target_arch = "aarch64", target_feature = "neon")
-    )) {
-        value.mul_add(weight, sum)
-    } else {
-        sum + value * weight
-    }
-}
-
-fn add<const N: usize>(out: &mut [f32; N], input: &[f32], weights: &[[f32; N]]) {
-    for (&x, row) in input.iter().zip(weights) {
-        for j in 0..N {
-            out[j] = accumulate(x, row[j], out[j]);
-        }
-    }
-}
-
-// Eight consecutive inputs share each weight load. Process eight outputs
-// at a time so the compiler can keep the partial sums in vector registers.
-fn batch<const N: usize, const I: usize>(out: &mut [[f32; N]], input: &[[f32; I]], w: &[[f32; N]]) {
-    const {
-        assert!(N.is_multiple_of(8));
-    }
-    let count = out.len().min(input.len());
-    let (a, t) = input[..count].as_chunks::<8>();
-    let (b, y) = out[..count].as_chunks_mut::<8>();
-    for (x, r) in a.iter().zip(b) {
-        for j in (0..N).step_by(8) {
-            let mut cells =
-                std::array::from_fn::<_, 8, _>(|k| *r[k][j..].first_chunk::<8>().unwrap());
-            for (i, col) in w[..I].iter().enumerate() {
-                let v = col[j..].first_chunk::<8>().unwrap();
-                for k in 0..8 {
-                    for d in 0..8 {
-                        cells[k][d] = accumulate(x[k][i], v[d], cells[k][d]);
-                    }
-                }
-            }
-            for k in 0..8 {
-                r[k][j..j + 8].copy_from_slice(&cells[k]);
-            }
-        }
-    }
-    for (v, u) in y.iter_mut().zip(t) {
-        add(v, u, w);
-    }
-}
-
 impl<const N: usize> Map<N> {
     fn apply(&self, input: &[f32]) -> [f32; N] {
         debug_assert_eq!(self.rows.len(), input.len());
@@ -189,36 +138,6 @@ struct Norm<const N: usize> {
 impl<const N: usize> Norm<N> {
     fn apply(&self, x: &[f32; N]) -> [f32; N] {
         array::from_fn(|j| x[j] * self.scale[j] + self.bias[j])
-    }
-}
-
-// Evaluate exp(z) as 2^k times a small polynomial on [-ln(2)/2, ln(2)/2].
-// Splitting ln(2) keeps the remainder accurate even without a fused multiply.
-// This lets the compiler vectorize the millions of activations in a song.
-fn silu(x: &mut [f32]) {
-    for v in x {
-        let z = (-*v).clamp(-84., 84.);
-        let k = (z * std::f32::consts::LOG2_E).round_ties_even();
-        let power = f32::from_bits(((k as i32 + 127) as u32) << 23);
-        let r = accumulate(k, -0.693_359_4, z);
-        let r = accumulate(k, 0.000_212_194_44, r);
-        let a = accumulate(r, 1. / 5040., 1. / 720.);
-        let a = accumulate(r, a, 1. / 120.);
-        let a = accumulate(r, a, 1. / 24.);
-        let a = accumulate(r, a, 1. / 6.);
-        let a = accumulate(r, a, 0.5);
-        let a = accumulate(r, a, 1.);
-        let a = accumulate(r, a, 1.);
-        *v /= 1. + power * a;
-    }
-}
-
-fn normalize(x: &mut [f32]) {
-    for head in x.as_chunks_mut::<16>().0 {
-        let inv = 1. / head.iter().map(|v| v * v).sum::<f32>().sqrt().max(1.0e-12);
-        for v in head {
-            *v *= inv;
-        }
     }
 }
 
@@ -623,10 +542,15 @@ mod tests {
 
     #[test]
     fn incomplete_tiles_use_the_same_convolution() {
-        let rows: Vec<[f32; 16]> = (0..5)
+        check_tiles::<16>();
+        check_tiles::<5>();
+    }
+
+    fn check_tiles<const I: usize>() {
+        let rows: Vec<[f32; 16]> = (0..I)
             .map(|i| array::from_fn(|j| (i + j) as f32 / 5.))
             .collect();
-        let x: Vec<[f32; 5]> = (0..19)
+        let x: Vec<[f32; I]> = (0..19)
             .map(|i| array::from_fn(|j| (i + 3 * j) as f32 / 7.))
             .collect();
         let mut output = vec![[0.125; 16]; 20];

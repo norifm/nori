@@ -163,7 +163,7 @@ pub type Events = Box<dyn FnMut(Event) + Send>;
 /// The engine of [`Session::open_driven`], turned by its caller, and the songs measured as they arrive
 /// on its turns.
 pub struct Driven {
-    engine: nori_engine::Driven<CoreLibrary, CoreApp, CoreQueue, Events, nori_engine::Monotonic>,
+    engine: nori_engine::Driven<CoreApp, CoreQueue, Events, nori_engine::Monotonic>,
     player: Arc<Engine>,
     analyses: Arc<Analyses>,
     /// Analyses stored as songs came ([`Analyses::news`]), as last seen: a new one replans the transition.
@@ -1107,7 +1107,7 @@ impl Handle {
         let me = self.clone();
         self.run(async move {
             let targets = package.map(|p| vec![p.target()]).unwrap_or_default();
-            let check = me.client.update_check(asked, env!("CARGO_PKG_VERSION").into(), targets).await;
+            let check = me.client.update_check(asked, nori_core::app_version().into(), targets).await;
             if let Some(found) = UpdateFound::of(check, asked, package.is_some()) {
                 (me.out)(Said::Update(found));
             }

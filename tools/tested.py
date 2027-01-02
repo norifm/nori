@@ -156,6 +156,15 @@ def run(metadata, binaries, keys, record, options=(), again=False):
     report.unlink(missing_ok=True)
     # Without stopping at the first failure: one run then shows them all, and the programs that passed stay passed.
     code = subprocess.run(["cargo", "nextest", "run", *given, "--no-fail-fast", *options]).returncode
+    if code == 0 and os.getenv("NORI_TESTED") and report.is_file():
+        # Tests overlap. Sum their durations to show which programs kept the runners busy.
+        totals = []
+        for suite in ET.parse(report).iter("testsuite"):
+            cases = [(float(case.get("time", 0)), case.get("name")) for case in suite.findall("testcase")]
+            if cases:
+                totals.append((sum(t for t, _ in cases), suite.get("name"), max(cases)))
+        for total, name, (seconds, slowest) in sorted(totals, reverse=True)[:5]:
+            print(f"{name} summed {total:.2f} test-seconds, longest {slowest} ({seconds:.2f}s)", flush=True)
     good = pending if code == 0 else passed(report, given) & pending if report.exists() else set()
     # Read it again: another checkout may have added to it.
     saved = load(record)
@@ -207,18 +216,23 @@ def dependencies_of(users):
     return below
 
 
-def workspace_checks(mode):
-    """Use the test profile for examples and leave the mobile libraries out of rustdoc."""
+def workspace_checks(mode, build):
+    """Reuse the current job's dependencies for examples and doctests."""
     workspace = ["--workspace", "--exclude", "nori-desktop", "--exclude", "nori-desktop-ui", "--exclude", "nori-glsl"]
     # Only nextest uses the RAM disk. Rustdoc may need to execute binaries in its temporary directory.
     env = os.environ.copy()
     env.pop("TMPDIR", None)
-    if mode == "examples-and-docs":
-        subprocess.run(["cargo", "build", *workspace, "--profile", "test", "--examples"], env=env, check=True)
+    if mode in ("examples", "examples-and-docs"):
+        # Selecting only examples changes how Cargo builds proc macros and
+        # recompiles their users. Keep the exact targets nextest just built.
+        subprocess.run(["cargo", "build", *build, "--profile", "test", "--examples"], env=env, check=True)
+        if mode == "examples":
+            return
     elif mode != "docs":
         raise ValueError(f"Unknown workspace checks: {mode}")
-    subprocess.run(["cargo", "test", *workspace, "--doc", "--exclude", "nori-android", "--exclude", "nori-ios"],
-                   env=env, check=True)
+    # Cargo skips the mobile cdylib and staticlib, but their feature choices
+    # keep rustdoc from building another copy of Cranelift and Wasmtime.
+    subprocess.run(["cargo", "test", *workspace, "--doc"], env=env, check=True)
 
 
 def main():
@@ -247,7 +261,7 @@ def main():
         # Both nextest and Cargo use the full runner. Compiling examples or
         # doctests during integration tests also distorts their timeouts.
         if code == 0 and (mode := os.getenv("NORI_WORKSPACE_CHECKS")):
-            workspace_checks(mode)
+            workspace_checks(mode, build)
         return code
 
 

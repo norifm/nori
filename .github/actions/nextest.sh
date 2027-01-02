@@ -4,16 +4,20 @@
 set -euo pipefail
 metadata="$RUNNER_TEMP/cargo-metadata.json"
 cargo metadata --locked --format-version=1 --all-features --no-deps > "$metadata"
+run_tests() {
+  if [[ -n "${NORI_TESTED:-}" ]]; then
+    python3 tools/tested.py "$NORI_TESTED" "$metadata" "$@"
+  else
+    cargo nextest run --cargo-metadata "$metadata" "$@"
+  fi
+}
+
 # Keep the workspace's features but compile only this shard's targets. Reuse
 # nextest's metadata so a failed listing can't silently drop integration tests.
 targets=()
 case "${NORI_TEST_SHARD:-}" in
   1)
-    # A small engine edit otherwise recompiles the entire integration binary.
-    # CARGO_INCREMENTAL overrides even package settings, so scope this to the
-    # engine library and its tests. Keep all their dependencies nonincremental.
-    unset CARGO_INCREMENTAL
-    targets=(--test engine --config profile.test.incremental=false --config profile.test.package.nori-engine.incremental=true)
+    targets=(--test engine)
     ;;
   2)
     # Keep workspace feature resolution, but leave unrelated binaries unlinked.
@@ -22,7 +26,7 @@ case "${NORI_TEST_SHARD:-}" in
       ($filter | split(" | ")) as $packages |
       [.packages[] | select($filter == "" or (.name as $name | $packages | index("package(\($name))"))) |
        .targets[] | if .kind == ["bin"] then (if $filter == "" then "--bins" else "--bin=" + .name end)
-       elif .kind == ["test"] and .name != "engine" then "--test=" + .name
+       elif .kind == ["test"] and .name != "engine" and ($filter != "" or .name != "pipeline") then "--test=" + .name
        else empty end] | unique[]' "$metadata")
     while IFS= read -r flag; do
       if [[ -n $flag ]]; then targets+=("$flag"); fi
@@ -31,11 +35,14 @@ case "${NORI_TEST_SHARD:-}" in
     if [[ ${#targets[@]} == 0 ]]; then echo "Missing integration test targets" >&2; exit 1; fi
     ;;
   # --lib overrides test = false on the wasm-only library.
-  3) targets=(--lib --exclude nori-web) ;;
+  3)
+    targets=(--lib --exclude nori-web)
+    if [[ -z ${NORI_FOCUSED:-} ]]; then targets+=(--exclude nori-mix --exclude nori-player); fi
+    ;;
+  4)
+    # Build the player and AutoMix together, without the engine or plugin host.
+    run_tests --locked -p nori-mix -p nori-player --lib --test pipeline --features nori-mix/serde,nori-player/neural-beats
+    exit
+    ;;
 esac
-set -- "$@" "${targets[@]}"
-# With a record of the programs that passed, only the others run.
-if [[ -n "${NORI_TESTED:-}" ]]; then
-  exec python3 tools/tested.py "$NORI_TESTED" "$metadata" "$@"
-fi
-exec cargo nextest run --cargo-metadata "$metadata" "$@"
+run_tests "$@" "${targets[@]}"

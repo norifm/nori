@@ -2,8 +2,11 @@ use crate::silk::define::*;
 use crate::silk::lin2log::silk_lin2log;
 use crate::silk::log2lin::silk_log2lin;
 use crate::silk::macros::*;
+#[cfg(any(feature = "encoder", test))]
 use crate::silk::tables::*;
+#[cfg(any(feature = "encoder", test))]
 use crate::silk::tuning_parameters::MAX_SUM_LOG_GAIN_dB;
+#[cfg(any(feature = "encoder", test))]
 use crate::silk::vq_wmat_ec::silk_vq_wmat_ec;
 
 pub const OFFSET: i32 = (MIN_QGAIN_DB * 128) / 6 + 16 * 128;
@@ -104,6 +107,7 @@ pub fn silk_gains_dequant(
     }
 }
 
+#[cfg(any(feature = "encoder", test))]
 pub fn silk_quant_ltp_gains(
     b_q14: &mut [i16],
     cbk_index: &mut [i8],
@@ -189,6 +193,7 @@ pub fn silk_quant_ltp_gains(
     *pred_gain_db_q7 = silk_smulbb(-3, silk_lin2log(res_nrg_shift) - 1920);
 }
 
+#[cfg(any(feature = "encoder", test))]
 fn silk_float_to_fixed_q7(f: f32) -> i32 {
     (f * 128.0 + 0.5) as i32
 }

@@ -174,7 +174,48 @@ class Release(unittest.TestCase):
                                *([] if iphone else ["--no-iphone"]), *([] if hosts else ["--no-hosts"])],
                               env=self.environment, capture_output=True, text=True)
 
-    @unittest.skipUnless(sys.platform == "linux" and shutil.which("zstd"), "Linux release runner")
+    @unittest.skipUnless(shutil.which("zstd"), "release cache needs zstd")
+    def test_release_cache_can_refresh_after_a_nightly_and_repair_a_broken_pointer(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "base", "--allow-empty"], cwd=self.root, check=True)
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip()
+        key = f"cargo-dist-iphone-Linux-ARM64-rust-{sha}"
+        runner = self.root / "runner"
+        runner.mkdir()
+        output = runner / "out"
+        bundle = runner / "nori-dist"
+        # A real, small archive with no dependencies.
+        with tarfile.open(fileobj=(archive := io.BytesIO()), mode="w") as tar:
+            target = tarfile.TarInfo("target")
+            target.type = tarfile.DIRTYPE
+            tar.addfile(target)
+        packed = subprocess.check_output(["zstd", "-q", "-c"], input=archive.getvalue())
+
+        def restore(matched, data=packed, ref="refs/heads/master", source=sha):
+            output.write_text("")
+            if data is not None:
+                bundle.mkdir()
+                (bundle / "state.json").write_text("{}")
+                (bundle / "target.tar.zst").write_bytes(data)
+            env = dict(os.environ, RUNNER_TEMP=str(runner), NORI_DIST_KEY=key, MATCHED_KEY=matched,
+                       GITHUB_OUTPUT=str(output), GITHUB_REF=ref, GITHUB_SHA=source)
+            env.pop("CARGO_TARGET_DIR", None)
+            subprocess.run([ROOT / "tools/host-release/dist-cache.sh", "restore"], cwd=self.root,
+                           env=env, capture_output=True, check=True)
+            if (self.root / "target").exists():
+                (self.root / "target").rmdir()
+            return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+        self.assertEqual(restore("earlier-nightly"), {"restored": "true", "save": "true"})
+        same = key + ".123.1"
+        self.assertEqual(restore(same), {"restored": "true"})
+        for missing in (None, b"truncated"):
+            self.assertEqual(restore(same, missing), {"restored": "false", "save": "true"})
+        self.assertNotIn("save", restore("", ref="refs/pull/42/merge"))
+        self.assertNotIn("save", restore("", source="a" * 40))
+
+    @unittest.skipUnless(shutil.which("zstd"), "release cache needs zstd")
     def test_release_cache_restores_dependencies_without_an_old_executable(self):
         env = dict(os.environ, RUNNER_TEMP=str(self.root / "runner"))
         env.pop("CARGO_TARGET_DIR", None)
@@ -201,6 +242,16 @@ class Release(unittest.TestCase):
         gtk_unit = target / "dist/build/nori-gtk/1234"
         gtk_unit.mkdir(parents=True)
         (gtk_unit / "nori-gtk").hardlink_to(gtk)
+        # A version bump changes the APK and IPA metadata, leaving these
+        # libraries reusable. Cargo needs both the output and its fingerprint.
+        mobile = [("aarch64-linux-android", "nori-android", "libnorimusic.so"),
+                  ("aarch64-apple-ios", "nori-ios", "libnori_ios.a")]
+        for arch, name, library in mobile:
+            dist = target / arch / "dist"
+            fingerprint = dist / "build" / name / "5678/fingerprint"
+            fingerprint.mkdir(parents=True)
+            (fingerprint / "lib").write_bytes(b"fresh")
+            (dist / library).write_bytes(b"mobile")
         skia = target / "dist/build/skia-bindings/1234/out/skia"
         skia.mkdir(parents=True)
         (skia / "libskia.a").write_bytes(b"Skia")
@@ -212,8 +263,20 @@ class Release(unittest.TestCase):
         self.assertFalse(binary.exists())
         self.assertFalse(gtk.exists())
         self.assertFalse(gtk_unit.exists())
+        for arch, name, library in mobile:
+            dist = target / arch / "dist"
+            self.assertEqual((dist / library).read_bytes(), b"mobile")
+            self.assertEqual((dist / "build" / name / "5678/fingerprint/lib").read_bytes(), b"fresh")
         self.assertEqual((skia / "libskia.a").read_bytes(), b"Skia")
         self.assertFalse((skia / "scratch.o").exists())
+
+        # A new desktop link alone shouldn't upload another copy of the same dependencies.
+        client = target / "aarch64-unknown-linux-gnu/dist/build/nori-desktop/5678/fingerprint"
+        client.mkdir(parents=True)
+        (client / "bin-nori-desktop").touch()
+        os.utime(client / "bin-nori-desktop", (2_000_000_000, 2_000_000_000))
+        cache("save")
+        self.assertFalse((Path(env["RUNNER_TEMP"]) / "nori-dist/target.tar.zst").exists())
 
         env["NORI_FLATPAK_CACHE"] = "1"
         binary.write_bytes(b"flatpak client")
@@ -441,6 +504,23 @@ class EmulatedSandbox(unittest.TestCase):
             execute.assert_called_once_with("/usr/bin/bwrap", [
                 "bwrap", "--setenv", "EMPTY", "", "--ro-bind", "/runtime", "/usr", "--", "nori-cli", "--seccomp",
             ])
+
+
+class LinuxReleaseTests(unittest.TestCase):
+    def test_desktop_runs_once_with_the_checks_features(self):
+        test_linux = runpy.run_path(str(ROOT / "tools/host-release/build.py"))["test_linux"]
+        for split in (False, True):
+            with self.subTest(split=split), patch("subprocess.run") as run:
+                env = {"NORI_CARGO_CONFIG": "fontconfig", "NORI_SPLIT_DESKTOP_TEST": str(int(split))}
+                test_linux(ROOT, 4, env)
+                commands = [call.args[0] for call in run.call_args_list]
+                packages = [[cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-p"] for cmd in commands]
+                self.assertCountEqual(sum(packages, []), ["nori-cli", "nori-desktop", "nori-mpris", "nori-output-cpal"])
+                self.assertTrue(all("fontconfig" in cmd for cmd in commands))
+                if split:
+                    self.assertEqual(commands[0][1:3], ["nextest", "run"])
+                    self.assertEqual(packages[0], ["nori-desktop"])
+                self.assertEqual(commands[-1][-1], "--test-threads=1")
 
 
 class MacCrossBuild(unittest.TestCase):
@@ -857,6 +937,26 @@ class NixPackaging(unittest.TestCase):
 
 
 class MacosWidgetPackaging(unittest.TestCase):
+    def test_cached_helpers_get_the_new_version_before_signing_inside_out(self):
+        widgets = runpy.run_path(str(ROOT / "macos/Widgets/build.py"))
+        with tempfile.TemporaryDirectory() as temporary:
+            host = Path(temporary) / "NoriWidgetHost.app"
+            extension = host / "Contents/PlugIns/NoriWidgets.appex"
+            (extension / "Contents").mkdir(parents=True)
+            signed = []
+
+            def sign(bundle, entitlements):
+                info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+                signed.append((bundle, entitlements, info["CFBundleVersion"]))
+
+            with patch.dict(widgets["stamp_widgets"].__globals__, sign=sign):
+                for version in ("1.4.0-beta.6", "1.4.0-beta.7"):
+                    signed.clear()
+                    widgets["stamp_widgets"](host, version)
+                    number = widgets["bundle_versions"](version)["CFBundleVersion"]
+                    self.assertEqual(signed, [(extension, ROOT / "macos/Widgets/NoriWidgets.entitlements", number),
+                                              (host, None, number)])
+
     def test_prebuilt_widget_icon_must_match_the_packaged_app(self):
         app = runpy.run_path(str(ROOT / "tools/host-release/app.py"))
         with tempfile.TemporaryDirectory() as temporary, patch("platform.system", return_value="Darwin"), \

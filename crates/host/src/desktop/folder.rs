@@ -18,7 +18,7 @@ impl Client {
     /// A new bug report about `crash` ([`crate::keep_log`]'s) in this client, the profile playing from
     /// `source` ([`nori_core::Core::source_report`]; empty without one).
     pub fn crash_issue_link(self, source: String, crash: String) -> String {
-        let version = format!("{} ({})", env!("CARGO_PKG_VERSION"), if cfg!(debug_assertions) { "debug" } else { "release" });
+        let version = format!("{} ({})", nori_core::app_version(), if cfg!(debug_assertions) { "debug" } else { "release" });
         let platform = format!("{self:?} on {} {}", std::env::consts::OS, std::env::consts::ARCH);
         nori_core::report::crash_issue_link(version, platform, source, crash)
     }

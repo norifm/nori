@@ -1,6 +1,5 @@
 [package]
 name = "nori-library"
-version.workspace = true
 edition.workspace = true
 
 # The music library as the app shows it: play history and the taste model, mixes, smart playlists, M3U,

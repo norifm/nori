@@ -20,7 +20,7 @@ def worktrees(root):
 def server_env(root, roots, cargo_env, environ):
     """The server's environment: the sccache settings Cargo gives compiles, and every worktree's root."""
     sccache = {k: v for k, v in cargo_env.items() if k.startswith("SCCACHE_") and isinstance(v, str)}
-    return {**environ, **sccache, "SCCACHE_BASEDIRS": ":".join(sorted({*roots, str(root)}))}
+    return {**sccache, **environ, "SCCACHE_BASEDIRS": ":".join(sorted({*roots, str(root)}))}
 
 
 def knows(root, basedirs):
@@ -33,14 +33,21 @@ def share(root):
     import tomllib
     cargo_env = tomllib.loads((root / ".cargo/config.toml").read_text()).get("env", {})
     env = server_env(root, worktrees(root), cargo_env, os.environ)
-    # Starts the server with this environment if none runs.
     stats = subprocess.run(["sccache", "--show-stats", "--stats-format", "json"], env=env,
                            capture_output=True, text=True)
-    basedirs = json.loads(stats.stdout).get("basedirs") if stats.returncode == 0 else None
+    info = json.loads(stats.stdout) if stats.returncode == 0 else {}
+    basedirs = info.get("basedirs")
     # An sccache without basedirs has nothing to restart for.
-    if basedirs is None or knows(root, basedirs):
+    if basedirs is None:
         return
-    subprocess.run(["sccache", "--stop-server"], env=env, capture_output=True)
+    # With no server, sccache 0.23 reports the client's requested roots and a
+    # null cache mode. Start it here before rustc starts one without the roots.
+    # Keep the existing registration behavior for versions without this field.
+    offline = "effective_cache_mode" in info and info["effective_cache_mode"] is None
+    if not offline:
+        if knows(root, basedirs):
+            return
+        subprocess.run(["sccache", "--stop-server"], env=env, capture_output=True)
     subprocess.run(["sccache", "--start-server"], env=env, capture_output=True, check=True)
 
 

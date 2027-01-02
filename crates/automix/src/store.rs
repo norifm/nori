@@ -1,11 +1,11 @@
-//! The `track_analysis` and `vocal_curve` tables, and the streaming analyser that feeds them.
+//! The `track_analysis` and `vocal_curve` tables, and their queries.
 
 use nori_model::{BarProfile, Beat, Edge, TrackAnalysis, VocalSpan};
 use nori_mix::automix::vocal::VocalCurve;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use std::sync::LazyLock;
 
-use super::analysis::Analyzer;
+pub use super::analysis::AnalysisStream;
 use super::plan::matches_duration;
 use super::VocalPhrases;
 #[cfg(test)]
@@ -513,38 +513,6 @@ pub fn missing(c: &Connection, songs: &[(&str, i64)]) -> rusqlite::Result<Vec<bo
     static SELECT: LazyLock<String> = LazyLock::new(|| format!("{ROWS_AND_CURVES} AND t.song_id=?1"));
     let mut st = c.prepare_cached(&SELECT)?;
     songs.iter().map(|&(id, ms)| Ok(!st.query_row(params![id, COMPLETE_ENDING], |r| current(r, ms)).optional()?.unwrap_or(false))).collect()
-}
-
-/// A song measured as it is decoded, fed buffer by buffer.
-pub struct AnalysisStream {
-    a: Analyzer,
-    channels: usize,
-}
-
-impl AnalysisStream {
-    /// `expected_ms` (0 if unknown) sizes the buffers so feeding never reallocates.
-    pub fn new(rate: u32, channels: usize, expected_ms: u64) -> Self {
-        AnalysisStream { a: Analyzer::new(rate.max(1), expected_ms), channels: channels.clamp(1, 8) }
-    }
-
-    /// One that measures only the song's loudness.
-    pub fn loudness(rate: u32, channels: usize, expected_ms: u64) -> Self {
-        AnalysisStream { a: Analyzer::loudness(rate.max(1), expected_ms), channels: channels.clamp(1, 8) }
-    }
-
-    /// Interleaved float samples.
-    pub fn feed_f32(&mut self, x: &[f32]) {
-        self.a.feed_interleaved(x, self.channels, |v| v);
-    }
-
-    /// [`Analyzer::music_ms`].
-    pub fn music_ms(&self) -> (i64, i64) {
-        self.a.music_ms()
-    }
-
-    pub fn into_analyzer(self) -> Analyzer {
-        self.a
-    }
 }
 
 #[cfg(test)]

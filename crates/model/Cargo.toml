@@ -1,6 +1,5 @@
 [package]
 name = "nori-model"
-version.workspace = true
 edition.workspace = true
 
 # The shapes every part of the core shares: the library's records as the server sends them and the app

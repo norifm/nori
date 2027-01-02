@@ -158,12 +158,13 @@ pub fn clicks(heard: &[i16], rate: u32, ratio: f64) -> Vec<usize> {
     let w = rate as usize / 100;
     let mut found = Vec::new();
     for c in 0..2 {
-        let x: Vec<i32> = heard.iter().skip(c).step_by(2).map(|&v| v as i32).collect();
-        let d2: Vec<i32> = x.windows(3).map(|t| (t[2] - 2 * t[1] + t[0]).abs()).collect();
-        // The largest before each frame (from w back, to the one before its neighbor) and after it.
-        let (before, after) = (running_max(&d2, w - 1), running_max(&d2, w - 2));
+        let d2: Vec<i32> = heard.windows(5).skip(c).step_by(2)
+            .map(|t| (i32::from(t[4]) - 2 * i32::from(t[2]) + i32::from(t[0])).abs()).collect();
+        // Both sides skip the immediate neighbor. The left window has one extra sample.
+        let peaks = running_max(&d2, w - 2);
         for k in w..d2.len().saturating_sub(w) {
-            let around = before[k - w].max(after[k + 2]).max(1);
+            let before = d2[k - w].max(peaks[k - w + 1]);
+            let around = before.max(peaks[k + 2]).max(1);
             if d2[k] as f64 > ratio * around as f64 {
                 found.push(k + 1);
             }
@@ -178,16 +179,33 @@ pub fn clicks(heard: &[i16], rate: u32, ratio: f64) -> Vec<usize> {
 /// of `len` keeps the largest so far from its start and to its end, so any `len` values in a row are one
 /// block's end and the next one's start.
 fn running_max(d: &[i32], len: usize) -> Vec<i32> {
-    let (mut from_start, mut to_end) = (d.to_vec(), d.to_vec());
-    for block in from_start.chunks_mut(len) {
-        for i in 1..block.len() {
-            block[i] = block[i].max(block[i - 1]);
-        }
+    if d.len() < len {
+        return Vec::new();
     }
-    for block in to_end.chunks_mut(len) {
+    let mut peaks = d.to_vec();
+    for block in peaks.chunks_mut(len) {
         for i in (1..block.len()).rev() {
             block[i - 1] = block[i - 1].max(block[i]);
         }
     }
-    (0..(d.len() + 1).saturating_sub(len)).map(|i| to_end[i].max(from_start[i + len - 1])).collect()
+    peaks.truncate(d.len() + 1 - len);
+    // Each suffix is consumed once. Overwrite it as the matching prefix arrives.
+    // The first window already holds a whole block.
+    for (out, block) in peaks[1..].chunks_mut(len).zip(d.chunks(len).skip(1)) {
+        let mut prefix = i32::MIN;
+        for (peak, &value) in out.iter_mut().zip(block) {
+            prefix = prefix.max(value);
+            *peak = (*peak).max(prefix);
+        }
+    }
+    peaks
+}
+
+#[test]
+fn peaks_match_each_window_across_block_boundaries() {
+    let values = [5, 1, 2, 0, 7, 3, 5, 1, 9, 0, 2];
+    for len in 1..=values.len() + 1 {
+        let expected: Vec<_> = values.windows(len).map(|w| *w.iter().max().unwrap()).collect();
+        assert_eq!(running_max(&values, len), expected);
+    }
 }

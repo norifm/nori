@@ -1,0 +1,12 @@
+# Generated from Cargo manifests by tools/bazel/generate.py.
+load("//tools/bazel:workspace.bzl", "workspace_crate")
+
+workspace_crate({'name': 'nori-lyrics-kernel',
+ 'edition': '2021',
+ 'version': '0.0.0',
+ 'targets': [{'name': 'nori_lyrics_kernel', 'kind': 'lib', 'root': 'src/lib.rs', 'test': True}],
+ 'features': {'tests': [], 'desktop': [], 'desktop-tests': []},
+ 'local': [],
+ 'registry': [],
+ 'resources': [],
+ 'aliases': {}})

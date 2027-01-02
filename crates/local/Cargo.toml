@@ -1,6 +1,5 @@
 [package]
 name = "nori-local"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Local files: music on this device read as a library: finding the files, their tags and pictures, a song's identity across moves, albums and artists"

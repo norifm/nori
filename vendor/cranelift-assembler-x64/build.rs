@@ -20,6 +20,9 @@ fn main() {
         return;
     }
     let built_files = [meta::generate_rust_assembler(out_dir, "assembler.rs")];
+    // The library includes the generated source. Only the file-listing binary
+    // embeds the build path and needs recompiling in another checkout.
+    println!("cargo:rustc-env=NORI_GENERATED_SOURCE_DIR={}", out_dir.display());
 
     // Generating this additional bit of Rust is necessary for listing the
     // generated files.

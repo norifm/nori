@@ -6,6 +6,7 @@
 //! song for the whole chain is found (Viterbi). The steps back are kept for one stretch of the song at a time and the
 //! rest is worked out again, so a long song takes little memory.
 
+use nori_lyrics_kernel::{most, Frame, FELL, FOLLOWED, WAITED};
 use nori_model::letters::fold;
 use nori_model::{LyricLine, LyricWord, Lyrics, LyricsTiming};
 use nori_audio::sung::{Sung, KINDS, RATE};
@@ -172,17 +173,6 @@ impl Scores {
     }
 }
 
-/// How a letter was reached: from the silence before it, or straight from the letter before it. Else it goes on.
-const WAITED: u8 = 1;
-const FOLLOWED: u8 = 2;
-/// The silence before a letter began with this frame.
-const FELL: u8 = 4;
-
-/// `f32::max` also minds what is no number, which none is here, and is slower for it.
-fn most(a: f32, b: f32) -> f32 {
-    if a > b { a } else { b }
-}
-
 /// What each letter costs in a frame, apart from the letters: factors and terms instead of choices, for the compiler to work
 /// on several letters at once.
 struct Costs {
@@ -286,22 +276,12 @@ impl<'a> Search<'a> {
         let (wait, last, on) = (&s.wait[low..high], &s.on[low..high], &s.on[low + 1..][..n]);
         let (starts, again, passes) = (&self.costs.starts[low..high], &self.costs.again[low..high], &self.costs.passes[low..high]);
         let (silent, made) = (&mut new.wait[low..high], &mut new.on[low + 1..][..n]);
-        for k in 0..n {
-            silent[k] = most(wait[k], last[k]) + blank + passes[k] * passed;
-            // A syllable only starts once.
-            made[k] = row[usize::from(codes[k]) % 32] + most(on[k], most(wait[k], last[k] + again[k]) + starts[k] * help);
-        }
+        let frame = Frame { row: &row, blank, help, passed, codes, wait, last, on, starts, again, passes };
+        nori_lyrics_kernel::viterbi_step(frame, silent, made, back.as_deref_mut().map(|b| &mut b[low - offset..high - offset]));
         if let Some(back) = back.as_deref_mut() {
-            let to = &mut back[low - offset..high - offset];
-            for k in 0..n {
-                let follows = last[k] + again[k];
-                let enters = most(wait[k], follows) + starts[k] * help > on[k];
-                let how = if wait[k] >= follows { WAITED } else { FOLLOWED };
-                to[k] = if enters { how } else { 0 } | if last[k] > wait[k] { FELL } else { 0 };
-            }
             back[high - offset] = if s.on[high] > s.wait[high] { FELL } else { 0 };
         }
-        // Only line openings have cues. Keep the two dense loops above
+        // Only line openings have cues. Keep the two dense loops in viterbi_step
         // vectorizable, especially for the unconstrained whole-song searches.
         if !self.cues.is_empty() {
             let first = self.cues.partition_point(|&(i, _)| i < low);

@@ -1,29 +1,32 @@
-use crate::bands::{
-    SPREAD_AGGRESSIVE, SPREAD_NONE, SPREAD_NORMAL, compute_band_energies, denormalise_bands, haar1,
-    log2amp, normalise_bands, quant_all_bands, spreading_decision,
-};
+use crate::bands::{SPREAD_NORMAL, denormalise_bands, log2amp, quant_all_bands};
+#[cfg(any(feature = "encoder", test))]
+use crate::bands::{SPREAD_AGGRESSIVE, SPREAD_NONE, compute_band_energies, haar1, normalise_bands, spreading_decision};
 use crate::modes::{CeltMode, SPREAD_ICDF, TAPSET_ICDF, TF_SELECT_TABLE, TRIM_ICDF};
-use crate::quant_bands::{
-    quant_coarse_energy_advanced, quant_energy_finalise, quant_fine_energy, unquant_coarse_energy,
-    unquant_energy_finalise, unquant_fine_energy,
-};
+use crate::quant_bands::{unquant_coarse_energy, unquant_energy_finalise, unquant_fine_energy};
+#[cfg(any(feature = "encoder", test))]
+use crate::quant_bands::{quant_coarse_energy_advanced, quant_energy_finalise, quant_fine_energy};
 use crate::range_coder::RangeCoder;
 use crate::rate::{BITRES, clt_compute_allocation};
+#[cfg(any(feature = "encoder", test))]
 use crate::silk::define::TYPE_VOICED;
 use core::mem::MaybeUninit;
 
+#[cfg(any(feature = "encoder", test))]
 #[cfg(not(feature = "std"))]
 use crate::compat::Math;
 use crate::fixedvec::FixedVec;
 
 mod plc;
 #[inline]
+#[cfg(any(feature = "encoder", test))]
 fn bitrate_to_bits(bitrate: i32, fs: i32, frame_size: i32) -> i32 {
     bitrate * 6 / (6 * fs / frame_size)
 }
 
+#[cfg(any(feature = "encoder", test))]
 pub(crate) const OPUS_BITRATE_MAX: i32 = -1;
 #[allow(clippy::too_many_arguments)]
+#[cfg(any(feature = "encoder", test))]
 fn compute_vbr(
     mode: &CeltMode,
     analysis: &AnalysisInfo,
@@ -103,10 +106,12 @@ fn compute_vbr(
     }
     target.min(2 * base_target)
 }
+#[cfg(any(feature = "encoder", test))]
 const EMEANS_F: [f32; 25] = [
     6.4375, 6.25, 5.75, 5.3125, 5.0625, 4.8125, 4.5, 4.375, 4.875, 4.6875, 4.5625, 4.4375, 4.875,
     4.625, 4.3125, 4.5, 4.375, 4.625, 4.75, 4.4375, 3.75, 3.75, 3.75, 3.75, 3.75,
 ];
+#[cfg(any(feature = "encoder", test))]
 fn compute_max_depth(
     mode: &CeltMode,
     band_log_e: &[f32],
@@ -143,22 +148,30 @@ const CELT_NB_X_CH: usize = CELT_NB_EBANDS * CELT_MAX_CHANNELS;
 /// MDCT overlap for the default mode.
 const CELT_OVERLAP: usize = 120;
 /// CELT synthesis / decode memory window per channel.
+#[cfg(any(feature = "encoder", test))]
 const CELT_CHANNEL_MEM: usize = 2048 + CELT_OVERLAP;
 /// `channels * channel_mem` worst case.
+#[cfg(any(feature = "encoder", test))]
 const CELT_SYN_MEM: usize = CELT_MAX_CHANNELS * CELT_CHANNEL_MEM;
 /// Prefilter comb-filter memory: `channels * COMBFILTER_MAXPERIOD`.
 const CELT_PREFILTER_MEM: usize = CELT_MAX_CHANNELS * COMBFILTER_MAXPERIOD;
 /// Encoder input buffer stride: `(MAX_FRAME_SIZE + overlap) * channels`.
+#[cfg(any(feature = "encoder", test))]
 const CELT_BUFSTRIDE: usize = (MAX_FRAME_SIZE + CELT_OVERLAP) * CELT_MAX_CHANNELS;
 /// `MAX_FRAME_SIZE * channels`.
+#[cfg(any(feature = "encoder", test))]
 const CELT_FRAME_X_CH: usize = MAX_FRAME_SIZE * CELT_MAX_CHANNELS;
 /// Frequency scratch (+4 padding for NEON pre-rotation over-read).
+#[cfg(any(feature = "encoder", test))]
 const CELT_W_FREQ: usize = CELT_FRAME_X_CH + 4;
 /// PVQ stride-access scratch: `frame_x_ch + STRIDE_ACCESS_PAD`.
+#[cfg(any(feature = "encoder", test))]
 const CELT_W_X_ENC: usize = CELT_FRAME_X_CH + STRIDE_ACCESS_PAD;
 /// Prefilter pre-scratch: `channels * (COMBFILTER_MAXPERIOD + MAX_FRAME_SIZE)`.
+#[cfg(any(feature = "encoder", test))]
 const CELT_PREFILTER_PRE: usize = CELT_MAX_CHANNELS * (COMBFILTER_MAXPERIOD + MAX_FRAME_SIZE);
 /// Prefilter pitch buffer: `(COMBFILTER_MAXPERIOD + MAX_FRAME_SIZE) >> 1`.
+#[cfg(any(feature = "encoder", test))]
 const CELT_PREFILTER_PITCH: usize = (COMBFILTER_MAXPERIOD + MAX_FRAME_SIZE) >> 1;
 /// Decoder `w_x`: `DECODE_BUFFER_SIZE * channels + STRIDE_ACCESS_PAD`.
 const CELT_W_X_DEC: usize = DECODE_BUFFER_SIZE * CELT_MAX_CHANNELS + STRIDE_ACCESS_PAD;
@@ -184,6 +197,7 @@ fn resampling_factor(sampling_rate: i32) -> usize {
 /// libopus `compute_mdcts` with `upsample != 1`: keep only the first
 /// `N/upsample` coefficients (the API Nyquist band), scale them by `upsample`
 /// to preserve energy after zero-stuffing, and zero the rest.
+#[cfg(any(feature = "encoder", test))]
 fn upsample_scale_zero(freq: &mut [f32], frame_size: usize, upsample: usize, channels: usize) {
     if upsample <= 1 {
         return;
@@ -198,12 +212,14 @@ fn upsample_scale_zero(freq: &mut [f32], frame_size: usize, upsample: usize, cha
     }
 }
 
+#[cfg(any(feature = "encoder", test))]
 #[cfg(target_arch = "aarch64")]
 use core::arch::aarch64::*;
 
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
 #[allow(unsafe_op_in_unsafe_fn)]
+#[cfg(any(feature = "encoder", test))]
 unsafe fn sum_abs_neon(x: &[f32], n: usize) -> f32 {
     let mut sum_vec = vdupq_n_f32(0.0);
     let mut i = 0;
@@ -246,6 +262,7 @@ unsafe fn sum_abs_neon(x: &[f32], n: usize) -> f32 {
 }
 
 #[inline(always)]
+#[cfg(any(feature = "encoder", test))]
 fn sum_abs(x: &[f32]) -> f32 {
     #[cfg(target_arch = "x86_64")]
     unsafe {
@@ -263,6 +280,7 @@ fn sum_abs(x: &[f32]) -> f32 {
     }
 }
 
+#[cfg(any(feature = "encoder", test))]
 const MAX_FRAME_SIZE: usize = 2880;
 
 /// Largest CELT-internal synthesis buffer. The CELT decoder writes `n + overlap`
@@ -271,6 +289,7 @@ const MAX_FRAME_SIZE: usize = 2880;
 /// (Reduced from a previous 3072 to shrink the heap-free footprint.)
 const DECODE_BUFFER_SIZE: usize = 2048;
 
+#[cfg(any(feature = "encoder", test))]
 const INV_TABLE: [u8; 128] = [
     255, 255, 156, 110, 86, 70, 59, 51, 45, 40, 37, 33, 31, 28, 26, 25, 23, 22, 21, 20, 19, 18, 17,
     16, 16, 15, 15, 14, 13, 13, 12, 12, 12, 12, 11, 11, 11, 10, 10, 10, 9, 9, 9, 9, 9, 9, 8, 8, 8,
@@ -279,6 +298,7 @@ const INV_TABLE: [u8; 128] = [
     3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2,
 ];
 
+#[cfg(any(feature = "encoder", test))]
 const MAX_TRANSIENT_LEN: usize = 3000;
 
 #[derive(Debug, Clone, Copy)]
@@ -297,6 +317,7 @@ pub struct AnalysisInfo {
     pub leak_boost: [u8; 19], // LEAK_BANDS = 19
 }
 
+#[cfg(any(feature = "encoder", test))]
 impl AnalysisInfo {
     /// The all-zero analysis of a new or reset libopus analysis state.
     pub(crate) const fn zeroed() -> Self {
@@ -337,6 +358,7 @@ impl Default for AnalysisInfo {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(any(feature = "encoder", test))]
 fn transient_analysis(
     input: &[f32],
     len: usize,
@@ -436,6 +458,7 @@ fn transient_analysis(
     is_transient
 }
 
+#[cfg(any(feature = "encoder", test))]
 fn l1_metric(tmp: &[f32], n: usize, lm: i32, bias: f32) -> f32 {
     #[cfg(target_arch = "x86_64")]
     unsafe {
@@ -457,6 +480,7 @@ fn l1_metric(tmp: &[f32], n: usize, lm: i32, bias: f32) -> f32 {
     l1 + (lm as f32) * bias * l1
 }
 
+#[cfg(any(feature = "encoder", test))]
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx")]
 unsafe fn sum_abs_avx(x: &[f32], n: usize) -> f32 {
@@ -500,6 +524,7 @@ unsafe fn sum_abs_avx(x: &[f32], n: usize) -> f32 {
     out
 }
 
+#[cfg(any(feature = "encoder", test))]
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx")]
 unsafe fn l1_metric_avx(tmp: &[f32], n: usize, lm: i32, bias: f32) -> f32 {
@@ -509,6 +534,7 @@ unsafe fn l1_metric_avx(tmp: &[f32], n: usize, lm: i32, bias: f32) -> f32 {
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
+#[cfg(any(feature = "encoder", test))]
 unsafe fn l1_metric_neon(tmp: &[f32], n: usize, lm: i32, bias: f32) -> f32 {
     unsafe {
         let mut sum4 = vdupq_n_f32(0.0);
@@ -547,11 +573,14 @@ unsafe fn l1_metric_neon(tmp: &[f32], n: usize, lm: i32, bias: f32) -> f32 {
     }
 }
 
+#[cfg(any(feature = "encoder", test))]
 const MAX_NB_EBANDS: usize = 21;
 
+#[cfg(any(feature = "encoder", test))]
 const MAX_TF_TMP: usize = 176;
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(any(feature = "encoder", test))]
 fn tf_analysis(
     mode: &CeltMode,
     len: usize,
@@ -716,6 +745,7 @@ fn tf_analysis(
     tf_select
 }
 
+#[cfg(any(feature = "encoder", test))]
 fn tf_encode(
     start: usize,
     end: usize,
@@ -811,6 +841,7 @@ fn tf_decode(
     }
 }
 
+#[cfg(any(feature = "encoder", test))]
 fn stereo_analysis(m: &CeltMode, x: &[f32], lm: i32, n0: usize) -> bool {
     let mut sum_lr = 1e-9f32;
     let mut sum_ms = 1e-9f32;
@@ -1398,6 +1429,7 @@ fn comb_filter_inplace(
 
 // 3.1416/3.141593 literals mirror celt_encoder.c; keep them verbatim.
 #[allow(clippy::approx_constant)]
+#[cfg(any(feature = "encoder", test))]
 fn run_prefilter(
     in_buf: &mut [f32],
     prefilter_mem: &mut [f32],
@@ -1644,6 +1676,7 @@ fn run_prefilter(
 /// Append one frame of pre-emphasized, unfiltered input to a channel's
 /// `prefilter_mem` history (libopus `run_prefilter`, which runs every frame
 /// whether or not the comb filter is enabled).
+#[cfg(any(feature = "encoder", test))]
 fn push_prefilter_history(mem: &mut [f32], frame: &[f32]) {
     let (n, max_period) = (frame.len(), mem.len());
     if n >= max_period {
@@ -1660,6 +1693,7 @@ fn push_prefilter_history(mem: &mut [f32], frame: &[f32]) {
 /// `MAX_PVQ_N * 8`, which had no access pattern justifying it.)
 const STRIDE_ACCESS_PAD: usize = crate::pvq::MAX_PVQ_N;
 
+#[cfg(any(feature = "encoder", test))]
 pub struct CeltEncoder {
     mode: &'static CeltMode,
     channels: usize,
@@ -1756,13 +1790,16 @@ struct FrameDecisions {
     weak_transient: bool,
 }
 
+#[cfg(any(feature = "encoder", test))]
 const INTEN_THRESHOLDS: [i32; 21] = [
     1, 2, 3, 4, 5, 6, 7, 8, 16, 24, 36, 44, 50, 56, 62, 67, 72, 79, 88, 106, 134,
 ];
+#[cfg(any(feature = "encoder", test))]
 const INTEN_HYSTERESIS: [i32; 21] = [
     1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 3, 3, 4, 5, 6, 8, 8,
 ];
 
+#[cfg(any(feature = "encoder", test))]
 fn hysteresis_decision(val: i32, thresholds: &[i32], hysteresis: &[i32], prev: i32) -> i32 {
     let mut i = 0;
     while i < thresholds.len() {
@@ -1783,6 +1820,7 @@ fn hysteresis_decision(val: i32, thresholds: &[i32], hysteresis: &[i32], prev: i
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(any(feature = "encoder", test))]
 fn alloc_trim_analysis(
     mode: &CeltMode,
     x: &[f32],
@@ -1857,6 +1895,7 @@ fn alloc_trim_analysis(
 }
 
 #[inline(always)]
+#[cfg(any(feature = "encoder", test))]
 fn median3(a: f32, b: f32, c: f32) -> f32 {
     let mut v = [a, b, c];
     crate::compat::sort_by(&mut v[..], |x, y| {
@@ -1866,6 +1905,7 @@ fn median3(a: f32, b: f32, c: f32) -> f32 {
 }
 
 #[inline(always)]
+#[cfg(any(feature = "encoder", test))]
 fn median5(v: &[f32]) -> f32 {
     let mut x = [v[0], v[1], v[2], v[3], v[4]];
     crate::compat::sort_by(&mut x[..], |a, b| {
@@ -1875,6 +1915,7 @@ fn median5(v: &[f32]) -> f32 {
 }
 
 // Port of celt_encoder.c tone_lpc / tone_detect (float path, no FIXED_POINT shifts)
+#[cfg(any(feature = "encoder", test))]
 fn tone_lpc(x: &[f32], len: usize, delay: usize, lpc: &mut [f32; 2]) -> bool {
     // returns true on fail
     if len <= 2 * delay {
@@ -1934,6 +1975,7 @@ fn tone_lpc(x: &[f32], len: usize, delay: usize, lpc: &mut [f32; 2]) -> bool {
     false
 }
 
+#[cfg(any(feature = "encoder", test))]
 fn tone_detect(in_buf: &[f32], cc: usize, n: usize, fs: i32) -> (f32, f32) {
     // in_buf is at least N samples per channel, we use N = n (frame+overlap)
     // For CC==2, average channels; for float, no shift scaling.
@@ -1969,6 +2011,7 @@ fn tone_detect(in_buf: &[f32], cc: usize, n: usize, fs: i32) -> (f32, f32) {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(any(feature = "encoder", test))]
 fn dynalloc_analysis_simple(
     mode: &CeltMode,
     band_log_e: &[f32],
@@ -2185,6 +2228,7 @@ fn dynalloc_analysis_simple(
     }
 }
 
+#[cfg(any(feature = "encoder", test))]
 impl CeltEncoder {
     pub fn new(mode: &'static CeltMode, channels: usize) -> Self {
         Self::with_sampling_rate(mode, channels, 48000)

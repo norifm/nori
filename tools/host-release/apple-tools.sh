@@ -70,6 +70,9 @@ install_iphone_sdk() {
 }
 
 case "$kind" in
+  signing)
+    install_rcodesign
+    ;;
   macos)
     install_macos_sdk
     install_rcodesign
@@ -92,7 +95,7 @@ case "$kind" in
     chmod +x "$dir/bin/iphone-cc"
     ;;
   *)
-    echo "usage: $0 macos|macos-sdk|iphone|iphone-sdk" >&2
+    echo "usage: $0 signing|macos|macos-sdk|iphone|iphone-sdk" >&2
     exit 2
     ;;
 esac

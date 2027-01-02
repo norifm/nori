@@ -1,6 +1,5 @@
 [package]
 name = "nori-sign-in-page"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "A provider's sign-in page in the system's web view: what the sign-in window's own process runs"

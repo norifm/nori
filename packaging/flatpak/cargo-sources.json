@@ -12820,19 +12820,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/zopfli/zopfli-0.8.4.crate",
-    "sha256": "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11",
-    "dest": "cargo/vendor/zopfli-0.8.4"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11\", \"files\": {}}",
-    "dest": "cargo/vendor/zopfli-0.8.4",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/zune-core/zune-core-0.5.6.crate",
     "sha256": "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a",
     "dest": "cargo/vendor/zune-core-0.5.6"

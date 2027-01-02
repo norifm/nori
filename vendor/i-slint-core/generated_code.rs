@@ -77,10 +77,10 @@ impl PlaceOffset {
 ///
 /// # Safety
 /// There must be a component at `object`, and each offset must be the one of a [`Property`] in it.
-pub unsafe fn set_constant_offsets(object: Object, offsets: &[PlaceOffset]) {
-    for offset in offsets {
+pub unsafe fn set_constant_offsets(object: Object, offsets: &[usize]) {
+    for &offset in offsets {
         // Safety: a `Property` starts with its handle since it is `repr(C)`.
-        unsafe { component::<PropertyHandle>(offset.of(object)) }.set_constant();
+        unsafe { component::<PropertyHandle>(object.wrapping_byte_add(offset)) }.set_constant();
     }
 }
 
@@ -510,6 +510,22 @@ pub enum ParentNode {
     Root,
     /// It is an instance of the repeater with this index in the component.
     Repeater(u32),
+}
+
+/// Keep the field names out of the generated Rust for every node of the window.
+pub const fn item_node(
+    is_accessible: bool,
+    children_count: u32,
+    children_index: u32,
+    parent_index: u32,
+    item_array_index: u32,
+) -> ItemTreeNode {
+    ItemTreeNode::Item { is_accessible, children_count, children_index, parent_index, item_array_index }
+}
+
+/// A placeholder for the children of a repeater.
+pub const fn dynamic_node(index: u32, parent_index: u32) -> ItemTreeNode {
+    ItemTreeNode::DynamicTree { index, parent_index }
 }
 
 /// An item at `offset` bytes from the start of the component.

@@ -698,9 +698,9 @@ struct AboutRows: View {
     static var version: String {
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
         #if DEBUG
-        return "\(String(cString: nori_ios_version())) (\(build), debug)"
+        return "\(appVersion) (\(build), debug)"
         #else
-        return "\(String(cString: nori_ios_version())) (\(build))"
+        return "\(appVersion) (\(build))"
         #endif
     }
     static var platform: String { "iOS \(UIDevice.current.systemVersion), Apple \(model)" }

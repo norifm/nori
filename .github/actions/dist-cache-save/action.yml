@@ -1,5 +1,5 @@
 name: Save release dependencies
-description: Keep one build per target and compiler per day.
+description: Refresh the dependencies for the next build of this target and compiler.
 inputs:
   retention-days:
     description: How long to keep the compiled dependencies
@@ -30,4 +30,5 @@ runs:
       uses: actions/cache/save@v6
       with:
         path: ${{ runner.temp }}/nori-dist-ref
-        key: ${{ env.NORI_DIST_KEY }}
+        # A pointer can outlive its artifact. An immutable key must also allow a repair on the same commit.
+        key: ${{ env.NORI_DIST_KEY }}.${{ github.run_id }}.${{ github.run_attempt }}

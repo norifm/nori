@@ -220,6 +220,7 @@ impl Nori {
     /// rhythm model, which answers with `end_read`, and `spell` songs for the words of their lyrics, answered with
     /// `words_placed`.
     pub async fn open(tell: js_sys::Function, wake: js_sys::Function, hear: js_sys::Function, spell: js_sys::Function) -> Result<Nori, JsValue> {
+        nori_core::set_app_version(env!("CARGO_PKG_VERSION").into());
         std::panic::set_hook(Box::new(said_panic));
         let kept = sqlite_wasm_vfs::sahpool::install::<sqlite_wasm_rs::WasmOsCallback>(&Default::default(), true).await;
         if let Ok(pool) = &kept {

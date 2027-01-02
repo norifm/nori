@@ -12,8 +12,8 @@
 extern "C" {
 #endif
 
-/// The workspace version; a static string, never freed.
-const char *nori_ios_version(void);
+/// Gives the library the app bundle's version before opening a session.
+void nori_ios_set_version(const char *version);
 
 /// Frees a string this library handed out.
 void nori_ios_free(char *s);

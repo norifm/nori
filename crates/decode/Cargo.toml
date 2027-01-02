@@ -1,6 +1,5 @@
 [package]
 name = "nori-decode"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Packet decoders shared by the player and the web codec worker"

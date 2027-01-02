@@ -75,8 +75,9 @@ pub type ProgressWriter = Box<dyn Fn(i64, nori_player::pipeline::ProgressState) 
 pub trait Library: Send + 'static {
     fn locate(&mut self, id: &ItemKey) -> Result<Located, String>;
     fn progress_writer(&self, _id: &ItemKey) -> Option<ProgressWriter> { None }
-    /// Only providers with progress support construct a request. Its answer wakes the engine.
-    fn request_resume(&self, _id: &ItemKey, _request: impl FnOnce() -> nori_player::pipeline::Resume) {}
+    /// Call the factory once for a provider with progress support, otherwise leave it unused.
+    /// Its answer wakes the engine.
+    fn request_resume(&self, _id: &ItemKey, _request: &mut dyn FnMut() -> nori_player::pipeline::Resume) {}
     /// An alternative recording to open while the queue continues to refer to the selected song.
     fn playback_copy(&mut self, _id: &ItemKey) -> Option<Located> {
         None
@@ -194,8 +195,10 @@ impl Kept {
 }
 
 /// The engine's [`Songs`]: the library's songs, their loaders kept while needed.
-pub struct Sources<L: Library> {
-    pub library: L,
+pub struct Sources {
+    // Lookups happen at song boundaries. Store one library per engine so the decoder,
+    // playback worker and offload paths compile once across library implementations.
+    pub library: Box<dyn Library>,
     /// Decoded to float for high quality output, else 16-bit.
     pub encoding: Encoding,
     platform: Platform,
@@ -213,11 +216,11 @@ pub struct Sources<L: Library> {
     pub(crate) turns: Option<Turns>,
 }
 
-impl<L: Library> Sources<L> {
+impl Sources {
     /// `load` from `nori_player::transport::load_control`; `engine` is woken when awaited bytes arrive;
     /// the loaders' requests are `fetching`'s.
-    pub fn new(library: L, load: [i64; 5], platform: Platform, waits: Waits, engine: Thread, fetching: Arc<Fetching>) -> Sources<L> {
-        Sources { library, encoding: Encoding::Pcm16, platform, load, waits, engine, loaders: Vec::new(), pending_copy: None, fetching, opened: None, apart: Vec::new(), turns: None }
+    pub fn new(library: impl Library, load: [i64; 5], platform: Platform, waits: Waits, engine: Thread, fetching: Arc<Fetching>) -> Sources {
+        Sources { library: Box::new(library), encoding: Encoding::Pcm16, platform, load, waits, engine, loaders: Vec::new(), pending_copy: None, fetching, opened: None, apart: Vec::new(), turns: None }
     }
 
     /// Reuse only the same stream of a song. A failure gets another try when the network returns.
@@ -571,12 +574,12 @@ impl<L: Library> Sources<L> {
     }
 }
 
-impl<L: Library> Songs for Sources<L> {
+impl Songs for Sources {
     type Reading = Demuxed;
 
     fn resume_position(&self, id: &ItemKey) -> Option<Arc<std::sync::OnceLock<i64>>> {
         let mut position = None;
-        self.library.request_resume(id, || {
+        self.library.request_resume(id, &mut || {
             let fetching = self.fetching.clone();
             let engine = self.engine.clone();
             let (request, result) = nori_player::pipeline::Resume::new(self.library.about(id).duration_ms, move || fetching.wake(&engine));

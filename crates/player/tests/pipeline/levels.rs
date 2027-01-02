@@ -1,7 +1,7 @@
 //! Measured transition loudness (100 ms windows): per-song gains, no steps, gentle loudness-match release.
 
 use nori_player::automix::ANALYSIS_VERSION;
-use nori_player::sim::{prefs_off, Player};
+use nori_player::sim::{prefs_off, Player, Track};
 use nori_player::transitions::TransitionPrefs;
 use nori_player::types::{BarProfile, MixStyle, TrackAnalysis, TransitionKind};
 
@@ -259,14 +259,18 @@ struct Run {
 
 /// A run whose songs are as long as listed: its plan fits them, never squeezed by the engine.
 fn run(kind: &Kind, a: &[i16], b: &[i16], gains: &[(&str, f32)], replay_gain: bool) -> Run {
-    let r = run_listed(kind, track("a", a), b, gains, replay_gain);
+    run_tracks(kind, track("a", a), track("b", b), gains, replay_gain)
+}
+
+fn run_tracks(kind: &Kind, a: Track, b: Track, gains: &[(&str, f32)], replay_gain: bool) -> Run {
+    let r = run_listed(kind, a, b, gains, replay_gain);
     assert!(!r.log.iter().any(|l| l.contains("made to fit")), "{}: squeezed: {:?}", kind.name, r.log);
     r
 }
 
-fn run_listed(kind: &Kind, a: nori_player::sim::Track, b: &[i16], gains: &[(&str, f32)], replay_gain: bool) -> Run {
+fn run_listed(kind: &Kind, a: Track, b: Track, gains: &[(&str, f32)], replay_gain: bool) -> Run {
     let prefs = TransitionPrefs { replay_gain, ..kind.prefs };
-    let mut p = Player::with_prefs(vec![a, track("b", b)], prefs);
+    let mut p = Player::with_prefs(vec![a, b], prefs);
     p.measure_on_move = false;
     p.app.kinds_into.extend(kind.after.map(|k| (1, k)));
     for t in [&kind.a, &kind.b] {
@@ -294,10 +298,16 @@ fn run_listed(kind: &Kind, a: nori_player::sim::Track, b: &[i16], gains: &[(&str
     Run { out: p.sink.heard_samples(), mix: (frames(start_ms / 1000.0), frames(len_ms / 1000.0)), heard: frames(heard_ms / 1000.0), line, log }
 }
 
-/// The level of `x` (left channel, full scale 1) in dB over each 100 ms from frame `from` to `to`.
-fn levels(x: &[f64], from: usize, to: usize) -> Vec<f64> {
+/// Measure just the requested frames without expanding a whole song to doubles.
+fn level(stereo: &[i16], from: usize, to: usize) -> f64 {
+    let power = stereo[2 * from..2 * to].as_chunks::<2>().0.iter().map(|f| f64::from(f[0]).powi(2)).sum::<f64>();
+    db((power / (to - from) as f64).sqrt() / 32768.0)
+}
+
+/// Left channel level in dB over each 100 ms from frame `from` to `to`.
+fn levels(x: &[i16], from: usize, to: usize) -> Vec<f64> {
     let w = frames(WIN_S);
-    (from..to.min(x.len()).saturating_sub(w)).step_by(w).map(|i| db(rms(&x[i..i + w]))).collect()
+    (from..to.min(x.len() / 2).saturating_sub(w)).step_by(w).map(|i| level(x, i, i + w)).collect()
 }
 
 /// The largest move of the level from one 100 ms to the next, and where (the window's index).
@@ -315,16 +325,18 @@ fn songs() -> (Vec<i16>, Vec<i16>, f32, f32) {
 #[test]
 fn each_mix_kind_uses_song_gains() {
     let (a, b, ga, gb) = songs();
+    let (scaled_a, scaled_b) = (at(&a, ga), at(&b, gb));
+    let own = |s: &[i16]| level(s, frames(10.0), frames(20.0));
+    let (la, lb) = (own(&scaled_a), own(&scaled_b));
     par_map(&kinds(-14.0, -14.0), |kind| {
         // The ideal: each song turned to its own volume first, then played with no ReplayGain at all.
-        let ideal = run(kind, &at(&a, ga), &at(&b, gb), &[], true);
+        let ideal = run(kind, &scaled_a, &scaled_b, &[], true);
         let got = run(kind, &a, &b, &[("a", ga), ("b", gb)], true);
         assert_eq!(got.line, ideal.line, "{}: the volumes leave the plan alone", kind.name);
         assert_eq!(got.out.len(), ideal.out.len(), "{}: and the timing", kind.name);
         let off = got.out.iter().zip(&ideal.out).map(|(g, i)| (*g as i32 - *i as i32).abs()).max().unwrap_or(0);
-        let (x, y) = (left(&got.out), left(&ideal.out));
         let (s, n) = got.mix;
-        let (lg, li) = (levels(&x, s, s + n + frames(2.0)), levels(&y, s, s + n + frames(2.0)));
+        let (lg, li) = (levels(&got.out, s, s + n + frames(2.0)), levels(&ideal.out, s, s + n + frames(2.0)));
         let worst = lg.iter().zip(&li).map(|(g, i)| (g - i).abs()).fold(0.0, f64::max);
         println!("{}: {}; largest sample difference {off}, largest level difference {worst:.3} dB", kind.name, got.line);
         // A step of dither where the gain meets the 16-bit grid, and one for each rounding of the mix (a looped outro mixes twice). A stretch
@@ -334,11 +346,10 @@ fn each_mix_kind_uses_song_gains() {
         assert!(worst < 0.01, "{}: {worst:.3} dB from the gain-then-mix level", kind.name);
         // Either side of the mix, each song alone at its own level: the incoming one once it has eased back to its own
         // tempo and key (a song transposed plays a few tenths of a dB under its own, in Signalsmith's original too).
-        let own = |s: &[i16], g: f32| db(rms(&left(&at(s, g))[frames(10.0)..frames(20.0)]));
-        let before = db(rms(&x[s - frames(3.0)..s - frames(1.0)]));
-        let after = db(rms(&x[s + n + frames(18.0)..s + n + frames(20.0)]));
-        assert!((before - own(&a, ga)).abs() < 0.1, "{}: a at {before:.2} dB, its own {:.2}", kind.name, own(&a, ga));
-        assert!((after - own(&b, gb)).abs() < 0.1, "{}: b at {after:.2} dB, its own {:.2}", kind.name, own(&b, gb));
+        let before = level(&got.out, s - frames(3.0), s - frames(1.0));
+        let after = level(&got.out, s + n + frames(18.0), s + n + frames(20.0));
+        assert!((before - la).abs() < 0.1, "{}: a at {before:.2} dB, its own {:.2}", kind.name, la);
+        assert!((after - lb).abs() < 0.1, "{}: b at {after:.2} dB, its own {:.2}", kind.name, lb);
     });
 }
 
@@ -353,7 +364,7 @@ fn incoming_song_at_own_level() {
         let flat = run(kind, &quiet, &b, &[], true);
         let got = run(kind, &quiet, &b, &[("a", ga), ("b", gb)], true);
         let (s, n) = got.mix;
-        let (lg, lf) = (levels(&left(&got.out), s, s + n), levels(&left(&flat.out), s, s + n));
+        let (lg, lf) = (levels(&got.out, s, s + n), levels(&flat.out, s, s + n));
         // Where the incoming song is heard at all (the curve above −40 dB of it).
         let peak = lf.iter().cloned().fold(f64::MIN, f64::max);
         let diffs: Vec<f64> = lg.iter().zip(&lf).filter(|(_, f)| **f > peak - 40.0).map(|(g, f)| g - f).collect();
@@ -372,7 +383,7 @@ fn no_level_step() {
         let (s, n) = got.mix;
         // From the last 200 ms of the mix to 25 seconds past it: a stretch ramps back and hands
         // the song back to its own clock in there.
-        let l = levels(&left(&got.out), s + n - frames(0.2), s + n + frames(25.0));
+        let l = levels(&got.out, s + n - frames(0.2), s + n + frames(25.0));
         let (step, i) = largest_move(&l);
         println!("{}: largest 100 ms move from the end of the mix on: {step:.3} dB, {:.1} s after it", kind.name, i as f64 * WIN_S - 0.2);
         assert!(step <= 1.0, "{}: the level moves {step:.2} dB in 100 ms, {:.1} s after the mix ends ({})", kind.name, i as f64 * WIN_S - 0.2, got.line);
@@ -402,14 +413,14 @@ fn no_level_step() {
     // The plans that run past the held audio: the largest move there, and what it was.
     let cut: Vec<(f64, String)> = par_map(&cases, |(kind, replay_gain)| {
         let listed = track("a", short).listed_as((SONG_S * 1000.0) as i64);
-        let got = run_listed(kind, listed, &b, &[], *replay_gain);
+        let got = run_listed(kind, listed, track("b", &b), &[], *replay_gain);
         let (s, n) = got.mix;
         if s + n <= end {
             return None;
         }
         // The next song hits as a switch leaves one that has died away: no step after that.
         let from = if kind.name.starts_with("switch") { 0.1 } else { -0.2 };
-        let l = levels(&left(&got.out), (end as f64 + from * RATE as f64) as usize, end + frames(1.0));
+        let l = levels(&got.out, (end as f64 + from * RATE as f64) as usize, end + frames(1.0));
         let (step, i) = largest_move(&l);
         let what = format!("{} (loudness match {})", kind.name, if *replay_gain { "off" } else { "on" });
         println!("{what}: largest 100 ms move where the held audio ends: {step:.3} dB, {:.1} s after it ({})", i as f64 * WIN_S + from, got.line);
@@ -425,14 +436,16 @@ fn no_level_step() {
 
 /// The loudness match's own curve for `kind`, dB per 100 ms of the mix: the incoming song alone (the
 /// outgoing one silent), with the match on (ReplayGain off) against the same with it off.
-fn trim_curve(kind: &Kind, quiet: &[i16], b: &[i16]) -> (Vec<f64>, Run) {
-    let matched = run(kind, quiet, b, &[], false);
+fn trim_curve(kind: &Kind, quiet: &Track, b: &Track) -> (Vec<f64>, Run) {
+    let play = |kind, replay| run_tracks(kind, quiet.clone(), b.clone(), &[], replay);
+    let matched = play(kind, false);
     // ReplayGain leaves no gap that shortens a mix: held to the length the gap allowed.
     let held = Kind { prefs: TransitionPrefs { auto_mix_max_s: (matched.mix.1 as f64 / frames(1.0) as f64).round() as i32, ..kind.prefs }, ..kind.clone() };
-    let plain = [kind, &held].map(|kind| run(kind, quiet, b, &[], true)).into_iter().rev().max_by_key(|run| run.mix == matched.mix).expect("two runs");
+    let plain = play(kind, true);
+    let plain = if plain.mix == matched.mix { plain } else { play(&held, true) };
     assert_eq!(matched.mix, plain.mix, "{}: {} against {}", kind.name, matched.line, plain.line);
     let (s, n) = matched.mix;
-    let (lm, lp) = (levels(&left(&matched.out), s, s + n + frames(3.0)), levels(&left(&plain.out), s, s + n + frames(3.0)));
+    let (lm, lp) = (levels(&matched.out, s, s + n + frames(3.0)), levels(&plain.out, s, s + n + frames(3.0)));
     let peak = lp.iter().cloned().fold(f64::MIN, f64::max);
     (lm.iter().zip(&lp).map(|(m, p)| if *p > peak - 40.0 { m - p } else { f64::NAN }).collect(), matched)
 }
@@ -441,8 +454,8 @@ fn trim_curve(kind: &Kind, quiet: &[i16], b: &[i16]) -> (Vec<f64>, Run) {
 /// the mix long) and by 9 (the most the match turns, over a mix a loudness gap has shortened).
 #[test]
 fn loudness_match_releases_gently() {
-    let b = steady(SONG_S, 52, 0.2);
-    let quiet = silence(SONG_S);
+    let b = track("b", &steady(SONG_S, 52, 0.2));
+    let quiet = track("a", &silence(SONG_S));
     std::thread::scope(|s| {
         for (la, lb) in [(-8.0, -14.0), (-14.0, -8.0), (-5.0, -14.0), (-14.0, -5.0)] {
             let (quiet, b) = (&quiet, &b);
@@ -451,7 +464,7 @@ fn loudness_match_releases_gently() {
     });
 }
 
-fn loudness_match_lets_go_gently(la: f32, lb: f32, quiet: &[i16], b: &[i16]) {
+fn loudness_match_lets_go_gently(la: f32, lb: f32, quiet: &Track, b: &Track) {
     let mut bad = Vec::new();
     {
         for kind in kinds(la, lb).into_iter().skip(1) {
@@ -495,8 +508,8 @@ fn tiny_stretch_keeps_level() {
     assert_eq!(got.mix, plain.mix, "{} against {}", got.line, plain.line);
     let (s, n) = got.mix;
     // From where the incoming song is fully in (the second half of the mix) to twenty seconds past it.
-    let l = levels(&left(&got.out), s + n / 2, s + n + frames(20.0));
-    let own = levels(&left(&plain.out), s + n / 2, s + n + frames(20.0));
+    let l = levels(&got.out, s + n / 2, s + n + frames(20.0));
+    let own = levels(&plain.out, s + n / 2, s + n + frames(20.0));
     let (lo, hi) = l.iter().zip(&own).fold((f64::MAX, f64::MIN), |(lo, hi), (v, o)| (lo.min(v - o), hi.max(v - o)));
     let (step, i) = largest_move(&l);
     println!("{}: {}; the incoming song at {lo:.2}..{hi:.2} dB of its own, largest 100 ms move {step:.2} dB", kind.name, got.line);
@@ -515,10 +528,9 @@ fn level_holds_through_each_mix() {
     let held = par_map(&kinds(-14.0, -14.0), |kind| {
         let got = run(kind, &a, &b, &[], true);
         let (s, n) = got.mix;
-        let x = left(&got.out);
         let w = frames(0.4);
         let from = s + if got.heard > 0 { got.heard + w / 2 } else { 0 };
-        let l: Vec<f64> = (from..s + n).step_by(frames(WIN_S)).map(|i| db(rms(&x[i..i + w]))).collect();
+        let l: Vec<f64> = (from..s + n).step_by(frames(WIN_S)).map(|i| level(&got.out, i, i + w)).collect();
         assert!(!l.is_empty(), "{}: nothing measured ({})", kind.name, got.line);
         let (lo, hi) = l.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v - own), hi.max(v - own)));
         println!("{}: {lo:+.2}..{hi:+.2} dB through the mix ({})", kind.name, got.line);
@@ -541,7 +553,7 @@ fn level_glides_across_a_loudness_gap() {
         let got = run(kind, &a, &b, &[], false);
         let (s, n) = got.mix;
         let half = s + got.heard + (n - got.heard) / 2;
-        let mid = db(rms(&left(&got.out)[half - frames(0.5)..half + frames(0.5)]));
+        let mid = level(&got.out, half - frames(0.5), half + frames(0.5));
         let want = (la + lb) / 2.0;
         println!("{}: {mid:.2} dB half way, between {la:.2} and {lb:.2} ({})", kind.name, got.line);
         assert!((mid - want).abs() < 1.5, "{}: {mid:.2} dB half way through, not near {want:.2} ({})", kind.name, got.line);

@@ -72,6 +72,7 @@ fn usage() -> ! {
 }
 
 fn main() {
+    nori_core::set_app_version(env!("CARGO_PKG_VERSION").into());
     // The sign-in window, started by the terminal as a process of its own (runner.rs `SignInWindow`).
     #[cfg(all(feature = "sign-in-window", not(target_os = "linux")))]
     nori_sign_in_window::serve_if_asked(nori_sign_in_page::run);

@@ -35,6 +35,7 @@ default = [
     "std",
     "heap",
 ]
+encoder = []
 heap = ["std"]
 libm = ["dep:libm"]
 portable-atomic = ["dep:portable-atomic"]

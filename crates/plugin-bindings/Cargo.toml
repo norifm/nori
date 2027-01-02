@@ -1,6 +1,5 @@
 [package]
 name = "nori-plugin-bindings"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "The host's side of wit/: the plugin API's generated types, imports and calls, compiled for one store type"

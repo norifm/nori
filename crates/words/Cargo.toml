@@ -1,6 +1,5 @@
 [package]
 name = "nori-words"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Translations and formatting shared by the desktop and terminal clients"

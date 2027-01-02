@@ -1,6 +1,5 @@
 [package]
 name = "nori-tasks"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Where the core's async work runs: futures and timers, natively on one thread per executor, in a browser on its event loop"

@@ -101,7 +101,7 @@ def package_client(binaries, output, version, system, arch, work, client):
                     zip.write(file, f"{name}/{file.name}")
         else:
             archive = output / f"{name}.tar.gz"
-            with tarfile.open(archive, "w:gz") as tar:
+            with tarfile.open(archive, "w:gz", compresslevel=6) as tar:
                 tar.add(stage, arcname=name)
         return archive
 

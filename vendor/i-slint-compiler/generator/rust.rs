@@ -1227,10 +1227,7 @@ fn handle_property_init(
         };
         let handler = self_fn(args, ret, body);
         let install = install("handle", "set_callback_handler", handler);
-        init.push(quote!({
-            #[allow(unreachable_code, unused)]
-            #install
-        }));
+        init.push(install);
     } else if let Some(forward) = forward_binding(prop, binding_expression, ctx) {
         init.push(forward);
     } else {
@@ -1480,32 +1477,14 @@ fn emit_item_tree(code: TokenStream) {
 fn take_item_trees() -> TokenStream {
     const MODULES: usize = 48;
     let trees = ITEM_TREES.take();
-    let sizes = trees.iter().map(|tree| count_tokens(tree.clone())).collect::<Vec<_>>();
-    let limit = (sizes.iter().sum::<usize>() / MODULES).max(50_000);
-    let mut modules: Vec<Vec<TokenStream>> = vec![Vec::new()];
-    let mut size = 0;
-    for (tree, tokens) in trees.into_iter().zip(sizes) {
-        if size >= limit {
-            modules.push(Vec::new());
-            size = 0;
-        }
-        size += tokens;
-        modules.last_mut().unwrap().push(tree);
-    }
-    let modules = modules.iter().enumerate().map(|(index, trees)| {
+    // Group whole trees directly. Counting nested tokens first clones and
+    // walks almost the entire generated window just to choose module boundaries.
+    let per_module = trees.len().div_ceil(MODULES).max(1);
+    let modules = trees.chunks(per_module).enumerate().map(|(index, trees)| {
         let module = format_ident!("item_trees_{index}");
         quote!(mod #module { use super::*; #(#trees)* } use #module::*;)
     });
     quote!(#(#modules)*)
-}
-
-fn count_tokens(code: TokenStream) -> usize {
-    code.into_iter()
-        .map(|token| match token {
-            TokenTree::Group(group) => 1 + count_tokens(group.stream()),
-            _ => 1,
-        })
-        .sum()
 }
 
 /// The pinned projection to `place`, a field of a pinned component. See [`generate_module_header`] for what
@@ -2314,11 +2293,8 @@ fn generate_sub_component_body(
             }
         });
         init.push(quote!({
-            static CONSTANT_PROPERTIES: [sp::PlaceOffset; #constant_count] = unsafe {
-                let it = ::core::mem::MaybeUninit::<#inner_component_id>::uninit();
-                let it = it.as_ptr();
-                [#(sp::offset(it as *const (), &raw const (*it).#fields as *const ())),*]
-            };
+            static CONSTANT_PROPERTIES: [usize; #constant_count] =
+                [#(::core::mem::offset_of!(#inner_component_id, #fields)),*];
             sp::set_constant_offsets(_self as *const Self as sp::Object, &CONSTANT_PROPERTIES)
         };));
     }
@@ -2943,10 +2919,7 @@ fn generate_item_tree_body(
                     sub_component = &root.sub_components[sub_component.sub_components[*i].ty];
                 }
                 item_tree_array.push(quote!(
-                    sp::ItemTreeNode::DynamicTree {
-                        index: #repeater_index,
-                        parent_index: #parent_index,
-                    }
+                    sp::dynamic_node(#repeater_index, #parent_index)
                 ));
             }
             Either::Left(item_index) => {
@@ -2957,13 +2930,9 @@ fn generate_item_tree_body(
                 let item_array_len = item_array.len() as u32;
                 let is_accessible = node.is_accessible;
                 item_tree_array.push(quote!(
-                    sp::ItemTreeNode::Item {
-                        is_accessible: #is_accessible,
-                        children_count: #children_count,
-                        children_index: #children_index,
-                        parent_index: #parent_index,
-                        item_array_index: #item_array_len,
-                    }
+                    sp::item_node(
+                        #is_accessible, #children_count, #children_index, #parent_index, #item_array_len
+                    )
                 ));
 
                 let (path, _) = follow_sub_component_path_idents(
@@ -4851,10 +4820,23 @@ fn compile_struct(expr: &Expression, ctx: &EvaluationContext) -> TokenStream {
         let is_layout_info = matches!(&ty.name, StructName::Builtin(BS::LayoutInfo));
         if is_layout_info && values.len() == ty.fields.len() {
             // The most common struct by far. Its fields are in this order, all of them lengths for Rust.
-            let values = ty.fields.keys().map(|k| {
+            let field = |k: &SmolStr| {
                 let target = if k == "stretch" { Type::Float32 } else { Type::LogicalLength };
                 compile_as(&values[k], &target, ctx)
-            });
+            };
+            // Most change a few fields of another one. Naming the rest costs a cast for each.
+            let source = ty.fields.keys().find_map(|k| copied_layout_info(&values[k], k));
+            if let Some(source) = source {
+                let changed = ty
+                    .fields
+                    .keys()
+                    .filter(|k| copied_layout_info(&values[*k], k) != Some(source))
+                    .map(|k| (ident(k), field(k)));
+                let (keys, changed): (Vec<_>, Vec<_>) = changed.unzip();
+                let source = ident(source);
+                return quote!(sp::LayoutInfo { #(#keys: #changed,)* ..#source });
+            }
+            let values = ty.fields.keys().map(field);
             quote!(sp::layout_info(#(#values),*))
         } else if supports_struct_literal {
             let (keys, elem): (Vec<_>, Vec<_>) = ty
@@ -4883,6 +4865,18 @@ fn compile_struct(expr: &Expression, ctx: &EvaluationContext) -> TokenStream {
             .map(|(k, field_ty)| values.get(k).map(|e| compile_as(e, field_ty, ctx)));
         quote!((#(#elem,)*))
     }
+}
+
+/// The local variable with a `LayoutInfo` when `value` is just the `field` of it.
+fn copied_layout_info<'a>(value: &'a Expression, field: &str) -> Option<&'a SmolStr> {
+    let Expression::StructFieldAccess { base, name } = value else { return None };
+    let Expression::ReadLocalVariable { name: variable, ty: Type::Struct(ty) } = base.as_ref()
+    else {
+        return None;
+    };
+    let is_layout_info =
+        matches!(ty.name, StructName::Builtin(crate::langtype::BuiltinStruct::LayoutInfo));
+    (is_layout_info && name == field).then_some(variable)
 }
 
 /// Compile the value of a field of type `target` in the named struct `owner`.

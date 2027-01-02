@@ -1,6 +1,5 @@
 [package]
 name = "nori-remote"
-version.workspace = true
 edition.workspace = true
 
 # Remote control between one account's devices, and jams: the frames the relay and the LAN door carry,

@@ -119,6 +119,12 @@ impl<Pixel: Clone> SharedPixelBuffer<Pixel> {
 }
 
 impl<Pixel: Clone + rgb::Pod> SharedPixelBuffer<Pixel> {
+    /// Allocate an image with all channels zero, including alpha.
+    pub fn zeroed(width: u32, height: u32) -> Self {
+        let len = (width as usize).checked_mul(height as usize).expect("image too large");
+        Self { width, height, data: SharedVector::zeroed(len) }
+    }
+
     /// Returns the pixels interpreted as raw bytes.
     pub fn as_bytes(&self) -> &[u8] {
         rgb::bytemuck::cast_slice(self.data.as_slice())

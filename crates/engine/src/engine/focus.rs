@@ -4,7 +4,7 @@
 use nori_player::focus::{Focus, FocusState, Hold, Step};
 use nori_player::pipeline::{App, Queue};
 
-use super::{Clock, Command, Event, Library, Playback, Worker};
+use super::{Clock, Command, Event, Playback, Worker};
 
 /// The platform's audio focus (Android's): asked for before the music sounds, given back when the
 /// listener pauses. Called on the engine's thread.
@@ -22,7 +22,7 @@ pub(super) struct Focused {
     said: Hold,
 }
 
-impl<L: Library, A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<L, A, Q, E, C> {
+impl<A: App, Q: Queue, E: FnMut(Event), C: Clock> Worker<A, Q, E, C> {
     pub(super) fn ask_focus_of(&mut self, request: Box<dyn FocusRequest>) {
         self.focus.request = Some(request);
     }

@@ -58,14 +58,15 @@ pub(super) struct Wire {
     started_ns: i64,
     /// The play head shows the last mix only from this read of one on ([`Air::reads`]).
     shows_at: u64,
-    /// Each frame's number as the device presented it, by device frame; one run per flush.
-    traces: Vec<Vec<(u64, f32)>>,
+    /// Each frame's number as the device presented it, by device frame since the last flush.
+    trace: Option<Vec<(u64, f32)>>,
+    flushes: usize,
     written: u64,
 }
 
 impl Wire {
     fn new(frames: u64) -> Wire {
-        Wire { every: 1, opened: frames, size: frames, threshold: (RATE as u64 / 4).min(frames), volume: 1.0, applied: 1.0, traces: vec![Vec::new()], ..Wire::default() }
+        Wire { every: 1, opened: frames, size: frames, threshold: (RATE as u64 / 4).min(frames), volume: 1.0, applied: 1.0, ..Wire::default() }
     }
 
     /// Takes a period starting at device frame `first`, at `at`, into `heard`.
@@ -85,13 +86,17 @@ impl Wire {
         let p = heard.len();
         let n = p.min(self.queue.len() / self.every);
         let (from, to) = (f64::from(self.applied), f64::from(self.volume));
-        for (j, h) in heard.iter_mut().enumerate().take(n) {
+        if let Some(trace) = &mut self.trace {
+            trace.reserve(n);
+        }
+        let samples = self.queue.drain(..n * self.every).step_by(self.every);
+        for (j, (h, s)) in heard.iter_mut().zip(samples).enumerate() {
             let g = from + (to - from) * (j + 1) as f64 / p as f64;
-            let s = self.queue.pop_front().expect("counted");
-            self.queue.drain(..self.every - 1);
             h[0] += f64::from(s[0]) * g;
             h[1] += f64::from(s[1]) * g;
-            self.traces.last_mut().expect("one").push(((first + j) as u64, s[1]));
+            if let Some(trace) = &mut self.trace {
+                trace.push(((first + j) as u64, s[1]));
+            }
         }
         self.mixes.push_back((at, self.consumed, (n * self.every) as u64));
         self.consumed += (n * self.every) as u64;
@@ -123,7 +128,7 @@ impl Air {
         let start = now();
         let period = frames_of(out.period_ms * MS);
         let air = Air { period, delay: out.delay_ms * MS, next_mix: start + ns_of(period), origin: start, wires: Arc::default(), reads: Arc::default(), heard: Vec::new(), chip: None };
-        let opener = AirOpener { out, now, wires: air.wires.clone(), reads: air.reads.clone(), late: vec![0], most: 3, largest: u64::MAX, starts_full: false, memory: u64::MAX, back_ms: 0, heads: Heads::Exact, beside: None, asked: Arc::default() };
+        let opener = AirOpener { out, now, trace: false, wires: air.wires.clone(), reads: air.reads.clone(), late: vec![0], most: 3, largest: u64::MAX, starts_full: false, memory: u64::MAX, back_ms: 0, heads: Heads::Exact, beside: None, asked: Arc::default() };
         (air, opener)
     }
 
@@ -216,13 +221,21 @@ impl Sink for WireSink {
         let frames = (w.size as usize).saturating_sub(w.queue.len()).min(len / fb);
         // SAFETY: the staging floats' memory, read as bytes, inside its length.
         let bytes = unsafe { std::slice::from_raw_parts(self.staging.as_ptr() as *const u8, CHUNK_BYTES) };
-        for frame in bytes[from..from + frames * fb].chunks_exact(fb) {
-            let sample = |c: usize| match &frame[c * self.width..][..self.width] {
-                &[a, b] => f32::from(i16::from_le_bytes([a, b])) / 32_768.0,
-                &[a, b, c] => (i32::from_le_bytes([0, a, b, c]) >> 8) as f32 / 8_388_608.0,
-                b => f32::from_le_bytes(b.try_into().expect("four bytes")),
-            };
-            w.queue.push_back([sample(0), sample(1)]);
+        let data = &bytes[from..from + frames * fb];
+        match self.width {
+            2 => {
+                let sample = |a, b| f32::from(i16::from_le_bytes([a, b])) / 32_768.0;
+                w.queue.extend(data.as_chunks::<4>().0.iter().map(|&[a, b, c, d]| [sample(a, b), sample(c, d)]));
+            }
+            3 => {
+                let sample = |a, b, c| (i32::from_le_bytes([0, a, b, c]) >> 8) as f32 / 8_388_608.0;
+                w.queue.extend(data.as_chunks::<6>().0.iter().map(|&[a, b, c, d, e, f]| [sample(a, b, c), sample(d, e, f)]));
+            }
+            4 => {
+                let samples = data.as_chunks::<4>().0;
+                w.queue.extend(samples.as_chunks::<2>().0.iter().map(|frame| frame.map(f32::from_le_bytes)));
+            }
+            _ => unreachable!(),
         }
         w.written += frames as u64;
         Ok(frames * fb)
@@ -245,7 +258,10 @@ impl Sink for WireSink {
         w.queue.clear();
         w.consumed = 0;
         w.mixes.clear();
-        w.traces.push(Vec::new());
+        if let Some(trace) = &mut w.trace {
+            trace.clear();
+        }
+        w.flushes += 1;
     }
     fn set_volume(&mut self, volume: f32) {
         self.wire.lock().volume = volume;
@@ -301,6 +317,7 @@ impl Sink for WireSink {
 
 /// Opens [`Wire`]s on the [`Air`].
 pub(super) struct AirOpener {
+    trace: bool,
     out: Output,
     now: Now,
     wires: Arc<Mutex<Vec<Arc<Mutex<Wire>>>>>,
@@ -341,6 +358,7 @@ impl Opener for AirOpener {
             return Err("no memory yet".into());
         }
         let mut wire = Wire::new(frames);
+        wire.trace = self.trace.then(Vec::new);
         wire.number = wires.len() as u64;
         wire.every = (format.rate / RATE) as usize;
         wire.joins_in = self.late[wires.len() % self.late.len()];
@@ -495,6 +513,7 @@ impl Rig {
         let frames = track_frames(RATE, false);
         let clock = now.clone();
         let (air, mut opener) = Air::new(out, Arc::new(move || clock.load(Ordering::Relaxed)));
+        opener.trace = true;
         set(&mut opener);
         let format = OutputFormat { rate: RATE, channels: 2, bits: 0 };
         let opened = opener.open(format, Samples::Float, frames).expect("opens");
@@ -648,7 +667,7 @@ impl Rig {
 
     /// Times a track was emptied to play on.
     fn flushes(&self) -> usize {
-        self.air.wires.lock().iter().map(|w| w.lock()).filter(|w| !w.released).map(|w| w.traces.len() - 1).sum()
+        self.air.wires.lock().iter().map(|w| w.lock()).filter(|w| !w.released).map(|w| w.flushes).sum()
     }
 }
 
@@ -743,7 +762,7 @@ const FADED: usize = (RATE as i64 * nori_player::pipeline::BLEND_US / 1_000_000)
 fn first_played(r: &Rig) -> u64 {
     let wire = r.wire();
     let wire = wire.lock();
-    let trace = wire.traces.last().expect("a run");
+    let trace = wire.trace.as_ref().expect("traced");
     let music = trace.iter().position(|t| t.1 != 0.0).expect("music");
     // Its first frames may fade in, their numbers with them: counted back from after that.
     trace[music + FADED].1 as u64 - 1 - FADED as u64
@@ -753,7 +772,7 @@ fn first_played(r: &Rig) -> u64 {
 fn every_frame_once(r: &Rig) -> bool {
     let wire = r.wire();
     let wire = wire.lock();
-    let trace = wire.traces.last().expect("a run");
+    let trace = wire.trace.as_ref().expect("traced");
     let now = frames_of(r.now() - r.air.origin);
     // A second track's silence first.
     let music = trace.iter().position(|t| t.1 > 0.0).map_or(0, |at| (at + FADED).min(trace.len()));
@@ -765,10 +784,17 @@ fn heard_in_ms(r: &Rig, at_ns: i64, old: f32, new: f32) -> i64 {
     let w = RATE as usize / 100;
     let from = frames_of(at_ns - r.air.origin) as usize;
     let half = f64::from((old + new) / 2.0);
-    let k = (from..r.air.heard.len() - w)
+    let heard = &r.air.heard;
+    let direction = f64::from((new - old).signum());
+    // Each 10 ms window differs from the previous one by just two samples.
+    let mut power = heard[from..from + w].iter().map(|h| h[0].powi(2)).sum::<f64>();
+    let k = (from..heard.len() - w)
         .find(|&k| {
-            let level = tone_level(&r.air.heard[k..k + w]);
-            (level - half) * f64::from((new - old).signum()) >= 0.0
+            let level = (power / w as f64).sqrt() * std::f64::consts::SQRT_2;
+            power += heard[k + w][0].powi(2) - heard[k][0].powi(2);
+            // At a tie, decide with the original window rather than accumulated rounding.
+            let level = if (level - half).abs() < 1e-8 { tone_level(&heard[k..k + w]) } else { level };
+            (level - half) * direction >= 0.0
         })
         .expect("heard");
     ns_of((k + w / 2 - from) as u64) / MS

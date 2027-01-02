@@ -32,6 +32,8 @@ class CacheRetention(unittest.TestCase):
         branch = "refs/pull/42/merge"
         older = [
             entry(branch, "cargo-desktop-test-Linux-X64-rust-abc", 9),
+            entry(branch, "cargo-dist-android-arm64-v8a-Linux-X64-rust-abc.123.1", 8),
+            entry(branch, "cargo-dist-android-arm64-v8a-Linux-X64-rust-def.124.1", 7),
             entry(branch, "nix-nori-desktop-old", 6),
             entry(branch, "nextest-windows-before", 3),
             entry(branch, "rust-fixtures-ffmpeg1-a", 20),
@@ -39,6 +41,8 @@ class CacheRetention(unittest.TestCase):
         ]
         keep = [
             entry(branch, "cargo-desktop-test-Linux-X64-rust-def", 2),
+            entry(branch, "cargo-dist-android-arm64-v8a-Linux-X64-rust-def.124.2", 1),
+            entry(branch, "cargo-dist-android-x86_64-Linux-X64-rust-def.124.1", 1),
             entry(branch, "cargo-desktop-test-Windows-X64-rust-jkl", 4),
             entry(branch, "nix-nori-cli-other", 8),
             entry(branch, "nix-nori-desktop-current", 4),
@@ -143,6 +147,7 @@ class CacheRetention(unittest.TestCase):
         caches = [
             entry("nix-nori-cli-old", 4),
             entry("registry-X64-old", 4),
+            entry("macos-widgets-old", 4),
             entry("nextest-windows-old", 5),
             entry("plugin-fixture-rust-tests-1-rustc-old", 4),
             entry("nextest-windows-new", 3),
@@ -152,10 +157,11 @@ class CacheRetention(unittest.TestCase):
             entry("nix-nori-desktop-old", 6),
             entry("nix-nori-cli-new", 2),
             entry("registry-X64-new", 2),
+            entry("macos-widgets-new", 2),
             entry("registry-ARM64-old", 6),
             entry("nix-nori-cli-old", 8, "refs/pull/42/merge"),
         ]
-        self.assertCountEqual(stale(caches, now), caches[:4])
+        self.assertCountEqual(stale(caches, now), caches[:5])
 
 
 if __name__ == "__main__":

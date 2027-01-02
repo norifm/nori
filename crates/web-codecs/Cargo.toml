@@ -1,6 +1,5 @@
 [package]
 name = "nori-web-codecs"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Vorbis, ALAC and Opus decoded in Rust for the web player, in a module of their own (codecs.wasm)"

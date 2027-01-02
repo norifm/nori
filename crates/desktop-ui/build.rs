@@ -33,7 +33,11 @@ fn main() {
         )
         .expect("the interface compiles")
     };
-    let read = if debug && wrapped && supported && !preview && !ci {
+    let separate_literals = debug && supported && !preview && !ci;
+    if separate_literals {
+        println!("cargo:rerun-if-env-changed=RUSTC_WRAPPER");
+    }
+    let read = if separate_literals && wrapped {
         let (read, table) =
             i_slint_compiler::generator::rust::literals::with_literal_table(compile);
         match literals::build(&table, &out, &generated) {
@@ -48,7 +52,6 @@ fn main() {
     };
     name_files_from_here(&package, &out, &generated, &read);
     println!("cargo:rerun-if-env-changed=CI");
-    println!("cargo:rerun-if-env-changed=RUSTC_WRAPPER");
     // What slint_build::compile_with_config tells Cargo, with the paths from this package.
     // The live preview's code names this checkout's app.slint to reload it, so its build stays this checkout's.
     for file in &read {

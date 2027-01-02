@@ -2,7 +2,7 @@
 //! The summary uses a minute rather than one beat so breaks and fills can
 //! contribute without a single crash determining the result.
 
-use super::{Edge, TrackAnalysis, Waiting};
+use super::{Edge, TrackAnalysis, Waiting, Worth};
 
 pub(super) fn treble(edge: &Edge) -> Option<f64> {
     (edge.highs.len() == Edge::LEVELS).then(|| {
@@ -52,7 +52,7 @@ impl Opening {
 }
 
 pub(super) fn compare(
-    ending: f64, near: &[Waiting], chosen: usize, worth: impl Fn(usize) -> Option<f64>,
+    ending: f64, near: &[Waiting], chosen: usize, worth: &Worth,
 ) -> Option<usize> {
     let first = near[chosen].ends?.texture.as_ref()?;
     // A preference for stronger percussion alone can displace an already

@@ -5,13 +5,12 @@
 [build]
 rustc-wrapper = "tools/sccache.sh"
 
-# Room for the dependencies of every profile and worktree; at 10 GB it was full and fresh worktrees missed.
-# Read when the sccache server starts (it stops after 10 idle minutes).
 [env]
 # A settings checkpoint releases the page caches of all open profiles. Since
 # libsqlite3-sys 0.39 the bundled SQLite needs this option explicitly.
 LIBSQLITE3_FLAGS = "-DSQLITE_ENABLE_MEMORY_MANAGEMENT"
-SCCACHE_CACHE_SIZE = "30G"
+# A shared working set for recent builds. The server reads this at startup.
+SCCACHE_CACHE_SIZE = "12G"
 # Repeated local edits use rustc directly. For shared builds, stripping each worktree root from the keys
 # (tools/sccache_roots.py) lets a new worktree reuse them. A crate that reads its own directory with env!
 # keeps a key per worktree.

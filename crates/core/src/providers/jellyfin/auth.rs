@@ -58,7 +58,7 @@ impl Login {
     }
 
     fn request(&self, base: &str, path: &str, params: &[(&str, String)], method: HttpMethod, json: Option<Value>) -> Exchange {
-        let mut auth = format!(r#"MediaBrowser Client="nori", Device="nori", DeviceId="{}", Version="{}""#, self.device, env!("CARGO_PKG_VERSION"));
+        let mut auth = format!(r#"MediaBrowser Client="nori", Device="nori", DeviceId="{}", Version="{}""#, self.device, crate::app_version());
         if let Some(s) = &self.session {
             auth.push_str(&format!(r#", Token="{}""#, s.token));
         }

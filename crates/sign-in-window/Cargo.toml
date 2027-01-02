@@ -1,6 +1,5 @@
 [package]
 name = "nori-sign-in-window"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "nori's sign-in window for desktop clients: starts the process that shows a provider's own page, and reads the cookies from it"

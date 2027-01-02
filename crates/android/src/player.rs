@@ -1401,7 +1401,7 @@ impl Library for AndroidLibrary {
         nori_engine::core::progress_writer(&self.current.get()?, id)
     }
 
-    fn request_resume(&self, id: &ItemKey, request: impl FnOnce() -> nori_player::pipeline::Resume) {
+    fn request_resume(&self, id: &ItemKey, request: &mut dyn FnMut() -> nori_player::pipeline::Resume) {
         if let Some(client) = self.current.get() {
             client.request_resume(id, request);
         }

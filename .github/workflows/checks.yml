@@ -21,6 +21,8 @@ env:
   # Ubuntu's pkg-config --libs fontconfig, without watching all of /usr/lib/x86_64-linux-gnu.
   # Fresh files there invalidate yeslogic-fontconfig-sys and the entire Slint build on every runner.
   FONTCONFIG_LINKS: 'target.x86_64-unknown-linux-gnu.fontconfig.rustc-link-lib = ["fontconfig", "freetype"]'
+  # CI generates the UI once. Optimizing the generator costs more than that one invocation saves.
+  SLINT_COMPILER: 'profile.dev.package.i-slint-compiler.opt-level=0'
 jobs:
   changes:
     timeout-minutes: 5
@@ -91,7 +93,12 @@ jobs:
       matrix:
         # `tests` only names the job. A name of its own shows as its formula whenever the job is skipped.
         include: >-
-          ${{ fromJSON((needs.changes.outputs.tests == '' || contains(needs.changes.outputs.tests, 'package(nori-engine)'))
+          ${{ fromJSON(needs.changes.outputs.tests == ''
+              && '[{"shard": 1, "tests": "engine"},
+                   {"shard": 2, "tests": "binaries, integration"},
+                   {"shard": 3, "tests": "library, doctests"},
+                   {"shard": 4, "tests": "player, AutoMix"}]'
+              || contains(needs.changes.outputs.tests, 'package(nori-engine)')
               && '[{"shard": 1, "tests": "engine"},
                    {"shard": 2, "tests": "binaries, integration, doctests"},
                    {"shard": 3, "tests": "library"}]'
@@ -113,6 +120,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/apt
+        if: matrix.shard != 4
         with:
           parallel: true
           packages: checks
@@ -149,7 +157,7 @@ jobs:
             with:
               name: >-
                 ${{ matrix.shard == 3 && 'workspace-lib'
-                    || matrix.shard == 1 && 'workspace-engine'
+                    || (matrix.shard == 1 || matrix.shard == 4) && 'workspace-engine'
                     || 'workspace-test' }}
           - uses: taiki-e/install-action@v2
             with:
@@ -192,10 +200,13 @@ jobs:
             TMPDIR=/dev/shm .github/actions/nextest.sh -p nori-testdir
             cargo test "${workspace[@]}" --doc --exclude nori-android --exclude nori-ios
           else
-            # The integration runner also checks examples and docs after nextest.
+            # The bindgen binary changes Cargo's proc macros. Rustdoc reuses the library build.
             if [[ $SHARD == 2 ]]; then
               export NORI_WORKSPACE_CHECKS=docs
               if [[ $SHARDS == 3 ]]; then export NORI_WORKSPACE_CHECKS=examples-and-docs; fi
+              if [[ -z $TESTS ]]; then export NORI_WORKSPACE_CHECKS=examples; fi
+            elif [[ $SHARD == 3 && -z $TESTS ]]; then
+              export NORI_WORKSPACE_CHECKS=docs
             fi
             TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
           fi
@@ -204,7 +215,9 @@ jobs:
         with:
           path: ~/tested.json
           key: tested-rust${{ matrix.shard }}-${{ github.sha }}
+      # The audio subset reads the engine archive. Only the engine job publishes it.
       - uses: ./.github/actions/cargo-cache-save
+        if: matrix.shard != 4
         with:
           # Only the integration runner omits targets when given a package filter.
           complete: ${{ matrix.shard != 2 || needs.changes.outputs.tests == '' }}
@@ -214,7 +227,7 @@ jobs:
         with:
           path: target/test-fixtures/ffmpeg
           key: ${{ steps.audio.outputs.cache-primary-key }}
-      - if: needs.changes.outputs.tests == '' && steps.plugins.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
+      - if: matrix.shard != 4 && needs.changes.outputs.tests == '' && steps.plugins.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
         uses: actions/cache/save@v6
         with:
           path: |
@@ -265,13 +278,13 @@ jobs:
         id: sessions
         run: |
           # Match the plugin feature enabled by desktop tests so Cargo can reuse the core.
-          cargo build --config "$FONTCONFIG_LINKS" --locked -p nori-desktop --features test-control,nori-plugins/testing
+          cargo build --config "$FONTCONFIG_LINKS" --config "$SLINT_COMPILER" --locked -p nori-desktop --features test-control,nori-plugins/testing
           # Keep the control build separate from any binaries Cargo builds for tests.
           cp target/debug/nori-desktop "$RUNNER_TEMP/nori-desktop"
           NORI_DESKTOP="$RUNNER_TEMP/nori-desktop" .github/actions/background.sh start sessions tools/desktop-window-check.sh
       - env:
           TMPDIR: /dev/shm
-        run: .github/actions/nextest.sh --config "$FONTCONFIG_LINKS" -p nori-desktop -p nori-desktop-ui --no-tests=pass
+        run: .github/actions/nextest.sh --config "$FONTCONFIG_LINKS" --config "$SLINT_COMPILER" -p nori-desktop -p nori-desktop-ui --no-tests=pass
       - name: Check window controls, background playback and touchpad scrolling
         if: ${{ !cancelled() && steps.sessions.outcome == 'success' }}
         run: .github/actions/background.sh wait sessions
@@ -312,7 +325,7 @@ jobs:
       - if: env.NORI_APT_PENDING == 'true'
         run: .github/actions/background.sh wait apt
       # Always pass --workspace so dependency features match the cached workspace build and only changed crates re-check.
-      - run: cargo clippy --config "$FONTCONFIG_LINKS" -j4 --workspace --all-targets -- -D warnings
+      - run: cargo clippy --config "$FONTCONFIG_LINKS" --config "$SLINT_COMPILER" -j4 --workspace --all-targets -- -D warnings
       - uses: ./.github/actions/cargo-cache-save
         with:
           complete: true
@@ -342,7 +355,7 @@ jobs:
       # These tests cover Windows integration. The audio and image suites run optimized on Linux.
       - run: |
           flags=()
-          for crate in nori-audio nori-decode nori-mix nori-player nori-engine nori-lyrics nori-covers nori-automix nori-look; do
+          for crate in nori-audio nori-decode nori-mix nori-player nori-engine nori-lyrics-kernel nori-covers nori-look; do
             flags+=(--config "profile.test.package.$crate.opt-level=0")
           done
           # Keep one feature set for the windows crate.

@@ -37,6 +37,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Summarize stable changes for listeners
         if: inputs.notes == '' && !contains(inputs.version, '-beta.')

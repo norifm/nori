@@ -155,7 +155,9 @@ def build(root, output, version, number, profile, library, objects=None):
         extension = app / "PlugIns/noriWidgets.appex"
         extension.mkdir(parents=True)
         runtime = apple.runtime(TARGET, sdk, work)
-        link(sdk, app / "nori", code, audio, library, runtime, "-lc++", *(part for name in FRAMEWORKS for part in ("-framework", name)))
+        # Match iphone/project.yml. Hide Rust's internal names while keeping the C entry points.
+        link(sdk, app / "nori", code, audio, library, runtime, "-lc++", "-Wl,-x,-unexported_symbol,__R*",
+             *(part for name in FRAMEWORKS for part in ("-framework", name)))
         link(sdk, extension / "noriWidgets", widgets, runtime, "-fapplication-extension", "-Wl,-e,_NSExtensionMain",
              "-Wl,-rpath,@executable_path/../../Frameworks")
 

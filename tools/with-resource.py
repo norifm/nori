@@ -13,7 +13,7 @@ import threading
 import time
 
 
-# Left to the editor, the emulator and the build in the second place while the first one runs.
+# Test executables don't use Cargo's jobserver. Split those threads between the two places.
 SPARE_CORES = 4
 # The second place opens on a machine with this many cores, while this much memory is free: optimizing the
 # desktop interface takes 9 GB, and a build that swaps is slower than one that waits.
@@ -45,7 +45,7 @@ def wait_for_build(open_lock, root):
     """Take one of the two places for builds. Returns its locks and whether it is the second place.
 
     The first place gets the machine. The second one keeps a long build from holding up every other worktree:
-    it runs beside the first on the spare cores, at a low priority. Builds of one worktree take turns, since
+    it runs beside the first at a low priority. Builds of one worktree take turns, since
     they would wait for each other's Cargo lock.
     """
     worktree, first, second = (open_lock(name) for name in (f"build:{root}", "build", "build-second"))
@@ -84,29 +84,36 @@ def wait_for_build(open_lock, root):
 
 
 @contextmanager
-def job_budget(path, env, second):
-    """Give a queued build most of the machine, or the spare cores in the second place, through a make jobserver.
-
-    A fixed `-j4` would only leave cores idle. Cargo and the rustc processes it starts share these tokens, and
-    Cargo ignores its own `-j` when it inherits them. nextest runs as many tests at once.
-    CARGO_BUILD_JOBS still caps the build, as in CI. Real `make` reads MAKEFLAGS, which stays as it was.
-    """
+def job_budget(directory, env, second):
+    """Share one make jobserver so either build can use cores the other no longer needs."""
     if "CARGO_BUILD_JOBS" in env or "CARGO_MAKEFLAGS" in env or not hasattr(os, "mkfifo"):
         yield env
         return
-    jobs = SPARE_CORES if second else max(4, (os.cpu_count() or 4) - SPARE_CORES)
-    # A fixed name keeps the environment equal between runs. Only the holder of the place gets here,
-    # so an existing pipe was left by a wrapper that was killed.
-    path.unlink(missing_ok=True)
-    os.mkfifo(path, 0o600)
-    pipe = os.open(path, os.O_RDWR)
-    try:
-        # Each client may always run one job without a token.
-        os.write(pipe, b"+" * (jobs - 1))
-        yield {"NEXTEST_TEST_THREADS": str(jobs), **env, "CARGO_MAKEFLAGS": f"-j --jobserver-auth=fifo:{path}"}
-    finally:
-        os.close(pipe)
-        path.unlink(missing_ok=True)
+    cores = os.cpu_count() or 4
+    tests = SPARE_CORES if second else max(4, cores - SPARE_CORES)
+    path = directory / "build-jobs-shared"
+    # Serialize joining and leaving. A shared lock lasts for the whole build,
+    # so the first entrant after a crash can replace an abandoned pipe.
+    with (directory / "jobserver-lock").open("a") as guard, (directory / "jobserver-users").open("a") as users:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        first = try_lock(users)
+        if first:
+            path.unlink(missing_ok=True)
+            os.mkfifo(path, 0o600)
+        pipe = os.open(path, os.O_RDWR)
+        try:
+            if first:
+                # Each Cargo runs one job without a token. Only large machines admit two builds.
+                slots = 2 if cores >= SECOND_BUILD_CORES else 1
+                os.write(pipe, b"+" * (cores - slots))
+            fcntl.flock(users, fcntl.LOCK_SH)
+            fcntl.flock(guard, fcntl.LOCK_UN)
+            yield {"NEXTEST_TEST_THREADS": str(tests), **env, "CARGO_MAKEFLAGS": f"-j --jobserver-auth=fifo:{path}"}
+        finally:
+            fcntl.flock(guard, fcntl.LOCK_EX)
+            os.close(pipe)
+            if try_lock(users):
+                path.unlink(missing_ok=True)
 
 
 def main():
@@ -178,14 +185,13 @@ def main():
     if outer_build and os.environ.get("NORI_COLD_BUILD") != "1":
         import warm_target
         try:
-            source = warm_target.warm(root)
+            source = warm_target.warm(root, sys.argv[2:])
             if source:
                 print(f"started from the build in {source}", file=sys.stderr, flush=True)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f"cold build: {error}", file=sys.stderr)
     env = dict(os.environ, NORI_HELD_RESOURCES=",".join(sorted(inherited | set(resources))))
-    pipe = directory / ("build-jobs-second" if second else "build-jobs")
-    with job_budget(pipe, env, second) if outer_build else nullcontext(env) as env:
+    with job_budget(directory, env, second) if outer_build else nullcontext(env) as env:
         command = ["nice", "-n", "10", *sys.argv[2:]] if second else sys.argv[2:]
         child = subprocess.Popen(command, env=env, start_new_session=True)
 

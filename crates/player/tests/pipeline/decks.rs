@@ -97,17 +97,14 @@ fn play(c: &Case, held: bool) -> (Vec<u8>, Option<usize>) {
         p.ended()
     }), "{} ended", c.name);
     assert!(p.sink.gaps.is_empty(), "{}: ran dry {:?}", c.name, p.sink.gaps);
-    (p.sink.heard.clone(), at_hand)
-}
-
-fn digest(heard: &[u8]) -> u64 {
-    heard.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    (std::mem::take(&mut p.sink.heard), at_hand)
 }
 
 /// Mixes as the player plans them, and what can come between the ending being held and the next song.
 #[test]
 fn what_happens_around_a_mix_sounds_the_same_on_decks() {
-    let songs = || vec![track("a", &music(40.0, 710)), track("b", &music(30.0, 711)), track("c", &music(20.0, 712))];
+    let tracks = vec![track("a", &music(40.0, 710)), track("b", &music(30.0, 711)), track("c", &music(20.0, 712))];
+    let songs = || tracks.clone();
     type Story<'a> = (&'a str, bool, Box<dyn Fn(&mut Player) + Sync + 'a>, Box<dyn Fn() -> Vec<Track> + Sync + 'a>);
     let plain = |p: &mut Player| p.play_from(0);
     let stories: Vec<Story> = vec![
@@ -162,11 +159,13 @@ fn what_happens_around_a_mix_sounds_the_same_on_decks() {
                 on_deck |= p.engine.words().contains("on its deck");
                 p.ended()
             }), "{name} ended");
-            (p.sink.heard.clone(), on_deck, p.sink.gaps.len())
+            (std::mem::take(&mut p.sink.heard), on_deck, p.sink.gaps.len())
         };
         let ((held, no, gaps), (heard, yes, more)) = (run(true), run(false));
-        println!("{name:<36} {:016x} {:016x} {} bytes, on a deck {yes}, gaps {gaps} {more}", digest(&held), digest(&heard), held.len());
-        (held != heard || no || yes != *decked || more > gaps).then(|| name.to_string())
+        (held != heard || no || yes != *decked || more > gaps).then(|| {
+            let first = held.iter().zip(&heard).position(|(a, b)| a != b);
+            format!("{name}: from byte {first:?} of {} and {}, on a deck {no} {yes}, gaps {gaps} {more}", held.len(), heard.len())
+        })
     }).into_iter().flatten().collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -174,9 +173,10 @@ fn what_happens_around_a_mix_sounds_the_same_on_decks() {
 /// A song still coming in is held as before, and one that comes late does not stop the one that plays.
 #[test]
 fn songs_still_coming_in_mix_as_before() {
+    let tracks = vec![track("a", &music(30.0, 720)), track("b", &music(20.0, 721))];
     for late in ["a", "b"] {
         let run = |held| {
-            let mut p = Player::with_prefs(vec![track("a", &music(30.0, 720)), track("b", &music(20.0, 721))], crossfade(6));
+            let mut p = Player::with_prefs(tracks.clone(), crossfade(6));
             let here = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             p.tracks.held = held;
             p.tracks.arriving.push((late.into(), here.clone()));
@@ -188,7 +188,7 @@ fn songs_still_coming_in_mix_as_before() {
             });
             here.store(true, std::sync::atomic::Ordering::Relaxed);
             assert!(p.run_until(60_000, |p| p.ended()));
-            (p.sink.heard.clone(), on_deck, p.sink.gaps.len())
+            (std::mem::take(&mut p.sink.heard), on_deck, p.sink.gaps.len())
         };
         let ((held, _, gaps), (heard, on_deck, more)) = (run(true), run(false));
         assert!(held == heard && gaps == more, "{late} late: {gaps} and {more} gaps");
@@ -201,10 +201,11 @@ fn a_mix_on_decks_is_the_one_out_of_a_hold() {
     let cases = cases();
     let wrong: Vec<String> = par_map(&cases, |c| {
         let ((held, none), (decked, at_hand)) = (play(c, true), play(c, false));
-        println!("{:<36} {:016x} {:016x} {} bytes, {at_hand:?} at hand", c.name, digest(&held), digest(&decked), held.len());
-        let first = held.iter().zip(&decked).position(|(a, b)| a != b);
         let same = held == decked && none.is_none() && at_hand.is_some() == c.decked;
-        (!same).then(|| format!("{}: from byte {first:?} of {} and {}, {at_hand:?} at hand", c.name, held.len(), decked.len()))
+        (!same).then(|| {
+            let first = held.iter().zip(&decked).position(|(a, b)| a != b);
+            format!("{}: from byte {first:?} of {} and {}, {at_hand:?} at hand", c.name, held.len(), decked.len())
+        })
     }).into_iter().flatten().collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

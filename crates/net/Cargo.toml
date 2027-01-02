@@ -1,6 +1,5 @@
 [package]
 name = "nori-net"
-version.workspace = true
 edition.workspace = true
 
 # The Subsonic API below the client: signing and addresses, the Transport a platform implements, the

@@ -19,12 +19,6 @@ LOCAL = tuple(p for p in PLATFORMS if not p.startswith("windows-"))
 ARCHES = {"arm64": "aarch64", "aarch64": "aarch64", "ARM64": "aarch64", "x86_64": "x86_64", "AMD64": "x86_64"}
 
 
-# Links the desktop and terminal apps in a fifth of the time fat LTO takes, on every core. Playing takes the
-# same CPU. The apps are larger, since only fat LTO merges equal functions of different crates. The phone apps
-# keep the profile's fat LTO.
-os.environ.setdefault("CARGO_PROFILE_DIST_LTO", "thin")
-
-
 def run(*args, **kwargs):
     print("+ " + " ".join(str(arg) for arg in args), flush=True)
     subprocess.run([str(arg) for arg in args], check=True, **kwargs)
@@ -59,6 +53,7 @@ def macos_container(workspace, output, target_platform, jobs, package_only):
 
 # What only GitHub's packages have: plugins' USB devices. Flathub, Nix and other packagers build without.
 FEATURES = ("--features", "nori-host/usb-hid")
+DESKTOP_PROFILE = ("--profile", "dist", "--config", str(Path(__file__).with_name("desktop.toml").resolve()))
 
 
 def macos_cross_environment(target):
@@ -80,7 +75,7 @@ def cross_macos(workspace, output, target_platform, jobs, package_only, target_d
     environment["CARGO_TARGET_DIR"] = str(resolved_target)
     built = resolved_target / target / "dist"
     if not package_only:
-        run("cargo", "build", "--locked", "--profile", "dist", f"-j{jobs}", "--target", target,
+        run("cargo", "build", "--locked", *DESKTOP_PROFILE, f"-j{jobs}", "--target", target,
             "-p", "nori-cli", "-p", "nori-desktop", *FEATURES, cwd=workspace, env=environment)
     if compile_into is not None:
         for client in ("nori-cli", "nori-desktop"):
@@ -104,8 +99,8 @@ def test_linux(workspace, jobs, environment):
     if environment.get("NORI_SPLIT_DESKTOP_TEST") == "1":
         # Test nori-desktop on its own first so its feature set matches checks.yml's desktop-test cache
         # (unifying nori-cli features in the same invocation forces nori-desktop-ui and core crates to rebuild).
-        run("cargo", "test", "--locked", *extra, f"-j{jobs}", "-p", "nori-desktop", "--", "--test-threads=1",
-            cwd=workspace, env=environment)
+        run("cargo", "nextest", "run", "--locked", *extra, "-p", "nori-desktop",
+            cwd=workspace, env=dict(environment, TMPDIR="/dev/shm", NEXTEST_STATUS_LEVEL="slow"))
         run("cargo", "test", "--locked", *extra, f"-j{jobs}", "-p", "nori-cli", "-p", "nori-mpris",
             "-p", "nori-output-cpal", "--", "--test-threads=1", cwd=workspace, env=environment)
     else:
@@ -157,7 +152,8 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
     target_dir = Path(environment.get("CARGO_TARGET_DIR", target_dir)).resolve()
     environment["CARGO_TARGET_DIR"] = str(target_dir)
     target = None
-    if cross:
+    # Keep executable-only flags out of host tools and proc-macro shared libraries.
+    if cross or target_platform == "linux-x86_64":
         target = f"{arch}-" + {"macos": "apple-darwin", "linux": "unknown-linux-gnu", "windows": "pc-windows-msvc"}[system]
     if cross and system == "linux":
         gnu = f"{arch}-linux-gnu"
@@ -173,6 +169,12 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
             run("rustup", "target", "add", target)
         if test and system == "linux" and not cross:
             test_linux(workspace, jobs, environment)
+        if target == "x86_64-unknown-linux-gnu":
+            # Direct calls within a PIE need fewer dynamic relocations. Packed
+            # relative relocations would require a newer glibc than Ubuntu 22.04.
+            flags = environment.get(triple_key, "")
+            if "relocation-model" not in flags:
+                environment[triple_key] = f"{flags} -C relocation-model=pie".strip()
         # Overlap installing the Flatpak runtime with the Rust build.
         if system == "linux" and compile_into is None and flatpak != "without" and shutil.which("flatpak"):
             flatpak_prep = subprocess.Popen(
@@ -182,7 +184,7 @@ def native(workspace, output, target_platform, jobs, test, package_only, target_
         try:
             # cargo-xwin brings Microsoft's SDK, and clang and lld in place of its compiler.
             extra_config = ["--config", environment["NORI_CARGO_CONFIG"]] if environment.get("NORI_CARGO_CONFIG") else []
-            run("cargo", *(["xwin"] if windows_on_linux else []), "build", "--locked", *extra_config, "--profile", "dist", f"-j{jobs}", *cargo_target,
+            run("cargo", *(["xwin"] if windows_on_linux else []), "build", "--locked", *extra_config, *DESKTOP_PROFILE, f"-j{jobs}", *cargo_target,
                 *(part for client in clients(system) for part in ("-p", client)), *FEATURES, cwd=workspace, env=environment)
         except BaseException:
             if flatpak_prep is not None:

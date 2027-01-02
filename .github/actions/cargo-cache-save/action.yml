@@ -29,10 +29,7 @@ runs:
           echo "Nothing was compiled; the cache stays as it was."
           exit 0
         fi
-        # Only the engine shard uses incremental compilation. ci-sweep bounds its two sessions.
-        keep=
-        if [[ "$NORI_CARGO_CACHE_TO_SAVE" == workspace-engine ]]; then keep=target/debug/incremental; fi
-        find target -mindepth 2 -maxdepth 3 -type d ! -path "$keep" \( -name incremental -o -name examples -o -name '*.dSYM' \) -prune -exec rm -rf {} +
+        find target -mindepth 2 -maxdepth 3 -type d \( -name incremental -o -name examples -o -name '*.dSYM' \) -prune -exec rm -rf {} +
         python=$(command -v python3 || command -v python)
         if [[ "$COMPLETE" == true ]]; then
           "$python" "$TOOLS/ci-sweep.py" sweep

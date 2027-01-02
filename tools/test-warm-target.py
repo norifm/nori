@@ -2,6 +2,7 @@
 """Check that a cloned build is reused for what is the same, and only for that."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -20,6 +21,81 @@ def run(*command, cwd):
     return done.stdout + done.stderr
 
 
+class LinuxDesktop(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        self.source, self.new = root / "source", root / "new"
+        self.new.mkdir()
+        for name in ("debug", "dist", "x86_64-unknown-linux-gnu/dist"):
+            profile = self.source / "target" / name
+            (profile / ".fingerprint/app-0123456789abcdef").mkdir(parents=True)
+            (profile / ".cargo-lock").touch()
+        self.binary = self.source / "target/x86_64-unknown-linux-gnu/dist/nori-desktop"
+        self.binary.write_text("desktop")
+        for checkout, version in ((self.source, "1"), (self.new, "2")):
+            (checkout / "Cargo.lock").write_text(f'name = "nori-desktop"\nversion = "{version}"\n')
+        self.command = "cargo build --target=x86_64-unknown-linux-gnu --profile dist -p nori-desktop".split()
+        for mock in (patch.object(warm_target.sys, "platform", "linux"),
+                     patch.object(warm_target, "worktrees", return_value=[self.source]),
+                     patch.object(warm_target, "match_times", return_value=True)):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def test_only_copy_the_requested_profiles_across_a_version_bump(self):
+        def copy(source, target, *, allow_copy):
+            self.assertTrue(allow_copy)
+            shutil.copytree(source, target)
+
+        with patch.object(warm_target, "clone", copy), patch.object(shutil, "disk_usage") as disk:
+            disk.return_value.free = 20 * 1024**3
+            self.assertEqual(warm_target.warm(self.new, self.command), self.source)
+        self.assertFalse((self.new / "target/debug").exists())
+        self.assertTrue((self.new / "target/dist/.cargo-lock").exists())
+        moved = self.new / self.binary.relative_to(self.source)
+        self.assertEqual(moved.read_text(), "desktop")
+        self.assertFalse(moved.samefile(self.binary))
+
+    def test_a_local_test_clones_only_debug_and_never_physically_copies(self):
+        def clone(source, target, *, allow_copy):
+            self.assertFalse(allow_copy)
+            self.assertEqual(source, self.source / "target/debug")
+            shutil.copytree(source, target)
+
+        with patch.object(warm_target.sys, "platform", "darwin"), patch.object(warm_target, "clone", clone):
+            for command in ["cargo tree", "cargo test --target-dir elsewhere", "bash unrelated.sh"]:
+                self.assertIsNone(warm_target.warm(self.new, command.split()))
+            command = "cargo nextest run --profile ci -p nori-player".split()
+            self.assertEqual(warm_target.warm(self.new, command), self.source)
+            self.assertEqual({p.name for p in (self.new / "target").iterdir()}, {"debug", "CACHEDIR.TAG"})
+
+    def test_cross_build_clones_only_the_matching_host_and_target(self):
+        command = "cargo build --target aarch64-apple-ios-sim --profile dev -p nori-ios".split()
+        self.assertEqual(warm_target.build_profiles(command), (("debug", "aarch64-apple-ios-sim/debug"), False))
+
+    def test_physical_copies_are_bounded(self):
+        with (patch.object(warm_target, "clone") as clone, patch.object(warm_target, "size") as size,
+              patch.object(warm_target, "move_paths", return_value=False), patch.object(shutil, "disk_usage") as disk):
+            def would_copy(command):
+                clone.reset_mock()
+                warm_target.warm(self.new, command)
+                return any(call.kwargs["allow_copy"] for call in clone.call_args_list)
+
+            disk.return_value.free = 20 * 1024**3
+            size.return_value = 2 * 1024**3  # Two profiles exceed the budget together.
+            self.assertFalse(would_copy(self.command))
+            size.return_value = 1024**3
+            disk.return_value.free = 5 * 1024**3
+            self.assertFalse(would_copy(self.command))
+            disk.return_value.free = 20 * 1024**3
+            self.assertTrue(would_copy(self.command))
+            self.assertFalse(would_copy(self.command + ["--target-dir=elsewhere"]))
+            self.assertFalse(would_copy(["cargo", "build", "-p", "nori-cli", "--", "nori-desktop"]))
+            (self.new / "Cargo.lock").write_text('name = "nori-desktop"\nversion = "2"\nsource = "registry"\n')
+            self.assertFalse(would_copy(self.command))
+
+
 class WarmTarget(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -29,6 +105,7 @@ class WarmTarget(unittest.TestCase):
         try:
             probe = self.first.parent / "probe"
             probe.mkdir()
+            (probe / "file").write_text("test clone support")
             warm_target.clone(probe, self.first.parent / "copy")
         except (OSError, subprocess.SubprocessError):
             self.skipTest("this disk can't clone files")
@@ -69,6 +146,14 @@ class WarmTarget(unittest.TestCase):
     def test_unchanged_sources_are_reused(self):
         self.first_build(set())
         self.assertEqual(self.app(), "one two")
+        run("cargo", "clean", "--profile", "dev", "--target-dir", str(self.second / "target"), cwd=self.second)
+        self.assertFalse((self.second / "target/debug/app").exists())
+
+    def test_existing_directory_is_not_marked_as_disposable(self):
+        self.write(self.second, "target/research.md", "notes")
+        self.warm()
+        self.assertFalse((self.second / "target/CACHEDIR.TAG").exists())
+        self.assertEqual((self.second / "target/research.md").read_text(), "notes")
 
     def test_edit_reuses_unchanged_objects_from_the_other_checkout(self):
         # Use the real wrapper, without talking to the user's sccache server. Multiple modules
@@ -142,6 +227,28 @@ class WarmTarget(unittest.TestCase):
         self.first_build(set())
         self.assertEqual(self.app(), "42")
 
+    def test_a_generated_source_directory_moves_without_rebuilding_dependents(self):
+        self.write(self.first, "one/build.rs", """fn main() {
+            let folder = std::env::var("OUT_DIR").unwrap();
+            std::fs::copy("value", format!("{folder}/value")).unwrap();
+            println!("cargo:rerun-if-changed=value");
+            println!("cargo:rustc-env=NORI_GENERATED_SOURCE_DIR={folder}");
+        }""")
+        self.write(self.first, "one/value", "original")
+        self.write(self.first, "one/src/lib.rs",
+                   'pub const VALUE: &str = include_str!(concat!(env!("NORI_GENERATED_SOURCE_DIR"), "/value"));')
+        self.commit_and_build(tests=False)
+        self.first_build(set())
+        self.assertEqual(self.app(), "original two")
+        (self.first / "target").rename(self.first / "removed-build")
+        with (self.second / "one/src/lib.rs").open("a") as source:
+            source.write("\n")
+        self.assertEqual(self.build(), {"one", "app"})
+        self.assertEqual(self.app(), "original two")
+        self.write(self.second, "one/value", "changed")
+        self.assertEqual(self.build(), {"one", "app"})
+        self.assertEqual(self.app(), "changed two")
+
     def test_the_vendored_compiler_reads_widgets_from_its_own_tree(self):
         compiler = "vendor/i-slint-compiler"
         self.write(self.first, f"{compiler}/Cargo.toml",
@@ -179,7 +286,7 @@ class WarmTarget(unittest.TestCase):
         else:
             (profile / "build/app/0123456789abcdef/fingerprint").mkdir(parents=True)
         self.assertIsNone(warm_target.warm(self.second))
-        self.assertFalse(list(self.second.glob("target/*")))
+        self.assertEqual([p.name for p in self.second.glob("target/*")], ["CACHEDIR.TAG"])
 
     def test_a_missing_compiler_listing_rebuilds_its_unit(self):
         if not self.split:
@@ -257,7 +364,7 @@ class WarmTarget(unittest.TestCase):
                 else:
                     source.symlink_to(outside)
                 self.assertIsNone(warm_target.warm(self.second))
-                self.assertFalse(list(self.second.glob("target/*")))
+                self.assertEqual([p.name for p in self.second.glob("target/*")], ["CACHEDIR.TAG"])
                 self.assertEqual(outside.stat().st_mtime, 1)
         self.build()
         self.assertEqual(self.app(), "one edited")

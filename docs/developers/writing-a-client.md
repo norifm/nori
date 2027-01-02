@@ -18,6 +18,10 @@ Desktop, terminal and iPhone all use `Session` in `crates/host/src/session.rs`.
 The web worker calls `Session::open_driven` to drive the engine from its event loop.
 Android calls the core and engine directly from Kotlin.
 
+Call `nori_core::set_app_version` once at startup, before opening a profile or starting
+crash recovery. Pass the version of the installed app, including its beta or nightly suffix.
+Update checks, recovery and Jellyfin requests use this value.
+
 Pass the platform resources to `Session::open` in an `Open` value.
 
 - Provide a data directory for `nori.db`, the stream cache, downloads and covers.

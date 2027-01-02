@@ -26,7 +26,7 @@ use nori_player::transitions::in_album_order;
 
 pub use crate::demux::{Coded, CodedSong, Coding};
 use crate::demux::Demuxed;
-use crate::library::{Library, OpenResult, Sources};
+use crate::library::{OpenResult, Sources};
 
 /// Whether an output decodes a compression, and whether it joins songs gaplessly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -605,7 +605,7 @@ impl Offload {
     }
 
     /// Whether song `i` joins a neighbour of its album gaplessly (`nori_player::transitions::in_album_order`).
-    pub(crate) fn in_album<L: Library, Q: Queue>(&self, i: usize, tracks: &Sources<L>, queue: &Known<Q>) -> bool {
+    pub(crate) fn in_album<Q: Queue>(&self, i: usize, tracks: &Sources, queue: &Known<Q>) -> bool {
         let (before, song, after, shuffling) = queue.read(|q| {
             let repeat = q.repeat();
             let id = |k: Option<usize>| k.and_then(|k| q.ids().get(k).cloned());
@@ -618,7 +618,7 @@ impl Offload {
 
     /// Starts queue index `i` at `from_ms`: empties the track and opens the song as packets, its server
     /// waited for as `patience` says. Whether it plays here is known once open ([`Offload::turn`]).
-    pub(crate) fn start<L: Library, Q: Queue>(&mut self, i: usize, from_ms: i64, resume: bool, patience: Patience, tracks: &mut Sources<L>, queue: &Known<Q>) -> usize {
+    pub(crate) fn start<Q: Queue>(&mut self, i: usize, from_ms: i64, resume: bool, patience: Patience, tracks: &mut Sources, queue: &Known<Q>) -> usize {
         if self.trailing() {
             self.release();
         }
@@ -1105,7 +1105,7 @@ impl Offload {
 
     /// One turn: place the starting song once open, top up the track, step the fade. `gain` gives each
     /// song's ReplayGain.
-    pub(crate) fn turn<L: Library, Q: Queue>(&mut self, now_ms: i64, tracks: &mut Sources<L>, queue: &Known<Q>, gain: &mut dyn FnMut(&Playlist, usize) -> f32) -> Step {
+    pub(crate) fn turn<Q: Queue>(&mut self, now_ms: i64, tracks: &mut Sources, queue: &Known<Q>, gain: &mut dyn FnMut(&Playlist, usize) -> f32) -> Step {
         self.now_ms = now_ms;
         self.follow_fade(now_ms);
         if self.open.is_some() && self.out.torn_down() {
@@ -1240,7 +1240,7 @@ impl Offload {
     }
 
     /// Places the starting song once open on a track for its format, or hands it to the CPU.
-    fn begin<L: Library, Q: Queue>(&mut self, tracks: &mut Sources<L>, queue: &Known<Q>, gain: &mut dyn FnMut(&Playlist, usize) -> f32) -> Option<Step> {
+    fn begin<Q: Queue>(&mut self, tracks: &mut Sources, queue: &Known<Q>, gain: &mut dyn FnMut(&Playlist, usize) -> f32) -> Option<Step> {
         let Writer::Starting { opened, from_ms, .. } = &mut self.t.writer else { return None };
         let ready = opened.resolve(from_ms, |id, ms, patience| tracks.open_packets(id, ms, false, patience));
         if ready.is_none_or(|result| result.as_mut().is_ok_and(|r| !r.ready())) {
@@ -1327,7 +1327,7 @@ impl Offload {
     /// Writes what fits: the rest of the song being written, then the songs that join it gaplessly. Err
     /// when the track refused a write. `asked`: the platform asked, so the next song is written even when
     /// the (lagging) count says the track is full.
-    fn fill<L: Library, Q: Queue>(&mut self, asked: bool, tracks: &mut Sources<L>, queue: &Known<Q>, gain: &mut dyn FnMut(&Playlist, usize) -> f32) -> Result<(), i32> {
+    fn fill<Q: Queue>(&mut self, asked: bool, tracks: &mut Sources, queue: &Known<Q>, gain: &mut dyn FnMut(&Playlist, usize) -> f32) -> Result<(), i32> {
         self.t.waiting = false;
         loop {
             if self.in_track_us() >= TRACK_US && !self.t.probe {
@@ -1444,7 +1444,7 @@ impl Offload {
     }
 
     /// The song after `last` is opened to be written next, or nothing more is.
-    fn write_next<L: Library, Q: Queue>(&mut self, last: usize, tracks: &mut Sources<L>, queue: &Known<Q>) {
+    fn write_next<Q: Queue>(&mut self, last: usize, tracks: &mut Sources, queue: &Known<Q>) {
         // Once the engine took the end, a refill needs its own start. Appending packets here
         // would put the next song under the stopped play head and report it as heard.
         if self.t.end_noted {
@@ -1456,7 +1456,7 @@ impl Offload {
         }
     }
 
-    fn open_next<L: Library>(&mut self, index: usize, id: &ItemKey, tracks: &mut Sources<L>) {
+    fn open_next(&mut self, index: usize, id: &ItemKey, tracks: &mut Sources) {
         let key = tracks.source_key(id);
         let opened = if self.t.placed.back().is_some_and(|p| p.index == index) {
             Entry::Open(tracks.open_packets(id, 0, false, Patience::Full))
@@ -1582,7 +1582,7 @@ impl Offload {
 
     /// Stops after the current song (the sleep timer), or not (`false`). True when a later song is
     /// already written: the caller restarts the track at the playback position and sets the stop again.
-    pub(crate) fn pause_at_end<L: Library, Q: Queue>(&mut self, on: bool, tracks: &mut Sources<L>, queue: &Known<Q>) -> bool {
+    pub(crate) fn pause_at_end<Q: Queue>(&mut self, on: bool, tracks: &mut Sources, queue: &Known<Q>) -> bool {
         let Some(c) = self.current() else { return false };
         self.stop_after = on.then_some(c);
         if on && self.t.placed.len() > 1 {
@@ -1604,7 +1604,7 @@ impl Offload {
     /// The queue changed from the entries `old`: re-finds the written songs and re-picks the song after
     /// the last; one taken out keeps its place ([`follow`]). True when a written song no longer follows or
     /// was taken out: the caller restarts where the ear is, if the song heard is still queued.
-    pub(crate) fn queue_changed<L: Library, Q: Queue>(&mut self, old: &[u64], new: &[u64], tracks: &mut Sources<L>, queue: &Known<Q>) -> bool {
+    pub(crate) fn queue_changed<Q: Queue>(&mut self, old: &[u64], new: &[u64], tracks: &mut Sources, queue: &Known<Q>) -> bool {
         let moved = |i: usize| old.get(i).and_then(|s| new.iter().position(|n| n == s));
         self.stop_after = self.stop_after.and_then(moved);
         let mut gone = false;

@@ -1,6 +1,5 @@
 [package]
 name = "nori-automix"
-version.workspace = true
 edition.workspace = true
 
 # AutoMix over the app's database. The analysis and planning themselves are in nori-mix.

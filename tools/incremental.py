@@ -22,6 +22,7 @@ KEEP_UNITS_FOR = 4 * 60 * 60
 # Reading thousands of fingerprints takes a second or two.
 PRUNE_UNITS_EVERY = 60 * 60
 STAMP = ".nori-pruned"
+IDLE_STAMP = ".nori-idle-pruned"
 INCREMENTAL_DIR = re.compile(r"(\w+)-([a-z0-9]+)(?:-(?:main|lto))?")
 
 
@@ -140,9 +141,11 @@ def prune_units(target, *, now=None):
     """Remove superseded units. Cargo rebuilds one from sccache if an older selection needs it again."""
     now = time.time() if now is None else now
     profiles = {path.parent for pattern in ("*/.cargo-*lock", "*/*/.cargo-*lock") for path in target.glob(pattern)}
+    complete = True
     for profile in sorted(profiles):
         with ExitStack() as locks:
             if not lock_profile(profile, locks):
+                complete = False
                 continue
             if any((profile / name).is_symlink() for name in
                    (".fingerprint", "incremental", "deps", "examples", "build")):
@@ -170,6 +173,7 @@ def prune_units(target, *, now=None):
             for unit, folder in gone.items():
                 if folder.name == "fingerprint":
                     shutil.rmtree(folder.parent, ignore_errors=True)
+    return complete
 
 
 def session_lock(session):
@@ -231,17 +235,25 @@ def clean_worktree(root):
         if not cleaned_since(build, time.time() - PRUNE_UNITS_EVERY):
             prune_units(build)
             (build / STAMP).touch()
-    # Its last builds leave a worktree with units that were too new to remove, and nothing there to come back
-    # for them.
     for other in worktrees(root):
-        build = Path(other) / "target"
-        stamp = build / STAMP
-        if build.is_symlink() or stamp.is_symlink() or not stamp.is_file():
-            continue
-        if not cleaned_since(build, time.time() - KEEP_UNITS_FOR):
-            stamp.touch()
-            prune(build)
-            prune_units(build)
+        if Path(other) != root:
+            clean_idle(Path(other) / "target")
+
+
+def clean_idle(build):
+    # A local sweep runs at most once an hour. Once all the units from that
+    # last hour have aged out, the dependency graph stays put until another build.
+    active, idle = build / STAMP, build / IDLE_STAMP
+    if build.is_symlink() or active.is_symlink() or not active.is_file() or idle.is_symlink():
+        return
+    last = active.stat().st_mtime
+    swept = idle.stat().st_mtime if idle.is_file() else 0
+    if max(last, swept) > time.time() - KEEP_UNITS_FOR:
+        return
+    prune(build)  # Incremental sessions keep aging even when the worktree is idle.
+    if swept < last + PRUNE_UNITS_EVERY + KEEP_UNITS_FOR and not prune_units(build):
+        return  # A busy profile still needs its sweep.
+    idle.touch()
 
 
 def cleaned_since(build, when):

@@ -1,6 +1,5 @@
 [package]
 name = "nori-mix"
-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "AutoMix analysis, planning and rendering"

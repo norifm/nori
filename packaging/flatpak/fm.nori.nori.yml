@@ -51,7 +51,6 @@ modules:
         CARGO_HOME: /run/build/nori/cargo
         RUSTC_WRAPPER: ''
         CARGO_INCREMENTAL: '0'
-        CARGO_PROFILE_DIST_LTO: thin
         NORI_SUPPORT_URL: https://support.nori.fm
         # skia-bindings compiles Skia from the source below instead of downloading a build of it.
         SKIA_SOURCE_DIR: /run/build/nori/skia
@@ -73,7 +72,15 @@ modules:
           # As in Checks, avoid watching the SDK's entire library directory for fontconfig.
           printf '\n[target.%s-unknown-linux-gnu.fontconfig]\nrustc-link-lib = ["fontconfig", "freetype"]\n' "$(uname -m)" >> cargo/config.toml
         fi
-      - cargo build --offline --locked --profile dist -p nori-desktop -p nori-cli -p nori-gtk
+      - |
+        # Older stable tags predate the shared desktop profile.
+        if [ -f tools/host-release/desktop.toml ]; then
+          printf '\n' >> cargo/config.toml
+          cat tools/host-release/desktop.toml >> cargo/config.toml
+        else
+          export CARGO_PROFILE_DIST_LTO=thin
+        fi
+        cargo build --offline --locked --profile dist -p nori-desktop -p nori-cli -p nori-gtk
       - install -Dm755 target/dist/nori-desktop /app/bin/nori-desktop
       - install -Dm755 target/dist/nori-cli /app/bin/nori-cli
       - install -Dm755 target/dist/nori-gtk /app/bin/nori-gtk

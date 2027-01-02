@@ -4078,13 +4078,16 @@ mod tests {
     }
 
     /// Songs as WAV files in memory, streamed through a byte source.
-    pub(super) struct Wavs(pub Vec<(String, Arc<Vec<u8>>)>);
+    pub(super) struct Wavs(pub Vec<(String, Arc<[u8]>)>);
 
     impl nori_engine::ByteSource for Wavs {
         fn open(&self, url: &str, from: u64) -> Result<nori_engine::Body, nori_engine::OpenError> {
             let f = self.0.iter().find(|(id, _)| id == url).ok_or("no such song")?.1.clone();
             let len = f.len() as u64;
-            Ok(nori_engine::Body { start: from, len: Some(len), reader: Box::new(std::io::Cursor::new(f[from as usize..].to_vec())) })
+            assert!(from <= len);
+            let mut reader = std::io::Cursor::new(f);
+            reader.set_position(from);
+            Ok(nori_engine::Body { start: from, len: Some(len), reader: Box::new(reader) })
         }
     }
 
@@ -4122,13 +4125,13 @@ mod tests {
         }).collect()
     }
 
-    pub(super) fn wav(samples: &[i16]) -> Vec<u8> {
+    pub(super) fn wav(samples: &[i16]) -> Arc<[u8]> {
         wav_at(samples, RATE)
     }
 
-    pub(super) fn wav_at(samples: &[i16], rate: u32) -> Vec<u8> {
+    pub(super) fn wav_at(samples: &[i16], rate: u32) -> Arc<[u8]> {
         let data = samples.len() as u32 * 2;
-        let mut w = Vec::new();
+        let mut w = Vec::with_capacity(44 + data as usize);
         for part in [&b"RIFF"[..], &(36 + data).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &2u16.to_le_bytes()] {
             w.extend_from_slice(part);
         }
@@ -4136,7 +4139,7 @@ mod tests {
             w.extend_from_slice(part);
         }
         w.extend(samples.iter().flat_map(|v| v.to_le_bytes()));
-        w
+        w.into()
     }
 
     /// The test's clock, as the output reads it.
@@ -4175,7 +4178,7 @@ mod tests {
     #[test]
     fn engine_end_to_end_samples_seek_fade() {
         let songs = [tone(3, 440.0), tone(3, 660.0)];
-        let wavs = Arc::new(Wavs(vec![("a".into(), Arc::new(wav(&songs[0]))), ("b".into(), Arc::new(wav(&songs[1])))]));
+        let wavs = Arc::new(Wavs(vec![("a".into(), wav(&songs[0])), ("b".into(), wav(&songs[1]))]));
         let queue = nori_engine::SharedQueue::default();
         queue.0.lock().set(vec![ItemKey::own("a"), ItemKey::own("b")], Some(0), false, 0);
         let mut app = nori_player::sim::App::new();
@@ -4239,7 +4242,7 @@ mod tests {
     #[test]
     fn extending_the_queue_fills_the_track_before_it_runs_dry() {
         let (a, b) = (tone(4, 440.0), tone(3, 660.0));
-        let wavs = Arc::new(Wavs(vec![("a".into(), Arc::new(wav(&a))), ("b".into(), Arc::new(wav(&b)))]));
+        let wavs = Arc::new(Wavs(vec![("a".into(), wav(&a)), ("b".into(), wav(&b))]));
         for at_ms in [3_500, 1_500] {
             let queue = nori_engine::SharedQueue::default();
             queue.0.lock().set(vec![ItemKey::own("a")], Some(0), false, 0);
@@ -4273,7 +4276,7 @@ mod tests {
     /// Paused and played again at once: it plays on.
     #[test]
     fn paused_and_played_at_once_plays_on() {
-        let wavs = Arc::new(Wavs(vec![("a".into(), Arc::new(wav(&tone(60, 440.0))))]));
+        let wavs = Arc::new(Wavs(vec![("a".into(), wav(&tone(60, 440.0)))]));
         let queue = nori_engine::SharedQueue::default();
         queue.0.lock().set(vec![ItemKey::own("a")], Some(0), false, 0);
         let mut app = nori_player::sim::App::new();
@@ -4299,7 +4302,7 @@ mod tests {
         for shallow in [false, true] {
             for fade_ms in [0, 300] {
                 for wait_ms in [100, 3_000, 6 * 60_000] {
-                    let wavs = Arc::new(Wavs(vec![("a".into(), Arc::new(wav(&tone(60, 440.0))))]));
+                    let wavs = Arc::new(Wavs(vec![("a".into(), wav(&tone(60, 440.0)))]));
                     let queue = nori_engine::SharedQueue::default();
                     queue.0.lock().set(vec![ItemKey::own("a")], Some(0), false, 0);
                     let mut app = nori_player::sim::App::new();
@@ -4341,7 +4344,7 @@ mod tests {
 
     fn bar_through_a_mix(bpm: Option<(f64, f64)>) {
         let songs = [tone(30, 440.0), tone(30, 660.0)];
-        let wavs = Arc::new(Wavs(vec![("a".into(), Arc::new(wav(&songs[0]))), ("b".into(), Arc::new(wav(&songs[1])))]));
+        let wavs = Arc::new(Wavs(vec![("a".into(), wav(&songs[0])), ("b".into(), wav(&songs[1]))]));
         let queue = nori_engine::SharedQueue::default();
         queue.0.lock().set(vec![ItemKey::own("a"), ItemKey::own("b")], Some(0), false, 0);
         let mut app = nori_player::sim::App::new();

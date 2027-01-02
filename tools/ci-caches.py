@@ -35,7 +35,7 @@ def family(key):
         return "-".join(parts[:-2])
     if key.startswith("node-cache-") and "-npm-" in key:
         return key.rsplit("-", 1)[0]
-    if key.startswith(("apt-", "dev-music-", "registry-", "nix-", "nextest-", "tested-")):
+    if key.startswith(("apt-", "dev-music-", "registry-", "nix-", "nextest-", "tested-", "macos-widgets-")):
         return "-".join(parts[:-1])
     return None
 

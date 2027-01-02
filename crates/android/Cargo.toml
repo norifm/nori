@@ -1,6 +1,5 @@
 [package]
 name = "nori-android"
-version.workspace = true
 edition.workspace = true
 
 # libnorimusic.so: the core's uniffi JNI scaffolding (build.rs) plus hand-written JNI natives. The name
@@ -14,7 +13,7 @@ name = "norimusic"
 neural-beats = ["nori-engine/neural-beats"]
 
 [dependencies]
-nori-core = { path = "../core" }
+nori-core = { path = "../core", features = ["ffi"] }
 # Every crate whose exports the scaffolding covers, each with its uniffi records on.
 nori-model = { path = "../model", features = ["ffi"] }
 nori-db = { path = "../db", features = ["ffi"] }

@@ -146,7 +146,7 @@ val cargoHome = providers.environmentVariable("CARGO_HOME").orElse("${System.get
 val cargoInputs = files(cargoRoot.resolve("Cargo.toml"), cargoRoot.resolve("Cargo.lock"), cargoRoot.resolve(".cargo/config"), cargoRoot.resolve(".cargo/config.toml"), cargoRoot.resolve("rust-toolchain.toml"), cargoRoot.resolve("rust-toolchain"), cargoHome.map { "$it/config" }, cargoHome.map { "$it/config.toml" })
 // Crates nori-android transitively depends on (checked by nori-testdir's android_native_inputs test):
 // Includes optional path dependencies listed in those manifests, even when their features are off.
-val nativeCrates = listOf("android", "audio", "automix", "backup", "beat-model", "cert", "core", "covers", "db", "decode", "devices", "engine", "host", "http", "jellyfin", "library", "local", "look", "lyrics", "mix", "model", "mpris", "net", "output-cpal", "pack", "peer", "perf", "player", "plugin-bindings", "plugin-index", "plugins", "queue", "remote", "settings", "settings-derive", "sink-protocol", "stretch", "sync", "tasks", "time", "transfers", "uniffi-jni-runtime")
+val nativeCrates = listOf("android", "audio", "automix", "backup", "beat-model", "cert", "core", "covers", "db", "decode", "devices", "engine", "host", "http", "jellyfin", "library", "local", "look", "lyrics", "lyrics-kernel", "mix", "model", "mpris", "net", "output-cpal", "pack", "peer", "perf", "player", "plugin-bindings", "plugin-index", "plugins", "queue", "remote", "settings", "settings-derive", "sink-protocol", "stretch", "sync", "tasks", "time", "transfers", "uniffi-jni-runtime")
 val nativeInputs = fileTree(cargoRoot.resolve("crates")) {
     nativeCrates.forEach { include("$it/**") }
     include("*/Cargo.toml")

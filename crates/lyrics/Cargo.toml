@@ -1,6 +1,5 @@
 [package]
 name = "nori-lyrics"
-version.workspace = true
 edition.workspace = true
 
 # Lyrics: the server's and the lyrics services' read into one shape with every word timed, the services
@@ -39,6 +38,7 @@ nori-net = { path = "../net" }
 # Lyrics timing reads the measurements without running the AutoMix planner.
 nori-audio = { path = "../audio" }
 nori-beat-model = { path = "../beat-model" }
+nori-lyrics-kernel = { path = "../lyrics-kernel" }
 
 [dev-dependencies]
 # The tests' fake transport implements the async Transport trait.

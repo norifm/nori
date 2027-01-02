@@ -47,9 +47,7 @@ unsafe fn drop_inner<T>(inner: NonNull<SharedVectorInner<T>>) {
         debug_assert_eq!((*inner.as_ptr()).header.refcount.load(atomic::Ordering::Relaxed), 0);
         let data = data_ptr(inner);
         let size = (*inner.as_ptr()).header.size;
-        for x in 0..size {
-            core::ptr::drop_in_place(data.add(x));
-        }
+        core::ptr::drop_in_place(core::ptr::slice_from_raw_parts_mut(data, size));
         alloc::alloc::dealloc(
             inner.as_ptr() as *mut u8,
             compute_inner_layout::<T>((*inner.as_ptr()).header.capacity),
@@ -130,6 +128,21 @@ impl<T> SharedVector<T> {
     /// Create a new empty array with a pre-allocated capacity in number of items
     pub fn with_capacity(capacity: usize) -> Self {
         Self { inner: alloc_with_capacity(capacity) }
+    }
+
+    /// Allocate a whole buffer without pushing its elements one by one.
+    pub(crate) fn zeroed(len: usize) -> Self
+    where
+        T: bytemuck::Zeroable,
+    {
+        let result = Self::with_capacity(len);
+        // Safety: the allocation is unique, has room for len elements, and
+        // Zeroable guarantees that every all-zero element is valid.
+        unsafe {
+            data_ptr(result.inner).write_bytes(0, len);
+            (*result.inner.as_ptr()).header.size = len;
+        }
+        result
     }
 
     fn as_ptr(&self) -> *const T {

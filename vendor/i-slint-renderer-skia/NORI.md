@@ -3,8 +3,13 @@ Based on i-slint-renderer-skia 1.19.1 from crates.io. Upstream licenses are in L
 It asks for skia-safe 0.158, where upstream asks for 0.157. skia-safe 0.159 needs the `windows` crate 0.101,
 but the Direct3D objects wgpu 30 and 31 hand over are from `windows` 0.62. Stay on 0.158 until both use the same.
 
+On macOS the default Metal renderer leaves out `glutin` and `glow`. Enable `opengl` to build that surface.
+
 The build script watches its own source. Restoring identical files in a different directory
 order then reuses the renderer and the generated desktop UI.
+
+Snapshots use the matching i-slint-core patch to zero the readback buffer in bulk.
+Dropping a shared vector uses slice drop glue so pixel buffers need no per-pixel loop.
 
 Changes marked NORI expose owned Skia image conversion, the wgpu 30 resource-cache budget,
 and rendering offscreen layers through a shared OpenGL context. OpenGL context access supports

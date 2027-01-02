@@ -76,12 +76,12 @@ The workspace defines these profiles in `Cargo.toml`:
 
 | Profile | Used by | What it is |
 | --- | --- | --- |
-| `dev` | `cargo build`, `cargo test`, `cargo clippy` | Workspace incremental builds, debug info off, and targeted `-O2`/`-O3` |
+| `dev` | `cargo build`, `cargo test`, `cargo clippy` | Incremental builds for frequently edited crates, debug info off, and targeted `-O2`/`-O3` |
 | `android-dev` | Debug APKs | Inherits `dev` with `nori-android` at `-O0` so debug APKs compile and link quickly while audio and codecs stay optimized |
 | `release` | `cargo run --release` | Optimized and incremental, so an edit rebuilds in seconds |
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
-| `dist` | Release, perf and nightly APKs, desktop packages, the iPhone app | Built for size but for the hot crates, fat LTO, one codegen unit, stripped. Desktop and terminal packages use thin LTO |
-| `web` | `web/build.sh` | `dist` with `opt-level = "z"` and `panic = "abort"` |
+| `dist` | Release, perf and nightly APKs, desktop packages, the iPhone app | Optimized for size except in the hot crates. Phones use ThinLTO. Desktop packages share compiled dependencies across the two executables. |
+| `web` | `web/build.sh` | `dist` with fat LTO, `opt-level = "z"` and `panic = "abort"` |
 
 The development profile turns off link-time optimization. Keep the same profile across
 edits to reuse dependencies. To test AutoMix on its own, run `tools/check.sh rust -p nori-mix`.
@@ -156,7 +156,7 @@ and use `android-dev`. An empty `BuildConfig.GIT_SHA` keeps Kotlin and Gradle ca
 valid across commits. Release, perf and nightly builds use `arm64-v8a`, `dist` and the
 current commit SHA by default.
 
-Local debug builds reuse Rust's incremental compilation data after edits. For `android-dev`,
+The core, player, engine and host keep incremental state for local edits. For `android-dev`,
 Gradle strips its copy of `libnorimusic.so` before merging native libraries. Use the original
 in `target/<rust-target>/android-dev/` when you need symbols. The Checks workflow
 disables incremental compilation with `CARGO_INCREMENTAL=0`. Use `tools/check.sh android --profile`
@@ -647,9 +647,10 @@ Heavy commands go through one machine-wide queue, which worktrees and agents sha
 | `tools/check.sh bazel <command> [...]` | A Bazel command |
 | `python3 tools/with-resource.py build <command>` | Any other command |
 
-The first build gets all but four cores, through a job server that Cargo and rustc share. A build of another
-worktree can run beside it on those four, at a low priority, on a machine with at least ten cores and 8 GB of
-free memory. Every other build waits its turn.
+Cargo and rustc share one job server across worktrees. On a machine with at least ten cores and 8 GB of
+free memory, a second worktree can build at a lower priority. Either build can use the cores the other
+leaves idle. Nextest runs test programs separately, so it still reserves four threads for the second
+worktree. Every other build waits its turn.
 On a nightly toolchain, the `rust`, `changed`, `clippy` and `rust-doc` commands resolve features for the
 whole workspace, whatever crates you name. Plain `cargo test -p <crate>` resolves that crate's features
 alone, so switching between the two compiles the dependencies twice: 172 of them for nori-core, 206 for nori-cli.
@@ -665,9 +666,13 @@ empty, and a workspace build turns on the desktop parts of nori-host that the iP
 Each worktree has its own `target/` and Gradle `build/`, so builds in two worktrees neither overwrite
 each other's binaries nor wait on one Cargo lock.
 
-The first queued build in a worktree without build output starts from the fullest build of another worktree
-(`tools/warm_target.py`). It clones that `target/` copy-on-write, on a disk that can (APFS, Btrfs, XFS), and
-Cargo builds only what differs. The two are independent afterwards and share the space of what stays the same.
+The first queued Cargo build in an empty worktree can reuse another worktree's output
+(`tools/warm_target.py`). It clones just the requested host and target profiles. For example,
+`tools/check.sh rust -p nori-player` starts with only `target/debug`. On APFS, Btrfs and XFS the
+two builds share unchanged files through copy-on-write. Cargo rebuilds what differs.
+For a queued Linux desktop build, such as `tools/with-resource.py build cargo build -p nori-desktop`,
+the wrapper can also copy up to 3 GiB on disks without copy-on-write if at least 4 GiB will remain free, the dependencies match and the
+other checkout has already built the desktop app. A release version bump can reuse those dependencies.
 The wrapper gives rustc stable paths for incremental builds in the repository's own
 `target/` so an edit can reuse the previous checkout's compiled functions. Code that
 embeds the checkout path or another binary's path must rebuild. A locked profile or
@@ -675,17 +680,21 @@ unrecognized layout skips the clone. Set `NORI_COLD_BUILD=1` to skip it explicit
 
 The worktrees share these caches:
 
-- sccache keeps up to 30 GB of compiled libraries for dependencies and workspace crates
-  (`SCCACHE_CACHE_SIZE` in `.cargo/config.toml`). Queued builds register worktree roots with sccache
+- sccache keeps up to 12 GiB of compiled libraries across profiles and worktrees. To change
+  the limit, export `SCCACHE_CACHE_SIZE` before the server starts. An idle server exits after
+  ten minutes. Queued builds register worktree roots with sccache
   0.20.1 or later so the same crate can reuse cached output across worktrees. Registration can
   restart the server, so a build running alongside another leaves it to the next solo build. For a direct Cargo
   command in a fresh worktree, run `python3 tools/sccache_roots.py` first. Code that reads its
   manifest directory at compile time keeps a separate cache entry for each worktree.
-  A workspace library's first local build can use sccache. When Cargo has built that feature
-  set and rustc still has an incremental session, a local edit reuses it directly. This avoids
-  caching a full copy of every dependent library on each edit. Debug builds without symbols
-  use stable paths for the version macro and model weights so that other worktrees can reuse
-  their dependents.
+  A workspace library's first local debug build for each feature set can use sccache.
+  Later edits go directly to rustc, which reuses its incremental session where enabled.
+  If that session was cleared, the next build can use sccache again. The generated desktop UI
+  always uses sccache when available because literal edits can leave its Rust code unchanged.
+  Debug builds without symbols
+  and stripped distribution builds use stable paths for the version macro and model weights.
+  Distribution builds do the same for the settings macro. A change to any of those files
+  would otherwise recompile their dependents in every checkout.
   The wrapper skips the shared cache for `nori-beat-model`. Cargo reuses the weights in
   `target/` and compiling them costs less than putting another copy in the shared cache.
 - Gradle's build cache (`~/.gradle/caches`) keeps the native library, the bindings and the Kotlin
@@ -702,8 +711,9 @@ removes superseded sessions, drops entries over 14 days old, and evicts the olde
 an hour it also removes compiled units that newer ones replaced: Cargo keeps every version of a crate it
 has built, and the wrapper keeps the newest, what those were built with, and anything from the past four hours.
 sccache may have a library if an older one is needed again. Worktrees that have not built for four hours get
-the same cleanup from builds elsewhere. Busy profiles wait for a later cleanup. Removing the worktree removes
-its data with it.
+the same cleanup from builds elsewhere. Once all units have passed the four-hour window, only incremental
+sessions need further age checks until the next queued build there. Busy profiles wait for a later cleanup.
+Removing the worktree removes its data with it.
 
 The Slint UI generates hundreds of thousands of lines of Rust. An edit can renumber its elements,
 so it keeps no incremental data. In local Cargo debug builds on macOS and Linux,
@@ -713,8 +723,9 @@ reuse the compiled UI and link the new values into the app. A structural edit st
 compiles the UI. Release, live preview and CI builds keep the values in Slint's code.
 The compiler can use over 10 GiB, so two worktrees take turns
 compiling it. In local development builds without debug information, `tools/sccache.sh`
-shortens the generated UI's symbol names to hashes. For readable names in UI backtraces, build
-with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`. CI keeps the full names because their repeated
+shortens symbol names in the generated UI and unoptimized third-party libraries to hashes. Nori's
+handwritten code keeps its names. For full backtraces, build with
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only`. CI keeps the full names because their repeated
 prefixes compress well in its shared archive.
 
 The wrapper enables parallel type checking for the UI and selected large development builds.
@@ -1056,7 +1067,7 @@ python3 tools/nix.py --update                    # refresh hashes after bumping 
 A distribution that builds nori from source needs these beyond the
 [Flatpak recipe](../../packaging/flatpak/fm.nori.nori.yml), which shows the build and the files to install:
 
-- Build with `--profile dist`. nori recovers from panics by unwinding, and a distribution's defaults for
+- Build with `--profile dist --config tools/host-release/desktop.toml`. nori recovers from panics by unwinding, and a distribution's defaults for
   `--release` can turn that off (Alpine's `abuild` sets `CARGO_PROFILE_RELEASE_PANIC=abort`).
 - Set `NORI_STORE_BUILD=1`, so nori leaves updates to the package manager, and `RUSTC_WRAPPER=` to build
   without sccache.
@@ -1143,10 +1154,20 @@ job takes the latest available cache for its platform and Rust version. When the
 `cargo-cache-save` saves the result under the commit SHA. The release test jobs read the same caches.
 
 Release and nightly jobs reuse compiled dependencies from the same platform, target and Rust version.
-Only the workflow's own master commit can save them. The first build each UTC day uploads a
-three-day Actions artifact. The branch-scoped cache holds its run and artifact IDs, so the large
-archives no longer compete with Checks for cache space. If the artifact expires, the job builds
-from source. The release packaging steps select their files separately.
+Only the workflow's own master commit can refresh them. When a new revision rebuilds dependencies,
+it uploads a three-day artifact. This lets a release reuse the preflight build even if the nightly
+ran earlier that day. A relink alone skips the upload. The branch-scoped cache holds just the run
+and artifact IDs, leaving room for Checks. A missing or corrupt archive triggers a clean build
+and can be replaced on the same revision.
+
+Leave the package version out of a private library's Cargo manifest. Inheriting the
+workspace version makes Cargo rebuild that crate and its dependents on every release.
+The desktop, terminal and web clients embed the version. Android and iPhone pass the
+version from the app package to Rust at startup, so a change to the version alone
+can reuse even the linked mobile libraries. Cargo still checks their fingerprints.
+
+On master, releases reuse the compiled Mac widget helpers when their Swift sources, resources
+and build tools match. A version bump updates the extension and host plists and signs both again.
 
 `tools/ci-mtime.py` records Git blob and tree IDs alongside the cache. It restores timestamps for
 unchanged files and directories so Cargo can reuse build scripts that watch a whole directory.

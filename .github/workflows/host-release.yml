@@ -39,35 +39,55 @@ jobs:
       SWIFT_IMAGE: swift:6.3.3-noble
     steps:
       - uses: actions/checkout@v7
+        id: source
         with:
           ref: ${{ inputs.source }}
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.workflow_sha }}
           path: release-tooling
+      # Only the workflow's own master checkout may reuse or save compiled helpers.
+      # The widget version lives in Info.plist and is signed again on every hit.
+      - id: widgets
+        if: github.ref == 'refs/heads/master' && steps.source.outputs.commit == github.sha
+        uses: actions/cache@v6
+        with:
+          path: build/widgets
+          key: macos-widgets-${{ hashFiles('macos/Widgets/**', 'macos/Assets.car', 'iphone/Shared/Iconoir.swift', 'android/app/src/main/res/font/*.ttf', 'docs/brand/nori-macos.png', 'tools/host-release/app.py', 'tools/host-release/apple.py', 'release-tooling/tools/host-release/apple-*.sh', 'release-tooling/.github/workflows/host-release.yml') }}
       - name: Fetch Swift while preparing the widgets
         id: swift-image
         background: true
-        run: docker image inspect "$SWIFT_IMAGE" >/dev/null 2>&1 || docker pull "$SWIFT_IMAGE"
+        run: |
+          if [[ '${{ steps.widgets.outputs.cache-hit }}' != true ]]; then
+            docker image inspect "$SWIFT_IMAGE" >/dev/null 2>&1 || docker pull "$SWIFT_IMAGE"
+          fi
       - name: Stamp the version
         if: inputs.version != ''
         run: tools/bump-version.sh "${{ inputs.version }}"
       - id: apple-tools
+        if: steps.widgets.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/nori-apple-macos
           key: macos-tools-v2-26.1-${{ runner.arch }}
-      - name: Prepare macOS SDK and signing tool
+      - name: Prepare macOS tools
         run: |
           export NORI_APPLE_DIR="$HOME/.cache/nori-apple-macos"
           export NORI_APPLE_SDK_DIR="$RUNNER_TEMP/nori-apple-sdk"
-          release-tooling/tools/host-release/apple-tools.sh macos-sdk
+          release-tooling/tools/host-release/apple-tools.sh ${{ steps.widgets.outputs.cache-hit == 'true' && 'signing' || 'macos-sdk' }}
       - wait: swift-image
       - name: Build macOS widgets for arm64 and x86_64
         run: |
           NORI_APPLE_DIR="$HOME/.cache/nori-apple-macos"
           NORI_APPLE_SDK_DIR="$RUNNER_TEMP/nori-apple-sdk"
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          if [[ '${{ steps.widgets.outputs.cache-hit }}' == true ]]; then
+            export PATH="$NORI_APPLE_DIR/bin:$PATH"
+            for arch in aarch64 x86_64; do
+              python3 macos/Widgets/build.py --restamp --output "build/widgets/$arch" --version "$version"
+            done
+            exit 0
+          fi
           mkdir -p build/widgets/aarch64 build/widgets/x86_64
           # Generate nori.icns once on the host so the Swift container needs no Python packages.
           python3 -m venv "$RUNNER_TEMP/icon-venv"
@@ -88,7 +108,8 @@ jobs:
               p1=$!
               python3 /workspace/macos/Widgets/build.py --output /out/x86_64 --version "'"$version"'" --arch x86_64 --icon /out/nori.icns &
               p2=$!
-              wait "$p1" "$p2"
+              wait "$p1"
+              wait "$p2"
               chmod -R a+rX /out
             '
       - uses: actions/upload-artifact@v7
@@ -250,6 +271,9 @@ jobs:
         with:
           packages: clang lld llvm nasm zstd
       - wait: rust
+      - id: windows-sdk
+        uses: ./release-tooling/.github/actions/windows-sdk
+        background: true
       - uses: actions/cache/restore@v6
         with:
           path: |
@@ -262,26 +286,10 @@ jobs:
         uses: ./release-tooling/.github/actions/dist-cache
         with:
           target: windows-x86_64
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-xwin@0.25.0
-      # Microsoft's servers take ten minutes to send it. Change the key to fetch a newer one.
-      - id: sdk
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/cargo-xwin
-          key: windows-sdk-0.25.0
-      - name: Download the Windows SDK
-        if: steps.sdk.outputs.cache-hit != 'true'
-        run: cargo xwin cache xwin
-      - uses: actions/cache/save@v6
-        if: steps.sdk.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master'
-        with:
-          path: ~/.cache/cargo-xwin
-          key: windows-sdk-0.25.0
       - name: Stamp the version
         if: inputs.version != ''
         run: tools/bump-version.sh "${{ inputs.version }}"
+      - wait: windows-sdk
       # Linux and Windows use only the standard library. The wrapper installs dmgbuild and Pillow for Mac bundles.
       - name: Compile the clients
         run: |
@@ -292,6 +300,15 @@ jobs:
         if: steps.dist.outputs.save == 'true'
         continue-on-error: true
         background: true
+      # The crash symbols and the unsigned executables are independent uploads.
+      - uses: actions/upload-artifact@v7
+        id: symbols
+        background: true
+        with:
+          name: symbols-windows-x86_64
+          overwrite: true
+          path: build/symbols/*.pdb
+          if-no-files-found: error
       # SignPath signs what is in this artifact: the two executables alone.
       - uses: actions/upload-artifact@v7
         id: unsigned
@@ -300,13 +317,7 @@ jobs:
           overwrite: true
           path: build/compiled/*.exe
           if-no-files-found: error
-      # The executables' PDBs, for reading a user's hang or crash dump; not in the packages.
-      - uses: actions/upload-artifact@v7
-        with:
-          name: symbols-windows-x86_64
-          overwrite: true
-          path: build/symbols/*.pdb
-          if-no-files-found: error
+      - wait: symbols
   windows:
     needs: windows-compile
     timeout-minutes: 60
@@ -589,6 +600,23 @@ jobs:
           # The plugin host's tests build their fixture plugin (crates/plugins/fixture).
           rustup target add wasm32-wasip2
           echo "RUSTC_WRAPPER=$PWD/release-tooling/tools/sccache.sh" >> "$GITHUB_ENV"
+      - id: plugin-key
+        if: matrix.use_desktop_cache
+        env:
+          PLUGIN_INPUTS: ${{ hashFiles('crates/plugins/fixture/**', 'crates/plugins/src/testing.rs', 'crates/plugin-sdk/**', 'wit/**', '.cargo/**') }}
+        run: echo "prefix=plugin-fixture-$(rustc -vV | sha256sum | cut -c1-16)-$PLUGIN_INPUTS." >> "$GITHUB_OUTPUT"
+      - if: matrix.use_desktop_cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/nori-tests/plugin-fixture/wasm
+            ~/.cache/nori-tests/plugin-fixture/cwasm
+          key: ${{ steps.plugin-key.outputs.prefix }}${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ steps.plugin-key.outputs.prefix }}
+      - if: matrix.use_desktop_cache
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - if: matrix.use_desktop_cache
         uses: ./release-tooling/.github/actions/cargo-cache
         with:
