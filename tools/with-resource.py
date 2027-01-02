@@ -178,7 +178,7 @@ def main():
     if outer_build and os.environ.get("NORI_COLD_BUILD") != "1":
         import warm_target
         try:
-            source = warm_target.warm(root)
+            source = warm_target.warm(root, sys.argv[2:])
             if source:
                 print(f"started from the build in {source}", file=sys.stderr, flush=True)
         except (OSError, ValueError, subprocess.SubprocessError) as error:

@@ -5,6 +5,7 @@ fn main() {
     let module = naga::front::wgsl::parse_str(&source).unwrap();
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module).unwrap();
     let directory = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    println!("cargo:rustc-env=NORI_GENERATED_SOURCE_DIR={}", directory.display());
     for (version, suffix) in [(Version::Desktop(430), ""), (Version::Embedded { version: 300, is_webgl: false }, "_es")] {
         let options = Options { version, writer_flags: WriterFlags::empty(), ..Default::default() };
         for entry in &module.entry_points {

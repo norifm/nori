@@ -10,7 +10,7 @@ rustc-wrapper = "tools/sccache.sh"
 # libsqlite3-sys 0.39 the bundled SQLite needs this option explicitly.
 LIBSQLITE3_FLAGS = "-DSQLITE_ENABLE_MEMORY_MANAGEMENT"
 # A shared working set for recent builds. The server reads this at startup.
-SCCACHE_CACHE_SIZE = "16G"
+SCCACHE_CACHE_SIZE = "12G"
 # Repeated local edits use rustc directly. For shared builds, stripping each worktree root from the keys
 # (tools/sccache_roots.py) lets a new worktree reuse them. A crate that reads its own directory with env!
 # keeps a key per worktree.

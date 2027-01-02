@@ -2,6 +2,7 @@
 """Check that a cloned build is reused for what is the same, and only for that."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -20,6 +21,64 @@ def run(*command, cwd):
     return done.stdout + done.stderr
 
 
+class LinuxDesktop(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name).resolve()
+        self.source, self.new = root / "source", root / "new"
+        self.new.mkdir()
+        for name in ("debug", "dist", "x86_64-unknown-linux-gnu/dist"):
+            profile = self.source / "target" / name
+            (profile / ".fingerprint/app-0123456789abcdef").mkdir(parents=True)
+            (profile / ".cargo-lock").touch()
+        self.binary = self.source / "target/x86_64-unknown-linux-gnu/dist/nori-desktop"
+        self.binary.write_text("desktop")
+        for checkout, version in ((self.source, "1"), (self.new, "2")):
+            (checkout / "Cargo.lock").write_text(f'name = "nori-desktop"\nversion = "{version}"\n')
+        self.command = "cargo build --target=x86_64-unknown-linux-gnu --profile dist -p nori-desktop".split()
+        for mock in (patch.object(warm_target.sys, "platform", "linux"),
+                     patch.object(warm_target, "worktrees", return_value=[self.source]),
+                     patch.object(warm_target, "match_times", return_value=True)):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def test_only_copy_the_requested_profiles_across_a_version_bump(self):
+        def copy(source, target, *, allow_copy):
+            self.assertTrue(allow_copy)
+            shutil.copytree(source, target)
+
+        with patch.object(warm_target, "clone", copy), patch.object(shutil, "disk_usage") as disk:
+            disk.return_value.free = 20 * 1024**3
+            self.assertEqual(warm_target.warm(self.new, self.command), self.source)
+        self.assertFalse((self.new / "target/debug").exists())
+        self.assertTrue((self.new / "target/dist/.cargo-lock").exists())
+        moved = self.new / self.binary.relative_to(self.source)
+        self.assertEqual(moved.read_text(), "desktop")
+        self.assertFalse(moved.samefile(self.binary))
+
+    def test_physical_copies_are_bounded(self):
+        with (patch.object(warm_target, "clone") as clone, patch.object(warm_target, "size") as size,
+              patch.object(warm_target, "move_paths", return_value=False), patch.object(shutil, "disk_usage") as disk):
+            def would_copy(command):
+                clone.reset_mock()
+                warm_target.warm(self.new, command)
+                return any(call.kwargs["allow_copy"] for call in clone.call_args_list)
+
+            disk.return_value.free = 20 * 1024**3
+            size.return_value = 2 * 1024**3  # Two profiles exceed the budget together.
+            self.assertFalse(would_copy(self.command))
+            size.return_value = 1024**3
+            disk.return_value.free = 5 * 1024**3
+            self.assertFalse(would_copy(self.command))
+            disk.return_value.free = 20 * 1024**3
+            self.assertTrue(would_copy(self.command))
+            self.assertFalse(would_copy(self.command + ["--target-dir=elsewhere"]))
+            self.assertFalse(would_copy(["cargo", "build", "-p", "nori-cli", "--", "nori-desktop"]))
+            (self.new / "Cargo.lock").write_text('name = "nori-desktop"\nversion = "2"\nsource = "registry"\n')
+            self.assertFalse(would_copy(self.command))
+
+
 class WarmTarget(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -29,6 +88,7 @@ class WarmTarget(unittest.TestCase):
         try:
             probe = self.first.parent / "probe"
             probe.mkdir()
+            (probe / "file").write_text("test clone support")
             warm_target.clone(probe, self.first.parent / "copy")
         except (OSError, subprocess.SubprocessError):
             self.skipTest("this disk can't clone files")
@@ -141,6 +201,28 @@ class WarmTarget(unittest.TestCase):
         self.commit_and_build()
         self.first_build(set())
         self.assertEqual(self.app(), "42")
+
+    def test_a_generated_source_directory_moves_without_rebuilding_dependents(self):
+        self.write(self.first, "one/build.rs", """fn main() {
+            let folder = std::env::var("OUT_DIR").unwrap();
+            std::fs::copy("value", format!("{folder}/value")).unwrap();
+            println!("cargo:rerun-if-changed=value");
+            println!("cargo:rustc-env=NORI_GENERATED_SOURCE_DIR={folder}");
+        }""")
+        self.write(self.first, "one/value", "original")
+        self.write(self.first, "one/src/lib.rs",
+                   'pub const VALUE: &str = include_str!(concat!(env!("NORI_GENERATED_SOURCE_DIR"), "/value"));')
+        self.commit_and_build(tests=False)
+        self.first_build(set())
+        self.assertEqual(self.app(), "original two")
+        (self.first / "target").rename(self.first / "removed-build")
+        with (self.second / "one/src/lib.rs").open("a") as source:
+            source.write("\n")
+        self.assertEqual(self.build(), {"one", "app"})
+        self.assertEqual(self.app(), "original two")
+        self.write(self.second, "one/value", "changed")
+        self.assertEqual(self.build(), {"one", "app"})
+        self.assertEqual(self.app(), "changed two")
 
     def test_the_vendored_compiler_reads_widgets_from_its_own_tree(self):
         compiler = "vendor/i-slint-compiler"

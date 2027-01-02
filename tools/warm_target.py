@@ -1,4 +1,4 @@
-"""Start a new worktree's builds from another worktree's: a copy-on-write clone of its Cargo output.
+"""Start a new worktree's builds from another worktree's Cargo output.
 
 A worktree without build output compiles, or at best fetches from sccache, every crate, and links every test
 program. Where the disk can clone files (APFS, Btrfs, XFS), another worktree's `target/` takes a moment and no
@@ -12,11 +12,12 @@ from itertools import chain
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
 
-from incremental import lock_profile, units as profile_units
+from incremental import lock_profile, size, units as profile_units
 from sccache_roots import worktrees
 
 ci_mtime = import_module("ci-mtime")
@@ -29,11 +30,6 @@ def profiles(target):
     return sorted(found)
 
 
-def units(target):
-    """How many units Cargo has built in `target`."""
-    return sum(1 for profile in profiles(target) for _ in profile_units(profile))
-
-
 def safe_tree(folder):
     """Reject links anywhere in a clone, including parents of Cargo records."""
     with os.scandir(folder) as entries:
@@ -43,19 +39,53 @@ def safe_tree(folder):
 
 def lock_file(root):
     try:
-        return (root / "Cargo.lock").read_bytes()
+        data = (root / "Cargo.lock").read_bytes()
     except OSError:
         return None
+    # A beta bump changes local package versions. Cargo still checks those
+    # fingerprints, but their dependencies are just as useful to copy.
+    return re.sub(rb'(?m)^(name = "nori-[\w-]+"\nversion = )"[^"]+"(?!\nsource = )', rb'\1"local"', data)
 
 
-def clone(source, copy):
-    """Clone a folder with its times, sharing its blocks. Fails where the disk can't, rather than copy them."""
+def clone(source, copy, *, allow_copy=False):
+    """Keep hard links within each copy but never between two checkouts."""
     if sys.platform == "darwin":
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.clonefile(os.fsencode(source), os.fsencode(copy), 0):
             raise OSError(ctypes.get_errno(), "clonefile", str(source))
     else:
-        subprocess.run(["cp", "-a", "--reflink=always", str(source), str(copy)], check=True, capture_output=True)
+        mode = "auto" if allow_copy else "always"
+        subprocess.run(["cp", "-a", f"--reflink={mode}", str(source), str(copy)], check=True, capture_output=True)
+
+
+def desktop_profiles(command):
+    """Only a full Linux desktop build merits copying files on disks without reflinks."""
+    if sys.platform != "linux" or not command:
+        return ()
+    args = list(command)
+    if "--" in args:
+        args = args[:args.index("--")]
+    if "--target-dir" in args or any(arg.startswith("--target-dir=") for arg in args):
+        return ()
+    if ("linux-x86_64" in args and "--native" in args and "--package-only" not in args
+            and any(arg.endswith(("host-release.sh", "host-release/build.py")) for arg in args)):
+        return ("dist", "x86_64-unknown-linux-gnu/dist")
+    if not any(Path(arg).name == "cargo" for arg in args) or not ("build" in args or "run" in args):
+        return ()
+    if not any(arg in ("nori-desktop", "--package=nori-desktop", "-pnori-desktop") for arg in args):
+        return ()
+
+    def option(flag, default):
+        for arg, value in zip(args, args[1:] + [""]):
+            if arg == flag:
+                return value
+            if arg.startswith(flag + "="):
+                return arg[len(flag) + 1:]
+        return default
+
+    profile = option("--profile", "release" if "--release" in args or "-r" in args else "debug")
+    target = option("--target", os.environ.get("CARGO_BUILD_TARGET", ""))
+    return (profile, f"{target}/{profile}") if target else (profile,)
 
 
 def match_times(root, other):
@@ -113,8 +143,8 @@ def move_paths(profile, other, root):
         data = listing.read_bytes()
         files, _, _ = data.partition(b"\n# env-dep:")
         # A local crate can both include generated code and print its output directory.
-        # Only the registry dependencies use OUT_DIR solely as a generated-source prefix.
-        generated = {b"SLINT_INCLUDE_GENERATED", b"SLINT_WIDGETS_LIBRARY"}
+        # Local crates can mark a directory used exclusively in include! paths.
+        generated = {b"SLINT_INCLUDE_GENERATED", b"SLINT_WIDGETS_LIBRARY", b"NORI_GENERATED_SOURCE_DIR"}
         first_source = files.partition(b": ")[2].split(b" ", 1)[0]
         if b"/registry/src/" in first_source:
             generated.update((b"OUT_DIR", b"ISLE_DIR"))
@@ -189,7 +219,7 @@ def move_paths(profile, other, root):
     return True
 
 
-def warm(root):
+def warm(root, command=()):
     """Clone another worktree's build into `root`, if it has none. Returns where it came from.
 
     That is the build with the most units, among those with the same dependencies if there are any: the latest one
@@ -205,25 +235,40 @@ def warm(root):
             subprocess.run(["rm", "-rf", str(left)], check=False)
     if "CARGO_TARGET_DIR" in os.environ or profiles(target):
         return None
-    others = [Path(path).resolve() for path in worktrees(root)]
-    candidates = {other: units(other / "target") for other in others
-                  if other != root and not (other / "target").is_symlink()}
+    wanted = desktop_profiles(command)
     ours = lock_file(root)
-    for other in sorted(candidates, key=lambda path: (lock_file(path) == ours, candidates[path]), reverse=True):
-        if not candidates[other]:
+    candidates = []
+    for path in worktrees(root):
+        other = Path(path).resolve()
+        source = other / "target"
+        if other == root or source.is_symlink():
             continue
+        builds = profiles(source)
+        if wanted:
+            builds = [p for p in builds if str(p.relative_to(source)) in wanted]
+            if not any(str(p.relative_to(source)) == wanted[-1] and (p / "nori-desktop").is_file() for p in builds):
+                continue
+        count = sum(1 for profile in builds for _ in profile_units(profile))
+        if count:
+            candidates.append((lock_file(other) == ours, count, other, builds))
+    for same_lock, _, other, builds in sorted(candidates, reverse=True):
         with ExitStack() as locks:
             # Cargo is using it: its files and their times change while they are cloned.
-            builds = profiles(other / "target")
-            if not builds or not all(lock_profile(profile, locks) for profile in builds):
+            if not all(lock_profile(profile, locks) for profile in builds):
                 continue
+            # A dist build takes about 2 GiB. Never duplicate a large history of
+            # debug builds or spend the last few GiB of free space on a copy.
+            allow_copy = False
+            if wanted and ours and same_lock:
+                total = sum(size(p) for p in builds)
+                allow_copy = total <= 3 * 1024**3 and shutil.disk_usage(root).free >= total + 4 * 1024**3
             fresh = target / f".warming-{os.getpid()}"
             fresh.mkdir(parents=True)
             try:
                 for profile in builds:
                     copy = fresh / profile.relative_to(other / "target")
                     copy.parent.mkdir(parents=True, exist_ok=True)
-                    clone(profile, copy)
+                    clone(profile, copy, allow_copy=allow_copy)
                     if not move_paths(copy, other, root):
                         break
                 else:
@@ -232,6 +277,10 @@ def warm(root):
                     for entry in list(fresh.iterdir()):
                         entry.rename(target / entry.name)
                     return other
+            except subprocess.CalledProcessError:
+                # Another worktree may have a smaller profile that fits on ext4.
+                if not wanted or allow_copy:
+                    raise
             finally:
                 subprocess.run(["rm", "-rf", str(fresh)], check=False)
     return None

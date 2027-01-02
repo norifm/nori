@@ -668,6 +668,10 @@ each other's binaries nor wait on one Cargo lock.
 The first queued build in a worktree without build output starts from the fullest build of another worktree
 (`tools/warm_target.py`). It clones that `target/` copy-on-write, on a disk that can (APFS, Btrfs, XFS), and
 Cargo builds only what differs. The two are independent afterwards and share the space of what stays the same.
+For a queued Linux desktop build, such as `tools/with-resource.py build cargo build -p nori-desktop`,
+the wrapper selects just the requested host and target profiles. On disks without copy-on-write
+it can copy up to 3 GiB if at least 4 GiB will remain free, the dependencies match and the
+other checkout has already built the desktop app. A release version bump can reuse those dependencies.
 The wrapper gives rustc stable paths for incremental builds in the repository's own
 `target/` so an edit can reuse the previous checkout's compiled functions. Code that
 embeds the checkout path or another binary's path must rebuild. A locked profile or
@@ -675,7 +679,7 @@ unrecognized layout skips the clone. Set `NORI_COLD_BUILD=1` to skip it explicit
 
 The worktrees share these caches:
 
-- sccache keeps up to 16 GiB of compiled libraries across profiles and worktrees. To change
+- sccache keeps up to 12 GiB of compiled libraries across profiles and worktrees. To change
   the limit, export `SCCACHE_CACHE_SIZE` before the server starts. An idle server exits after
   ten minutes. Queued builds register worktree roots with sccache
   0.20.1 or later so the same crate can reuse cached output across worktrees. Registration can

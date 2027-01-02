@@ -19,13 +19,13 @@ impl Shader {
 macro_rules! shader {
     ($name:literal, $bindings:expr) => {
         Shader {
-            desktop: include_str!(concat!(env!("OUT_DIR"), "/", $name, ".glsl")),
-            embedded: include_str!(concat!(env!("OUT_DIR"), "/", $name, "_es.glsl")),
+            desktop: include_str!(concat!(env!("NORI_GENERATED_SOURCE_DIR"), "/", $name, ".glsl")),
+            embedded: include_str!(concat!(env!("NORI_GENERATED_SOURCE_DIR"), "/", $name, "_es.glsl")),
             bindings: $bindings,
         }
     };
     ($name:literal) => {
-        shader!($name, include!(concat!(env!("OUT_DIR"), "/", $name, ".bindings")))
+        shader!($name, include!(concat!(env!("NORI_GENERATED_SOURCE_DIR"), "/", $name, ".bindings")))
     };
 }
 
