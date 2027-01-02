@@ -275,6 +275,7 @@ else:
             self.assertIn("-Zthreads=0", linked("nori_desktop", "-C", "strip=debuginfo"))
             self.assertNotIn("-Zthreads", linked("nori_desktop", "-C", "opt-level=3", "-C", "strip=debuginfo"))
             self.assertIn("-Zthreads=0", linked("i_slint_compiler", "-C", "strip=debuginfo"))
+            self.assertIn("-C lto=off", linked("i_slint_compiler", "-C", "opt-level=1"))
             self.assertIn("-C lto=off", linked("i_slint_compiler", "-C", "opt-level=2"))
             self.assertIn("-Zthreads=0", linked("i_slint_compiler", "-C", "opt-level=2"))
             for flags in [("-C", "lto=thin"), ("-Clto=fat",), ("-C", "debuginfo=1"), ("-C", "linker-plugin-lto")]:
@@ -344,6 +345,24 @@ else:
                 self.assertEqual(compiler(ci="true"), "sccache")
                 graph.unlink()
                 self.assertEqual(compiler(), "sccache")
+
+            # A local non-incremental library has no dep-graph to check.
+            with tempfile.TemporaryDirectory() as root:
+                output = Path(root) / "target/debug/build/nori-audio/abc/out"
+                output.mkdir(parents=True)
+                marker = output.parent / "fingerprint/dep-lib-nori_audio"
+                marker.parent.mkdir()
+
+                def local(crate="nori_audio", ci=""):
+                    return compile("rustc", crate, f"{tmp}:/usr/bin:/bin", "--out-dir", str(output),
+                                   "-C", "strip=debuginfo", ci=ci, cwd=root).split()[0]
+
+                self.assertEqual(local(), "sccache")
+                marker.touch()
+                self.assertEqual(local(), "rustc")
+                self.assertEqual(local(ci="true"), "sccache")
+                marker.with_name("dep-lib-nori_desktop_ui").touch()
+                self.assertEqual(local("nori_desktop_ui"), "sccache")
 
             self.assertIn("symbol-mangling-version=hashed", linked("nori_desktop_ui", "-C", "strip=debuginfo"))
             ci = compile("rustc", "nori_desktop_ui", "/usr/bin:/bin", "-C", "strip=debuginfo", ci="true")

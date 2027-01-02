@@ -15,7 +15,7 @@ license = "AGPL-3.0-or-later"
 rusqlite = "0.41.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-zopfli"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 # Async execution, platform calls and the WebAssembly toolchain.
 async-trait = "0.1"
@@ -39,29 +39,25 @@ uniffi-bindgen-kotlin-jni-runtime = { git = "https://github.com/mozilla/uniffi-r
 # Enable debug info with CARGO_PROFILE_DEV_DEBUG=line-tables-only or =true.
 [profile.dev]
 debug = false
-incremental = true
+# Save incremental state on the common player, core and client edit paths.
+# Otherwise a clean desktop build writes over a GiB of rustc sessions.
+incremental = false
 # Optimized crates' codegen units are not optimized across each other a second time: a test build is up to a
 # quarter faster. The AutoMix networks run slower, which costs the tests less than it saves.
 lto = "off"
 
-[profile.dev.package."*"]
-incremental = false
-
-# The two large client binaries rebuild faster after edits with fewer codegen units.
+# The two large client binaries rebuild faster after edits with incremental sessions and 32 CGUs.
 [profile.dev.package.nori-cli]
+incremental = true
 codegen-units = 32
 
 [profile.dev.package.nori-desktop]
+incremental = true
 codegen-units = 32
 
-# The generated interface. An edit renumbers its elements, so incremental state (2.4 GB a profile) made the
-# next build slower: rustc's parallel front end (tools/sccache.sh) gains more.
-[profile.dev.package.nori-desktop-ui]
-incremental = false
-
-# Slint's compiler, which runs on every edit of the interface: 3 s instead of 18.
+# The UI generator runs again on each Slint edit.
 [profile.dev.package.i-slint-compiler]
-opt-level = 2
+opt-level = 1
 
 [profile.dev.package.slint-build]
 opt-level = 2
@@ -78,32 +74,18 @@ opt-level = 2
 [profile.dev.package.unicode-ident]
 opt-level = 2
 
-# Only its weights ever change. Incremental compilation would store another copy of each.
-[profile.dev.package.nori-beat-model]
-incremental = false
+[profile.dev.package.nori-core]
+incremental = true
 
-# Generated from wit/, which changes rarely.
-[profile.dev.package.nori-plugin-bindings]
-incremental = false
+[profile.dev.package.nori-host]
+incremental = true
 
-# The data channel adapter changes rarely and has no dependencies on playback.
-[profile.dev.package.nori-peer]
-incremental = false
-
-# The record codec is small. Its incremental state is larger than its library.
-[profile.dev.package.nori-pack]
-incremental = false
-
-# Targeted optimization for audio, DSP, codecs, image decoding, and crypto so tests and debug APKs
-# stay fast without compiling Slint, wgpu, or bindgen at -O2. Because profile.test inherits
-# profile.dev, clippy, doctests, and nextest share one set of dependency artifacts.
+# Optimize the hot loops that run in debug clients and the test suite.
 [profile.dev.package.nori-audio]
 opt-level = 2
-incremental = false
 
 [profile.dev.package.nori-decode]
 opt-level = 2
-incremental = false
 
 [profile.dev.package.nori-stretch]
 opt-level = 3
@@ -115,20 +97,21 @@ codegen-units = 64
 [profile.dev.package.nori-player]
 opt-level = 2
 codegen-units = 64
+incremental = true
 
 [profile.dev.package.nori-engine]
 opt-level = 2
-
-[profile.dev.package.nori-automix]
-opt-level = 2
+incremental = true
 
 [profile.dev.package.nori-covers]
 opt-level = 2
+incremental = true
 
 [profile.dev.package.nori-look]
 opt-level = 2
 
-[profile.dev.package.nori-lyrics]
+# Only the alignment and neural network loops need optimization when testing lyrics.
+[profile.dev.package.nori-lyrics-kernel]
 opt-level = 2
 
 # Its generated bindings take most of a minute at 2, and its few tests a second longer at 1.
@@ -136,36 +119,6 @@ opt-level = 2
 opt-level = 1
 
 [profile.dev.package.signalsmith-stretch]
-opt-level = 2
-
-[profile.dev.package.i-slint-core]
-opt-level = 2
-
-[profile.dev.package.i-slint-renderer-skia]
-opt-level = 2
-
-[profile.dev.package.tiny-skia]
-opt-level = 2
-
-[profile.dev.package.tiny-skia-path]
-opt-level = 2
-
-[profile.dev.package.skrifa]
-opt-level = 2
-
-[profile.dev.package.harfrust]
-opt-level = 2
-
-[profile.dev.package.parley]
-opt-level = 2
-
-[profile.dev.package.resvg]
-opt-level = 2
-
-[profile.dev.package.usvg]
-opt-level = 2
-
-[profile.dev.package.rust_h264]
 opt-level = 2
 
 [profile.dev.package.symphonia]
@@ -231,13 +184,7 @@ opt-level = 2
 [profile.dev.package.image-webp]
 opt-level = 2
 
-[profile.dev.package.jpeg-decoder]
-opt-level = 2
-
 [profile.dev.package.png]
-opt-level = 2
-
-[profile.dev.package.gif]
 opt-level = 2
 
 [profile.dev.package.zune-core]
@@ -258,37 +205,10 @@ opt-level = 2
 [profile.dev.package.fdeflate]
 opt-level = 2
 
-[profile.dev.package.simd-adler32]
-opt-level = 2
-
-[profile.dev.package.crc32fast]
-opt-level = 2
-
-[profile.dev.package.weezl]
-opt-level = 2
-
 [profile.dev.package.argon2]
 opt-level = 2
 
 [profile.dev.package.blake2]
-opt-level = 2
-
-[profile.dev.package.chacha20]
-opt-level = 2
-
-[profile.dev.package.chacha20poly1305]
-opt-level = 2
-
-[profile.dev.package.sha2]
-opt-level = 2
-
-[profile.dev.package.curve25519-dalek]
-opt-level = 2
-
-[profile.dev.package.md-5]
-opt-level = 2
-
-[profile.dev.package.ring]
 opt-level = 2
 
 # The compute kernels used for AutoMix analysis also run in debug builds.
@@ -426,6 +346,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.dist.package.nori-look]
+opt-level = 3
+
+[profile.dist.package.nori-lyrics-kernel]
 opt-level = 3
 
 [profile.dist.package.symphonia]

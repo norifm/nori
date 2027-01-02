@@ -76,7 +76,7 @@ The workspace defines these profiles in `Cargo.toml`:
 
 | Profile | Used by | What it is |
 | --- | --- | --- |
-| `dev` | `cargo build`, `cargo test`, `cargo clippy` | Workspace incremental builds, debug info off, and targeted `-O2`/`-O3` |
+| `dev` | `cargo build`, `cargo test`, `cargo clippy` | Incremental builds for frequently edited crates, debug info off, and targeted `-O2`/`-O3` |
 | `android-dev` | Debug APKs | Inherits `dev` with `nori-android` at `-O0` so debug APKs compile and link quickly while audio and codecs stay optimized |
 | `release` | `cargo run --release` | Optimized and incremental, so an edit rebuilds in seconds |
 | `profiling` | `tools/flame.py` | `release` with line tables, so stacks have names |
@@ -156,7 +156,7 @@ and use `android-dev`. An empty `BuildConfig.GIT_SHA` keeps Kotlin and Gradle ca
 valid across commits. Release, perf and nightly builds use `arm64-v8a`, `dist` and the
 current commit SHA by default.
 
-Local debug builds reuse Rust's incremental compilation data after edits. For `android-dev`,
+The core, player, engine and host keep incremental state for local edits. For `android-dev`,
 Gradle strips its copy of `libnorimusic.so` before merging native libraries. Use the original
 in `target/<rust-target>/android-dev/` when you need symbols. The Checks workflow
 disables incremental compilation with `CARGO_INCREMENTAL=0`. Use `tools/check.sh android --profile`
@@ -687,9 +687,11 @@ The worktrees share these caches:
   restart the server, so a build running alongside another leaves it to the next solo build. For a direct Cargo
   command in a fresh worktree, run `python3 tools/sccache_roots.py` first. Code that reads its
   manifest directory at compile time keeps a separate cache entry for each worktree.
-  A workspace library's first local build can use sccache. When Cargo has built that feature
-  set and rustc still has an incremental session, a local edit reuses it directly. This avoids
-  caching a full copy of every dependent library on each edit. Debug builds without symbols
+  A workspace library's first local debug build for each feature set can use sccache.
+  Later edits go directly to rustc, which reuses its incremental session where enabled.
+  If that session was cleared, the next build can use sccache again. The generated desktop UI
+  always uses sccache when available because literal edits can leave its Rust code unchanged.
+  Debug builds without symbols
   and stripped distribution builds use stable paths for the version macro and model weights.
   Distribution builds do the same for the settings macro. A change to any of those files
   would otherwise recompile their dependents in every checkout.

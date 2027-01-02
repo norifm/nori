@@ -355,7 +355,7 @@ jobs:
       # These tests cover Windows integration. The audio and image suites run optimized on Linux.
       - run: |
           flags=()
-          for crate in nori-audio nori-decode nori-mix nori-player nori-engine nori-lyrics nori-covers nori-automix nori-look; do
+          for crate in nori-audio nori-decode nori-mix nori-player nori-engine nori-lyrics-kernel nori-covers nori-look; do
             flags+=(--config "profile.test.package.$crate.opt-level=0")
           done
           # Keep one feature set for the windows crate.

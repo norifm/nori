@@ -1,0 +1,8 @@
+[package]
+name = "nori-lyrics-kernel"
+edition.workspace = true
+license.workspace = true
+description = "Vectorized alignment and neural network inner loops for nori-lyrics"
+
+[lib]
+name = "nori_lyrics_kernel"

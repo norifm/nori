@@ -27,7 +27,7 @@ case "${CARGO_PKG_NAME-} $* " in
       set -- "$@" "--remap-path-prefix=$PWD=."
     fi
     ;;
-  nori-*" -C incremental="*" -C strip=debuginfo "*)
+  nori-*" -C strip=debuginfo "*)
     # A cloned incremental build needs both paths to match. Rustc hashes its working
     # directory into saved queries and its output directory into every codegen unit.
     args=("$@")
@@ -39,17 +39,22 @@ case "${CARGO_PKG_NAME-} $* " in
         -C) if [[ ${args[i]} == incremental=* ]]; then incremental=${args[i]#incremental=}; fi ;;
       esac
     done
-    if [[ $output == "$PWD"/target/debug/* || $output == "$PWD"/target/*/debug/* ]]; then
+    if [[ -n $incremental && ( $output == "$PWD"/target/debug/* || $output == "$PWD"/target/*/debug/* ) ]]; then
       args[index]=${output#"$PWD"/}
       export RUSTC_BOOTSTRAP=1
       set -- "${args[@]}" -Zremap-cwd-prefix=.
     fi
-    # Local edits in any incremental profile can reuse rustc's session. Keep
-    # sharing first builds and new feature sets, even in a populated target.
-    if [[ ${CI-} != true && -n $name && -n $incremental && -n $output && -f $output/../fingerprint/dep-lib-$name ]]; then
-      for graph in "$incremental"/"$name"-*/s-*-final/dep-graph.bin; do
-        if [[ -f $graph ]]; then shared=no; break; fi
-      done
+    # A fingerprint belongs to one target and feature set. Share its first
+    # build, but don't cache another full library for every local edit.
+    # The generated UI can reuse identical code when only its literals change.
+    if [[ ${CI-} != true && -n $name && -n $output && -f $output/../fingerprint/dep-lib-$name ]]; then
+      if [[ -n $incremental ]]; then
+        for graph in "$incremental"/"$name"-*/s-*-final/dep-graph.bin; do
+          if [[ -f $graph ]]; then shared=no; break; fi
+        done
+      elif [[ $name != nori_desktop_ui && $output == */debug/build/* ]]; then
+        shared=no
+      fi
     fi
     ;;
 esac
@@ -112,7 +117,7 @@ case " $* " in
     # compiler across codegen units cost 15 CPU seconds and saved under 0.2 s per UI edit.
     case " $* " in
       *" lto="*|*" -Clto"*|*"linker-plugin-lto"*|*" debuginfo="*) ;;
-      *" -C opt-level=2 "*)
+      *" -C opt-level=1 "*|*" -C opt-level=2 "*)
         export RUSTC_BOOTSTRAP=1
         set -- "$@" -C lto=off -Zthreads=0
         ;;

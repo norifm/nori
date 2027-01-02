@@ -24,7 +24,7 @@ for how the crates work together and [where to change things](../docs/developers
 | pack | MessagePack reader and writer for saved records, network messages and the web bridge |
 | cert, backup | Client certificates and encrypted backups |
 | settings, settings-derive | StoredPrefs, sound profiles, storage and settings pages |
-| lyrics | Services, formats, scoring, sync and lyrics clock |
+| lyrics, lyrics-kernel | Services, formats, scoring, sync, lyrics clock and alignment kernels |
 | queue | Queue remapping, playback controls, autofill, offline bridge and scrobbling |
 | transfers | Downloads and stream cache order |
 | devices | Outputs, per-device profiles and AutoEQ |
