@@ -51,6 +51,8 @@
   });
   /** The playlist's own list, in its own order: what its changes name rows of. */
   const songs = $derived(data?.songs ?? []);
+  /** Read to its end, with nothing in it; while `filling`, its songs are still to come. */
+  const empty = $derived(!!data && !data.filling && !songs.length);
   /** The order the songs show and play in (the core's `playlist_song_order`, kept per playlist), found for the
    * list `of`; `rows` its songs in that order. Until a newer list's is found, the last one's stays shown. */
   let ordered = $state.raw<Ordered>();
@@ -173,6 +175,8 @@
       item={itemMark("playlist", id, { title: pl.name, line: pl.owner ?? "", cover: pl.cover }, at, !!pl.editable)}
       label={data ? (!songs.length ? "" : data.filling ? W.songCount(data.total) : W.listCaption(data.total, data.seconds)) : pl.songCount ? (pl.duration ? W.listCaption(pl.songCount, pl.duration) : W.songCount(pl.songCount)) : ""}
       playable={!!data && songs.length > 0}
+      reading={!page.error && !songs.length && (data ? data.filling : pl.songCount !== 0)}
+      {empty}
       page={{ kind: "Playlist", id, source: at.source }}
       onplay={(s) => void player.play(shownSongs, 0, s, "Playlist", id, at.source)}
     >
@@ -188,11 +192,11 @@
     {#if data && ordered?.order?.all.length}<CollectionOrder page={sorting} labels={W.playlistSongSorts} />{/if}
     {#if offered}<label class="field search-field filter"><Icon name="search" /><input type="search" placeholder={W.filter} aria-label={W.filter} bind:value={filter} /></label>{/if}
     {#if rows?.length === 0}<p class="empty">{W.nothingMatches(filter)}</p>{/if}
-    <Reads ready={!!data || !!page.error} reading="Playlist" known />
+    <Reads ready={songs.length > 0 || empty || !!page.error} reading="Playlist" known />
     {#if data}
       {#if songs.length}{#if ordered}<SongList songs={shownSongs} {rows} kind="Playlist" {id} source={at.source} extra={edits} moved={pl.editable && ordered.of === songs && songs.length > 1 && !filter.trim() && !rows && !data.filling && ownOrder ? moved : undefined} />{/if}
-      {:else}<Empty icon="music-note" title={W.noSongs} />{/if}
-      {#if data.filling}<p class="filling" role="status">{W.moreSongsComing}</p>{/if}
+      {:else if empty}<Empty icon="music-note" title={W.noSongs} hero />{/if}
+      {#if data.filling && songs.length}<p class="filling" role="status">{W.moreSongsComing}</p>{/if}
     {/if}
   {/if}
 </Page>

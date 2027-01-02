@@ -86,6 +86,8 @@ impl App {
                 (song.title.clone(), lines)
             }
             Item::Album(a) => (a.name.clone(), self.collection_lines(self.rules.playlists)),
+            // The playlist title still offers edits and plugins when there's nothing to play or queue.
+            Item::Playlist(p) if self.page().is_some_and(Page::empty_list) => (p.name.clone(), Vec::new()),
             Item::Playlist(p) => (p.name.clone(), self.collection_lines(false)),
             Item::Artist(a) => (a.name.clone(), self.collection_lines(false)),
             Item::Mix(m) => (crate::text::mix_name(m.name).to_string(), self.collection_lines(false)),
@@ -97,7 +99,9 @@ impl App {
             Item::Playlist(p) if self.client.upgrade().is_some_and(|c| c.playlist_editable_in(p, &c.core().user_of(&p.source).unwrap_or_default())) => self.playlist_actions(p, &mut lines),
             _ => {}
         }
-        self.overlay = Some(Overlay::Menu { title, item: Box::new(item), lines, sel: Sel::default() });
+        if !lines.is_empty() {
+            self.overlay = Some(Overlay::Menu { title, item: Box::new(item), lines, sel: Sel::default() });
+        }
     }
 
     fn collection_lines(&self, add_album: bool) -> Vec<MenuLine> {

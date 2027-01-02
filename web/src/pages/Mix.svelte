@@ -38,6 +38,6 @@
         {#if songs.length}<button class="glyph" aria-label={W.more} data-hint onclick={() => void addToPlaylist(songs)}><Icon name="more-horiz" /></button>{/if}
       {/snippet}
     </Hero>
-    {#if songs.length}<SongList {songs} kind="Mix" {id} />{:else}<Empty icon="music-note" title={W.noSongs} />{/if}
+    {#if songs.length}<SongList {songs} kind="Mix" {id} />{:else}<Empty icon="music-note" title={W.noSongs} hero />{/if}
   {:else}<Empty icon="music-note" title={W.empty} />{/if}
 </Page>

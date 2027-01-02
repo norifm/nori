@@ -791,6 +791,15 @@ impl Page {
         }
     }
 
+    /// Only a complete song list can say it's empty. A filter may also hide every row.
+    pub fn empty_list(&self) -> bool {
+        match self {
+            Page::Playlist { detail: Load::Ready(d), .. } | Page::DownloadedPlaylist { detail: Load::Ready(d), .. } => !d.filling && d.songs.is_empty(),
+            Page::Mix { detail: Load::Ready(m), .. } => m.songs.is_empty(),
+            _ => false,
+        }
+    }
+
     /// The page's songs: an album's, a playlist's, a mix's, and an artist's that lists no albums (a provider's
     /// songs); an artist with albums lists those.
     pub fn songs(&self) -> Option<&[Song]> {
@@ -7800,7 +7809,8 @@ impl App {
                 Some(Page::Import { .. }) if !shuffle => self.import_create(),
                 Some(Page::Import { .. }) => self.dirty = false,
                 Some(p) => {
-                    if let Some(songs) = p.playlist_shown().or_else(|| p.songs().map(<[Song]>::to_vec)) {
+                    // Even an empty Play would supersede a request still fetching its songs.
+                    if let Some(songs) = p.playlist_shown().or_else(|| p.songs().map(<[Song]>::to_vec)).filter(|songs| !songs.is_empty()) {
                         let from = self.origin_here();
                         self.cmds.push(Cmd::Play { songs, start: 0, shuffle, from });
                     }

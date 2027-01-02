@@ -638,6 +638,9 @@ private fun PlaylistPage(
     val from = rememberOrigin(OriginKind.PLAYLIST, id, playlist.source)
     val whole = rememberPageWhole(own, list.downloaded)
     val sealed = rememberSealed(inOrder, actions)
+    // Empty only once every song has been read: one still filling may have none to show yet.
+    val noSongs = inOrder.isEmpty()
+    val empty = detail != null && !detail.filling && noSongs
     val cardMenu = LocalCardMenu.current
     HeroPage(
         savedList = scroll,
@@ -654,9 +657,10 @@ private fun PlaylistPage(
             }
         } else null,
         playlistHeader = true,
-        onPlay = detail?.let { { actions.play(inOrder, from = from) } },
-        onShuffle = detail?.let { { actions.shuffle(inOrder, from) } },
-        awaitingPlay = detail == null && failed == null,
+        onPlay = if (noSongs) null else { { actions.play(inOrder, from = from) } },
+        onShuffle = if (noSongs) null else { { actions.shuffle(inOrder, from) } },
+        awaitingPlay = noSongs && !empty && failed == null,
+        empty = empty,
         // Its own queue only: a song it shares with another playlist playing from there leaves it alone.
         queue = rememberPageQueue(from, detail?.queue),
         actions = {
@@ -689,6 +693,7 @@ private fun PlaylistPage(
         },
     ) {
         when {
+            empty -> item(key = "empty") { EmptyNote(Note.NO_SONGS, Modifier.arriving(arrival)) }
             shown != null -> {
                 item(key = "filter", contentType = "filter") {
                     Box(Modifier.arriving(arrival)) { PlaylistBar(shown.sorts, shown.order, own.size, filter, onFilter, vm::pickOrder) }

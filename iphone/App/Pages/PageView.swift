@@ -178,6 +178,8 @@ struct PageView<Top: View, Lead: View>: View {
             Empty(title: L("No folders"), mark: Iconoir.folder)
         } else if page.sections.isEmpty, page.head.isEmpty {
             Empty(title: emptyTitle, mark: emptyMark)
+        } else if page.vacant, page.ofPlaylist || page.numbered {
+            Empty(title: L("No songs yet"), mark: Iconoir.musicNote)
         } else if scoped, left[scope]?.section.items.isEmpty == true {
             Empty(title: L("Nothing matches these filters"), mark: Iconoir.filterList)
         } else if !find.isEmpty || !narrowed.isEmpty, shown.isEmpty {

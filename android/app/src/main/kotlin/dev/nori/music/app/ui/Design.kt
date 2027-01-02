@@ -800,8 +800,8 @@ fun Caption(text: String, modifier: Modifier = Modifier, align: TextAlign = Text
 
 /** How tall a page's [PillButton] stands. */
 internal val ACTION_SIDE = 46.dp
-/** How much of a [PillButton] shows while it is not offered. */
-private const val DISABLED_PILL = 0.38f
+/** How much of a [PillButton] or a page's Shuffle shows while it is not offered. */
+internal const val NOT_OFFERED = 0.38f
 
 // How strongly a tinted pill's plate takes its tint.
 private const val TINT_PLATE = 0.12f
@@ -817,6 +817,8 @@ private const val TINT_PLATE = 0.12f
 fun PillButton(
     text: String, icon: ImageVector?, onClick: () -> Unit, modifier: Modifier = Modifier,
     prominent: Boolean = false, enabled: Boolean = true, tint: Color? = null,
+    /** Faded back: not offered, unless it is only waiting for its page to be read. */
+    dimmed: Boolean = !enabled,
 ) {
     // The plates lean darker as the page gets paler, continuously (nori_look::dress): looked up. A [tint]
     // (stopping something) colors the words and a faint plate.
@@ -824,7 +826,7 @@ fun PillButton(
     val container = tint?.copy(alpha = TINT_PLATE) ?: look.color(if (prominent) CoverLook.PILL else CoverLook.PILL_PLATE)
     val content = tint ?: look.color(if (prominent) CoverLook.PILL_INK else CoverLook.TINT_INK)
     // Not offered now (nothing to give, busy): the plate fades back, as the tap that changed it asked.
-    val shown by androidx.compose.animation.core.animateFloatAsState(if (enabled) 1f else DISABLED_PILL, AppMotion.settle(), label = "pill")
+    val shown by androidx.compose.animation.core.animateFloatAsState(if (dimmed) NOT_OFFERED else 1f, AppMotion.settle(), label = "pill")
     Surface(
         onClick = onClick, enabled = enabled, shape = PillShape, color = container, contentColor = content,
         modifier = modifier.heightIn(min = ACTION_SIDE).remoteRing(PillShape).graphicsLayer { alpha = shown },

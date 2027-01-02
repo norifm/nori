@@ -591,6 +591,9 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
         return h::FILTERING;
     }
     if let Some(p) = app.page() {
+        if p.empty_list() {
+            return h::EMPTY_LIST;
+        }
         if let Page::Playlist { detail: Load::Ready(d), filter, .. } = p {
             return if nori_core::pages::filter_offered(d.songs.len() as u32, filter.shown()) { h::FILTERED_PLAYLIST } else { h::PLAYLIST };
         }
@@ -1425,6 +1428,10 @@ fn right_of(r: Rect, words: &[(Span<'static>, Button)]) -> Rect {
 }
 
 fn buttons(f: &mut Frame, hits: &mut Vec<(Rect, Hit)>, r: Rect, words: &[(Span<'static>, Button)]) {
+    button_row(f, Some(hits), r, words);
+}
+
+fn button_row(f: &mut Frame, mut hits: Option<&mut Vec<(Rect, Hit)>>, r: Rect, words: &[(Span<'static>, Button)]) {
     let mut x = r.x;
     for (word, b) in words {
         let w = word.width() as u16;
@@ -1433,7 +1440,9 @@ fn buttons(f: &mut Frame, hits: &mut Vec<(Rect, Hit)>, r: Rect, words: &[(Span<'
         }
         let at = Rect { x, width: w, ..r };
         put(f, Paragraph::new(word.clone()), at);
-        hits.push((at, Hit::Button(*b)));
+        if let Some(hits) = &mut hits {
+            hits.push((at, Hit::Button(*b)));
+        }
         x += w + 3;
     }
 }
@@ -1501,11 +1510,12 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         hits.push((r, Hit::Button(Button::Star)));
     }
     // Words that act, right-aligned on `r` beside `left`.
-    let mut line = |r: Rect, left: &str, words: Vec<(Span<'static>, Button)>| {
+    let mut line = |r: Rect, left: &str, words: Vec<(Span<'static>, Button)>, enabled: bool| {
         let w: u16 = words.iter().map(|(w, _)| w.width() as u16 + 3).sum::<u16>().saturating_sub(3);
         text(f, Rect { width: r.width.saturating_sub(w + 2), ..r }, left, t.dim());
-        buttons(f, hits, Rect { x: r.x + r.width.saturating_sub(w + 1), width: w, ..r }, &words);
+        button_row(f, enabled.then_some(&mut *hits), Rect { x: r.x + r.width.saturating_sub(w + 1), width: w, ..r }, &words);
     };
+    let empty_list = p.empty_list();
     let mut plays: Vec<(Span<'static>, Button)> = Vec::new();
     if let Page::Import { review: Load::Ready(r), to, .. } = p {
         if matches!(to, crate::app::ImportTo::Missed { .. }) {
@@ -1514,19 +1524,19 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
             plays.push((Span::styled(tr("Create playlist"), bold().fg(t.ink)), Button::CreateImport));
         }
     } else if !matches!(p, Page::Row { .. }) {
-        plays.push((Span::styled(tr("Play"), bold().fg(t.ink)), Button::PlayAll));
-        plays.push((Span::styled(crate::text::shuffle(), Style::default().fg(t.ink)), Button::ShuffleAll));
+        plays.push((Span::styled(tr("Play"), if empty_list { t.dim() } else { bold().fg(t.ink) }), Button::PlayAll));
+        plays.push((Span::styled(crate::text::shuffle(), if empty_list { t.dim() } else { Style::default().fg(t.ink) }), Button::ShuffleAll));
     }
     if matches!(p, Page::Mix { detail: Load::Ready(m), .. } if rules.playlists && !m.songs.is_empty()) {
         plays.push((Span::styled(tr("Save as playlist"), Style::default().fg(t.ink)), Button::SaveMix));
     }
-    line(row_of(area, 1), &by, plays);
+    line(row_of(area, 1), &by, plays, !empty_list);
     let head: Vec<(Span<'static>, Button)> = actions.iter().map(|a| (Span::styled(crate::text::page_action(*a, missing), t.dim()), Button::Page(*a))).collect();
     // A genre's or a decade's views stand where its caption would, each saying what it holds ("48 albums",
     // "8 artists", "312 songs"), the one shown bold and underlined as the library's sections are; [ and ]
     // step through them.
     let views = p.songs_views();
-    line(row_of(area, 2), if views.is_empty() { &caption } else { "" }, head);
+    line(row_of(area, 2), if views.is_empty() { &caption } else { "" }, head, true);
     let summary = match &*p {
         Page::Genre { songs: Load::Ready(g), .. } | Page::Decade { songs: Load::Ready(g), .. } => g.summary.as_ref(),
         _ => None,
@@ -1568,6 +1578,9 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         put(f, Paragraph::new(spread(Vec::new(), Span::styled(sort, t.dim()), area.width as usize)), row_of(area, 3));
     }
     let mut body = below(area, 4);
+    if empty_list {
+        return empty(f, body, t, tr("No songs yet"));
+    }
     let artist = match p {
         Page::Artist { detail: Load::Ready(d), about: bio, whole, sel, .. } => {
             if let Some(a) = bio {
