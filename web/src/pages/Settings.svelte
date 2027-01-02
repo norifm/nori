@@ -696,6 +696,12 @@
   .framed .group {
     margin-inline: 0;
   }
+  /* A first group without a label starts where the rail does. */
+  @media (min-width: 1280px) {
+    .framed .column > .group:first-child {
+      margin-top: 12px;
+    }
+  }
   .root {
     margin-top: 10px;
   }
