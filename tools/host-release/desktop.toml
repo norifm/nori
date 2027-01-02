@@ -3,6 +3,14 @@
 [profile.dist]
 lto = "off"
 
+# These build dependencies construct and print millions of tokens in Slint's
+# generator. Optimizing them pays for itself on the first interface build.
+[profile.dist.package.proc-macro2]
+opt-level = "s"
+
+[profile.dist.package.quote]
+opt-level = "s"
+
 # Use "z" for the large shared crates and the plugin compiler. Applying it
 # across the graph slows SQLite searches and scrolling in Slint.
 [profile.dist.package.nori-plugins]
@@ -16,6 +24,11 @@ opt-level = "z"
 
 [profile.dist.package.nori-sync]
 opt-level = "z"
+
+# Split the plugin host across LLVM workers. Keep the workspace's speed
+# optimization for calls into sound stages on the audio thread.
+[profile.dist.package.wasmtime]
+codegen-units = 8
 
 [profile.dist.package.wasmtime-internal-cranelift]
 opt-level = "z"
