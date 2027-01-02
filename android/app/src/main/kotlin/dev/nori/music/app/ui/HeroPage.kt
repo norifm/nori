@@ -105,6 +105,8 @@ fun HeroPage(
      * transport when the detail lands - a one-frame pop.
      */
     awaitingPlay: Boolean = false,
+    /** Read and found to hold no songs: Shuffle and Play keep their row, dimmed. */
+    empty: Boolean = false,
     /**
      * This page's own queue (`pages::PageQueue`): the origin a queue started from the page carries. The
      * two big buttons answer for that queue rather than for the player in general
@@ -249,7 +251,7 @@ fun HeroPage(
                 }
             }
 
-            HeroPlayback(queue, onPlay, onShuffle, awaitingPlay, actions)
+            HeroPlayback(queue, onPlay, onShuffle, awaitingPlay, empty, actions)
             if (headLabel.isNotEmpty() || albumCaptions != null || headActions != null) ListHead(headLabel, headActions, albumCaptions)
             Spacer(Modifier.height(10.dp))
             }
@@ -480,6 +482,7 @@ internal fun HeroPlayback(
     onPlay: (() -> Unit)?,
     onShuffle: (() -> Unit)?,
     awaitingPlay: Boolean = false,
+    empty: Boolean = false,
     actions: @Composable RowScope.() -> Unit,
 ) {
     // Shuffle stays labelled Shuffle (never Pause); it lights while this page's queue is shuffling.
@@ -487,7 +490,8 @@ internal fun HeroPlayback(
     val playerState by player.state.collectAsStateWithLifecycle()
     // The queue this page started is what is on - whichever song of it happens to be sounding. Asked
     // when a new queue is set (the core's origin generation), not on every change of the player's state.
-    val here = remember(queue, playerState.origin, playerState.playingOn, playerState.originThere) { queue != null && player.playsFrom(queue) }
+    // A page found empty answers for no queue: one started before its last song went may still be on.
+    val here = remember(queue, empty, playerState.origin, playerState.playingOn, playerState.originThere) { !empty && queue != null && player.playsFrom(queue) }
     // The core's answer (`pages::hero_buttons`) over JNI, one int, on every play and pause.
     val bits = remember(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null) {
         CoverLook.heroButtons(here, playerState.playing, playerState.buffering, onPlay != null, onShuffle != null)
@@ -502,7 +506,7 @@ internal fun HeroPlayback(
 
     // Shuffle · Play · the page's seal: bare glyphs either side of an ink pill that fills the row. The
     // row is reserved while [awaitingPlay] so the layout does not jump when the taps land.
-    if (awaitingPlay || onPlay != null || onShuffle != null) Row(
+    if (awaitingPlay || empty || onPlay != null || onShuffle != null) Row(
         Modifier.fillMaxWidth().padding(start = Space.tight, end = Space.tight, top = 12.dp),
         Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
     ) {
@@ -512,8 +516,9 @@ internal fun HeroPlayback(
                 dev.nori.music.ffi.library.HeroPress.TOGGLE -> player.toggle()
             }
         }
+        val shuffleShown by androidx.compose.animation.core.animateFloatAsState(if (empty && !buttons.shuffleEnabled) NOT_OFFERED else 1f, AppMotion.settle(), label = "shuffle")
         GlyphButton(
-            Iconoir.Shuffle, say.shuffle,
+            Iconoir.Shuffle, say.shuffle, Modifier.graphicsLayer { alpha = shuffleShown },
             enabled = buttons.shuffleEnabled, lit = buttons.shuffleLit,
             onClick = { press(buttons.shufflePress, onShuffle) },
         )
@@ -521,7 +526,7 @@ internal fun HeroPlayback(
             if (buttons.pausing) say.pause else say.play, if (buttons.pausing) Iconoir.PauseSolid else Iconoir.PlaySolid,
             { press(buttons.playPress, onPlay) },
             Modifier.weight(1f).then(LocalPageFocusStart.current?.takeIf { LocalTv.current }?.let { Modifier.focusRequester(it) } ?: Modifier),
-            prominent = true, enabled = buttons.playEnabled,
+            prominent = true, enabled = buttons.playEnabled, dimmed = !buttons.playEnabled && !awaitingPlay,
         )
         // The seal's place is kept on a page without one, so the pill stays in the middle.
         Row(Modifier.widthIn(min = GLYPH_TARGET), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) { actions() }

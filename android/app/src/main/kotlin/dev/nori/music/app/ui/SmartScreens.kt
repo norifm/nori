@@ -225,8 +225,9 @@ fun MixScreen(id: String, actions: ActionsViewModel, vm: MixViewModel = viewMode
             coverUrl = null,
             title = m.title,
             onLongPress = { cardMenu(dev.nori.music.app.vm.CardItem.OfMix(MixCard(m.id, m.title, m.covers, m.favourites))) },
-            onPlay = { if (m.songs.isNotEmpty()) actions.play(m.songs, from = m.origin) },
-            onShuffle = { if (m.songs.isNotEmpty()) actions.shuffle(m.songs, m.origin) },
+            onPlay = if (m.songs.isEmpty()) null else { { actions.play(m.songs, from = m.origin) } },
+            onShuffle = if (m.songs.isEmpty()) null else { { actions.shuffle(m.songs, m.origin) } },
+            empty = m.songs.isEmpty(),
             queue = m.queue,
             // Its covers as the page's picture, as a cover heads an album's; a mix with none yet keeps its tile.
             mosaic = m.covers,
@@ -296,6 +297,7 @@ fun SmartScreen(id: String, actions: ActionsViewModel, vm: SmartViewModel = view
             title = remember(page.playlist, say) { say.smartName(page.playlist) },
             onPlay = if (any) { { actions.play(page.songs, from = from) } } else null,
             onShuffle = if (any) { { actions.shuffle(page.songs, from) } } else null,
+            empty = !any,
             queue = remember(from) { dev.nori.music.ffi.library.PageQueue(from) },
             headLabel = if (any) remember(page, say) { say.listCaption(page.songs.size, page.seconds.toLong()) } else "",
             headActions = {
