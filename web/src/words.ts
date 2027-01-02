@@ -7,6 +7,15 @@ import type { SyncState } from "./state/sync.svelte";
 import { knownCount } from "./state/items";
 import type { JamCall, Playlist } from "./state/types";
 
+// JavaScript has no Bidi_Class escape. These are Unicode 16's R and AL ranges, as in
+// unicode-bidi in nori-model. Arabic digits and combining marks alone aren't strong RTL.
+const strongRtl = /[\u0590\u05be\u05c0\u05c3\u05c6\u05c8-\u05ff\u0608\u060b\u060d\u061b-\u064a\u066d-\u066f\u0671-\u06d5\u06e5-\u06e6\u06ee-\u06ef\u06fa-\u0710\u0712-\u072f\u074b-\u07a5\u07b1-\u07ea\u07f4-\u07f5\u07fa-\u07fc\u07fe-\u0815\u081a\u0824\u0828\u082e-\u0858\u085c-\u088f\u0892-\u0896\u08a0-\u08c9\u200f\ufb1d\ufb1f-\ufb28\ufb2a-\ufd3d\ufd50-\ufdce\ufdf0-\ufdfc\ufe70-\ufefe\u{10800}-\u{1091e}\u{10920}-\u{10a00}\u{10a04}\u{10a07}-\u{10a0b}\u{10a10}-\u{10a37}\u{10a3b}-\u{10a3e}\u{10a40}-\u{10ae4}\u{10ae7}-\u{10b38}\u{10b40}-\u{10d23}\u{10d28}-\u{10d2f}\u{10d3a}-\u{10d3f}\u{10d4a}-\u{10d68}\u{10d6f}-\u{10e5f}\u{10e7f}-\u{10eaa}\u{10ead}-\u{10efb}\u{10f00}-\u{10f45}\u{10f51}-\u{10f81}\u{10f86}-\u{10fff}\u{1e800}-\u{1e8cf}\u{1e8d7}-\u{1e943}\u{1e94b}-\u{1eeef}\u{1eef2}-\u{1efff}]/u;
+
+/** Use only when mixing a name with other display text. */
+export function isolate(name: string): string {
+  return strongRtl.test(name) ? `\u2068${name}\u2069` : name;
+}
+
 /** The hosts a plugin names by name: not `lan`, `server` or `*`. */
 const named = (net: string[]) => net.filter((h) => !["lan", "server", "*"].includes(h));
 
@@ -172,7 +181,7 @@ export const W = localized({
   chooseFolder: "Choose folder",
   readingFolder: "Reading the folder…",
   /** A local profile's folder this visit hasn't been allowed to read yet: what its row asks. */
-  folderAgain: (name: string) => (name ? tf("Allow nori to read %1$s again", name) : t("Choose your music folder again")),
+  folderAgain: (name: string) => (name ? tf("Allow nori to read %1$s again", isolate(name)) : t("Choose your music folder again")),
   continueOn: "Continue",
   setupSkip: "Skip",
   setupStart: "Start listening",
@@ -191,7 +200,7 @@ export const W = localized({
   continueLabel: "Continue",
   resume: "Resume",
   /** Where an offered queue stands: "Nori Sessions · 3 of 16". */
-  offerPlace: (artist: string, at: number, of: number) => tf("%1$s · %2$d of %3$d", artist, at, of),
+  offerPlace: (artist: string, at: number, of: number) => tf("%1$s · %2$d of %3$d", isolate(artist), at, of),
   artists: "Artists",
   albums: "Albums",
   songs: "Songs",
@@ -331,7 +340,7 @@ export const W = localized({
     t(({ Album: "Albums", Ep: "EPs", Single: "Singles", Live: "Live", Compilation: "Compilations", Soundtrack: "Soundtracks", Remix: "Remixes", Other: "Others" } as Record<string, string>)[kind] ?? ""),
   releases: (n: number) => tp("releases", n, "%d release", "%d releases"),
   disc: (n: number) => tf("Disc %1$d", n),
-  discTitled: (n: number, title: string) => tf("Disc %1$d · %2$s", n, title),
+  discTitled: (n: number, title: string) => tf("Disc %1$d · %2$s", n, isolate(title)),
   showAll: "Show all",
   showLess: "Show less",
   back: "Back",
@@ -348,7 +357,7 @@ export const W = localized({
   playNext: "Play next",
   addToQueue: "Add to queue",
   remove: "Remove",
-  removed: (title: string) => tf("Removed “%1$s”", title),
+  removed: (title: string) => tf("Removed “%1$s”", isolate(title)),
   clear: "Clear",
   cleared: (n: number) => tp("queue_cleared", n, "Cleared %1$d song", "Cleared %1$d songs"),
   previousQueue: "Previous queue",
@@ -431,10 +440,10 @@ export const W = localized({
   syncUnreadable: "Its link no longer shows this playlist",
   syncFailed: (e: unknown) => serverProblem(e) || t("Could not sync the playlist"),
   searching: "Searching…",
-  playlistCreated: (name: string) => tf("Created %1$s", name),
-  newPlaylistNamed: (name: string) => `${t("New playlist")} “${name}”`,
+  playlistCreated: (name: string) => tf("Created %1$s", isolate(name)),
+  newPlaylistNamed: (name: string) => `${t("New playlist")} “${isolate(name)}”`,
   findOrName: "Find a playlist or name a new one",
-  addedTo: (name: string) => tf("Added to %1$s", name),
+  addedTo: (name: string) => tf("Added to %1$s", isolate(name)),
   delete: "Delete",
   playlistName: "Playlist name",
   /** What a playlist offered for `asked` songs has of them: its size when none, if known. */
@@ -445,14 +454,14 @@ export const W = localized({
   playlistSaved: "Playlist saved",
   saveM3u: "Save M3U",
   deletePlaylist: "Delete playlist",
-  deleteConfirm: (name: string) => tf("Delete “%1$s”?", name),
+  deleteConfirm: (name: string) => tf("Delete “%1$s”?", isolate(name)),
   deleteLine: "This can’t be undone.",
   reorder: "Drag to reorder",
   moveUp: "Move up",
   moveDown: "Move down",
   removeFromPlaylist: "Remove from playlist",
   goToAlbum: "Go to album",
-  goToArtist: (name: string, named: boolean) => (named ? tf("Go to %1$s", name) : t("Go to artist")),
+  goToArtist: (name: string, named: boolean) => (named ? tf("Go to %1$s", isolate(name)) : t("Go to artist")),
   radio: "Instant mix",
   startJam: "Start a Jam here",
   sleepTimer: "Sleep timer",
@@ -467,7 +476,7 @@ export const W = localized({
   playingNext: "Playing next",
   history: "History",
   showCurrentSong: t("Show current song"),
-  queueFrom: (album: string) => tf("From %1$s", album),
+  queueFrom: (album: string) => tf("From %1$s", isolate(album)),
   noLyrics: "No lyrics",
   lyricsFailed: "Couldn’t check lyrics. Reopen Lyrics to try again.",
   lyricsLoading: "Looking for lyrics",
@@ -543,9 +552,9 @@ export const W = localized({
   connecting: "Connecting…",
   signedOut: "Signed out",
   signInHere: "Sign in to see your own Home, your library and your likes.",
-  signInAgainTitle: (name: string) => tf("Sign in to %1$s?", name),
-  signInAgainLine: (name: string) => tf("%1$s signed you out. Sign in again to see your library and likes.", name),
-  removeProfileTitle: (name: string) => tf("Remove %1$s?", name),
+  signInAgainTitle: (name: string) => tf("Sign in to %1$s?", isolate(name)),
+  signInAgainLine: (name: string) => tf("%1$s signed you out. Sign in again to see your library and likes.", isolate(name)),
+  removeProfileTitle: (name: string) => tf("Remove %1$s?", isolate(name)),
   removeProfileLine: "What nori keeps for it on this device goes with it.",
   profilesUnsaved: "Could not save the profiles.",
   removeProfileEverywhere: "It’s removed from all your devices.",
@@ -664,11 +673,11 @@ export const W = localized({
   pluginMoveDown: "Move down",
   pluginOn: "On",
   pluginRemove: "Remove",
-  pluginRemoveTitle: (name: string) => tf("Remove %1$s?", name),
+  pluginRemoveTitle: (name: string) => tf("Remove %1$s?", isolate(name)),
   pluginRemoveText: "Its own settings go with it.",
-  pluginLevel: (label: string, value: string) => `${label} · ${value}`,
+  pluginLevel: (label: string, value: string) => `${isolate(label)} · ${isolate(value)}`,
   pluginMayTitle: "What it may do",
-  allowAnyHostTitle: (name: string) => tf("Let %1$s reach any website?", name),
+  allowAnyHostTitle: (name: string) => tf("Let %1$s reach any website?", isolate(name)),
   anyHostReach: "It can send what it sees to any site, not only those it names.",
   allow: "Allow",
   /** What a plugin is: its extension points and whether it changes nori's values. */
@@ -889,7 +898,7 @@ export const W = localized({
     autoeqSearch: (n: number) => tf("Search %1$d headphones", n),
     autoeqCaption: (e: { source: string; form: string; target: string }) => {
       const form = e.form === "over-ear" ? t("over-ear") : e.form === "in-ear" ? t("in-ear") : e.form === "earbud" ? t("earbud") : e.form;
-      return [e.source, form, e.target].filter(Boolean).join(" · ");
+      return [e.source, form, e.target].filter(Boolean).map(isolate).join(" · ");
     },
     autoeqApplied: (name: string) => t("The equalizer is now {name}’s AutoEQ curve.").replace("{name}", name),
     autoeqNoCurve: "AutoEQ has no curve for these headphones.",
@@ -899,7 +908,7 @@ export const W = localized({
     profileUse: (outputs: string[]) => (outputs.length ? t("Used on {outputs}").replace("{outputs}", outputs.join(", ")) : ""),
     profileDeleteLine: (outputs: string[]) => (outputs.length ? `${tf("%1$s will stop using it.", outputs.join(", "))} ${t("This can’t be undone.")}` : t("This can’t be undone.")),
     saveAs: "Save the sound as…",
-    replaceTitle: (name: string) => tf("Replace “%1$s”?", name),
+    replaceTitle: (name: string) => tf("Replace “%1$s”?", isolate(name)),
     replaceLine: (outputs: string[]) => [t("The current sound takes its place."), outputs.length ? tf("It stays assigned to %1$s.", outputs.join(", ")) : ""].filter(Boolean).join(" "),
     replace: "Replace",
     saveFailed: (detail?: string | null) => `${t("Couldn’t save the sound profile.")}${detail ? ` ${detail}` : ""}`,
@@ -915,7 +924,7 @@ export const W = localized({
     resetLine: (graphic: boolean) => (graphic ? t("Every band goes back to 0 dB and Auto pre-amp turns on.") : t("Every band is removed and Auto pre-amp turns on.")),
     save: "Save",
     addBand: "Add band",
-    removeProfile: (name: string) => tf("Delete %1$s", name),
+    removeProfile: (name: string) => tf("Delete %1$s", isolate(name)),
     preamp: "Pre-amp",
     preampAuto: "Auto pre-amp",
     output: "Output",
@@ -974,15 +983,15 @@ export const W = localized({
   join: "Join",
   joining: "Joining…",
   jamYours: "Your Jam",
-  jamOf: (host: string) => tf("%1$s’s Jam", host),
+  jamOf: (host: string) => tf("%1$s’s Jam", isolate(host)),
   jamLink: "Invite link",
   jamGuestName: "Guest",
   jamAlong: "Guests can listen along",
   jamHostOff: "The host turned off listening along",
   jamRefused: "You can only listen on the host’s network",
   jamRequests: "Requests",
-  jamAskedBy: (who: string) => tf("Asked by %1$s", who),
-  jamAddedBy: (who: string) => tf("Added by %1$s", who),
+  jamAskedBy: (who: string) => tf("Asked by %1$s", isolate(who)),
+  jamAddedBy: (who: string) => tf("Added by %1$s", isolate(who)),
   jamPeople: "People",
   jamEnd: "End the Jam",
   jamLeave: "Leave the Jam",
@@ -1003,17 +1012,17 @@ export const W = localized({
   jamPlugin: "This plugin determines how guests listen.",
   jamUnknown: "nori checks for share links when a listener needs one.",
   jamHomeOnly: (address: string) => tf("Works only on your home network (%1$s)", address),
-  jamKnocking: (name: string) => tf("%1$s wants to join", name),
+  jamKnocking: (name: string) => tf("%1$s wants to join", isolate(name)),
   jamLetIn: "Let in",
-  jamCall: (c: JamCall) => (c.kind === "Knock" ? tf("%1$s wants to join", c.name) : tf("%1$s asked for “%2$s”", c.name, c.title)),
+  jamCall: (c: JamCall) => (c.kind === "Knock" ? tf("%1$s wants to join", isolate(c.name)) : tf("%1$s asked for “%2$s”", isolate(c.name), isolate(c.title))),
   jamSkippedHere: "Skipped here",
   /** The line under the jam's header, by the core's `JamNote`. */
   jamNote: (n: { kind: string; host?: string; plugin?: string; why?: string }) => {
     switch (n.kind) {
       case "Waiting": return t("Waiting for the host to let you in");
       case "HostGone": return t("The host left. The Jam ends in 5 minutes.");
-      case "Paused": return tf("Paused by %1$s", n.host ?? "");
-      case "NeedsPlugin": return tf("Install %1$s to listen from another network", n.plugin ?? "");
+      case "Paused": return tf("Paused by %1$s", isolate(n.host ?? ""));
+      case "NeedsPlugin": return tf("Install %1$s to listen from another network", isolate(n.plugin ?? ""));
       case "RequestsOnly": return t("Guests can request songs, but not listen");
       case "Unreachable":
         switch (n.why) {
@@ -1039,7 +1048,7 @@ export const W = localized({
   shareDownloads: "Allow downloads",
   shareFailed: "Couldn’t make the link",
   /** A nori link opened to what the library open here does not hold. */
-  sharedElsewhere: (name: string) => tf("“%1$s” isn’t in this library", name),
+  sharedElsewhere: (name: string) => tf("“%1$s” isn’t in this library", isolate(name)),
   playInBrowser: "Play in the browser",
   /** Where to get nori, around the site's name, which is a link. */
   getNori: () => t("No nori yet? Get it at %1$s.").split("%1$s"),
@@ -1051,7 +1060,7 @@ export const W = localized({
   jamMakeGuest: "Make guest",
   jamSendOut: "Remove from the Jam",
   jamNoOne: "No one has joined yet.",
-  jamOn: (name: string) => tf("On %1$s", name),
+  jamOn: (name: string) => tf("On %1$s", isolate(name)),
   jamListening: (n: number) => (n === 0 ? t("No one yet") : tf("%1$d joined", n)),
   jamCount: (n: number) => tp("jam_people", n, "%1$d person", "%1$d people"),
   jamIn: "In the Jam",
@@ -1071,7 +1080,7 @@ export const W = localized({
   roles: { Host: "Host", Admin: "Admin", Guest: "Guest" } as Record<string, string>,
   // Moving the music between devices.
   devices: "Devices",
-  playingOn: (device: string) => tf("Playing on %1$s", device),
+  playingOn: (device: string) => tf("Playing on %1$s", isolate(device)),
   thisBrowser: "This browser",
   outputTitle: "Playing on",
   audioOutput: "Audio output",
@@ -1081,14 +1090,14 @@ export const W = localized({
   outputLost: "Audio output disconnected. Choose another output.",
   outputFailed: "Couldn’t switch audio output.",
   manageDevices: "Manage devices",
-  devicePlaying: (title: string) => tf("Playing %1$s", title),
-  deviceOptions: (name: string) => tf("Options for %1$s", name),
+  devicePlaying: (title: string) => tf("Playing %1$s", isolate(title)),
+  deviceOptions: (name: string) => tf("Options for %1$s", isolate(name)),
   moveHere: "Move the music here",
   disconnect: "Disconnect",
   keepsPlaying: "Keeps playing there",
   queueComesBack: "Your own queue comes back",
   controlThere: "Control what plays there",
-  throughDevice: (name: string) => tf("Through %1$s", name),
+  throughDevice: (name: string) => tf("Through %1$s", isolate(name)),
   moreDevices: (count: number) => tf("%1$d more", count),
   /** A device's answer to the last thing asked of it, by `Refusal`. */
   refused: {
@@ -1133,7 +1142,7 @@ export const W = localized({
   syncResetTitle: "Unpair this device?",
   syncResetText: "It stops syncing. Nothing is deleted.",
   syncResetConfirm: "Unpair",
-  syncRemoveTitle: (name: string) => tf("Unpair %1$s?", name),
+  syncRemoveTitle: (name: string) => tf("Unpair %1$s?", isolate(name)),
   syncRemoveNote: "It keeps your sign-ins. If it’s lost, change your passwords.",
   /** With an auth key, which a lost device could still get in with. */
   syncRemoveNoteAuthKey: "It keeps your sign-ins. If it’s lost, change the auth key, then your passwords.",
@@ -1191,15 +1200,15 @@ export const W = localized({
   /** What happened in the group, by the core's `SyncEvent`. */
   syncEvent: (e: SyncEventSaid) => {
     switch (e.kind) {
-      case "NewDevice": return tf("New device paired: %1$s", e.name);
-      case "DeviceLeft": return tf("%1$s stopped syncing with this device.", e.name);
-      case "Unpaired": return tf("%1$s unpaired this device.", e.name);
+      case "NewDevice": return tf("New device paired: %1$s", isolate(e.name));
+      case "DeviceLeft": return tf("%1$s stopped syncing with this device.", isolate(e.name));
+      case "Unpaired": return tf("%1$s unpaired this device.", isolate(e.name));
       case "UpdateThis": return t("Update nori to keep syncing.");
-      case "UpdateOther": return tf("Update nori on %1$s to keep syncing.", e.name);
+      case "UpdateOther": return tf("Update nori on %1$s to keep syncing.", isolate(e.name));
       case "Refused": return W.syncRefused[e.refused] ?? "";
-      case "Conflict": return tf("“%1$s” was changed on %2$s and %3$s. Kept %3$s’s.", e.profile, e.other, e.kept);
-      case "RemovedWhileChanged": return tf("“%1$s” was removed on %2$s while %3$s changed it.", e.profile, e.removed, e.changed);
-      case "CertificateDropped": return tf("“%1$s” moved to another server. Choose its certificate again.", e.profile);
+      case "Conflict": return tf("“%1$s” was changed on %2$s and %3$s. Kept %3$s’s.", isolate(e.profile), isolate(e.other), isolate(e.kept));
+      case "RemovedWhileChanged": return tf("“%1$s” was removed on %2$s while %3$s changed it.", isolate(e.profile), isolate(e.removed), isolate(e.changed));
+      case "CertificateDropped": return tf("“%1$s” moved to another server. Choose its certificate again.", isolate(e.profile));
       case "CopyTooLarge": return t("Your profiles are too large for the encrypted copy.");
     }
   },
@@ -1215,15 +1224,15 @@ export const W = localized({
   syncCodeType: "Scan or type this on your other device",
   syncNewCode: "New code",
   syncStarting: "Reaching the sync server…",
-  syncConfirmTitle: (name: string, profiles: number) => tp("sync_confirm_title", profiles, "Give %1$s your sign-ins for %2$d profile?", "Give %1$s your sign-ins for %2$d profiles?").replaceAll("%1$s", name).replaceAll("%2$d", String(profiles)),
+  syncConfirmTitle: (name: string, profiles: number) => tp("sync_confirm_title", profiles, "Give %1$s your sign-ins for %2$d profile?", "Give %1$s your sign-ins for %2$d profiles?").replaceAll("%1$s", isolate(name)).replaceAll("%2$d", String(profiles)),
   syncConfirmWords: "Same words on the other screen?",
-  syncMergeGroupsTitle: (name: string) => tf("Merge device groups with %1$s?", name),
+  syncMergeGroupsTitle: (name: string) => tf("Merge device groups with %1$s?", isolate(name)),
   syncMergeGroupsDetail: "Every device in both groups, including offline ones, gets access to synced profiles and shared sign-ins. Update older apps to reconnect.",
-  syncJoinTitle: (name: string) => tf("Join %1$s’s devices?", name),
+  syncJoinTitle: (name: string) => tf("Join %1$s’s devices?", isolate(name)),
   syncJoinAction: "Join",
   syncMergingGroups: "Merging device groups…",
-  syncWaitingFor: (name: string) => tf("Waiting for %1$s to confirm…", name),
-  syncConfirmLeaves: (name: string, others: number) => tp("sync_confirm_leaves", others, "%1$s will stop syncing with its %2$d other device.", "%1$s will stop syncing with its %2$d other devices.").replaceAll("%1$s", name).replaceAll("%2$d", String(others)),
+  syncWaitingFor: (name: string) => tf("Waiting for %1$s to confirm…", isolate(name)),
+  syncConfirmLeaves: (name: string, others: number) => tp("sync_confirm_leaves", others, "%1$s will stop syncing with its %2$d other device.", "%1$s will stop syncing with its %2$d other devices.").replaceAll("%1$s", isolate(name)).replaceAll("%2$d", String(others)),
   syncPairAction: "Pair",
   /** Why pairing stopped or refused a code, by the core's `PairingRefused`; `showing`: on the device whose code ran out; `server`: the server's refusal, or the sync server a typed code found nobody on. */
   pairingRefused: (reason: string, showing: boolean, server?: string) => {
@@ -1246,7 +1255,7 @@ export const W = localized({
     }
   },
   syncProfile: "Sync this profile",
-  syncProfileOffTitle: (name: string) => tf("Stop syncing %1$s?", name),
+  syncProfileOffTitle: (name: string) => tf("Stop syncing %1$s?", isolate(name)),
   syncProfileOffText: "Keep it on your other devices?",
   syncProfileOffRemove: "Remove there",
   syncProfileOffKeep: "Keep there",

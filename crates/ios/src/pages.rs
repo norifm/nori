@@ -551,8 +551,7 @@ fn artist_page(token: u64, v: &nori_core::ArtistDetail, view: ArtistView<'_>) ->
     if !songs.is_empty() {
         let mut rows = songs_section(if v.songs.is_empty() { "topSongs" } else { "songs" }, songs, 0);
         for (row, song) in rows["items"].as_array_mut().into_iter().flatten().zip(songs) {
-            let year = (song.year > 0).then(|| song.year.to_string());
-            row["line"] = json!([Some(song.album.clone()).filter(|a| !a.is_empty()), year].into_iter().flatten().collect::<Vec<_>>().join(" · "));
+            row["line"] = json!(nori_core::lines::album_subtitle(&song.album, song.year));
         }
         if !v.songs.is_empty() {
             rows["shown"] = json!(nori_core::browse::songs_shown(songs.len() as u32, false));

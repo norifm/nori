@@ -1,6 +1,7 @@
 package dev.nori.music.app.vm
 
 import dev.nori.music.text.Fmt
+import dev.nori.music.text.isolatedName
 import android.content.res.Resources
 import dev.nori.music.app.R
 import dev.nori.music.app.ui.say
@@ -863,7 +864,7 @@ private class PageBuilder(val res: Resources, val p: StoredPrefs, val f: Setting
         who?.ifEmpty { noUser(sv) }?.takeIf { it.isNotEmpty() }?.let { parts += it }
         if (sv.wifiOnly) parts += str(R.string.settings_server_wifi_only)
         if (sv.altUrl.isNotBlank()) parts += str(R.string.settings_server_second_address)
-        return parts.joinToString(str(R.string.settings_server_separator))
+        return parts.joinToString(str(R.string.settings_server_separator)) { if (parts.size > 1) it.isolatedName() else it }
     }
 }
 

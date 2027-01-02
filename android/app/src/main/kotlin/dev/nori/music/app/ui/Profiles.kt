@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.vm.PluginsViewModel
+import dev.nori.music.text.isolatedName
 import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.ffi.settings.SavedServer
 import dev.nori.music.ffi.settings.ServerKind
@@ -274,7 +275,7 @@ fun ProfileLine(
         ServerKind.Local -> if (profile.id in elsewhere) say.libraryElsewhere else providerWords(vm, profile).noUser
         else -> if (dev.nori.music.ffi.remote.isGuestKey(profile.apiKey)) say.guest else profile.user.ifBlank { providerWords(vm, profile).noUser }
     }
-    val who = if (signedOut) listOf(account, say.signedOut).filter { it.isNotEmpty() }.joinToString(" · ") else account
+    val who = if (signedOut) listOf(account.isolatedName(), say.signedOut).filter { it.isNotEmpty() }.joinToString(" · ") else account
     Column(modifier.fillMaxWidth().alpha(if (wait != null) 0.5f else 1f)) {
         Row(
             Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)

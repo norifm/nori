@@ -169,13 +169,19 @@ pub struct Find {
 }
 
 impl Find {
+    // A card or settings row can contain direction isolates around a name. Search
+    // across them as if the visible text had been typed, including pasted queries.
+    fn visible(text: &str) -> impl Iterator<Item = char> + Clone + '_ {
+        text.chars().filter(|c| !matches!(c, '\u{2068}' | '\u{2069}'))
+    }
+
     pub fn new(query: &str) -> Find {
-        Find { query: if query.trim().is_empty() { Vec::new() } else { query.chars().map(Letter::new).collect() } }
+        Find { query: if query.trim().is_empty() { Vec::new() } else { Self::visible(query).map(Letter::new).collect() } }
     }
 
     fn contains(&self, field: &str) -> bool {
         let Some((first, rest)) = self.query.split_first() else { return true };
-        let mut chars = field.chars();
+        let mut chars = Self::visible(field);
         while let Some(c) = chars.next() {
             if first.matches(c) {
                 let mut tail = chars.clone();

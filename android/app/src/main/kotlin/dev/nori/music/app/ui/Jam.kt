@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.R
+import dev.nori.music.text.isolatedName
 import dev.nori.music.app.vm.PlayerViewModel
 import dev.nori.music.app.vm.RemoteViewModel
 import dev.nori.music.ffi.JamAudio
@@ -94,7 +95,7 @@ internal fun jamLabel(jam: PlayerViewModel.JamStripState): String {
         jam.host == null -> jamListening(jam.listening)
         else -> jamPeople(jam.listening + 1)
     }
-    return if (jam.host == null) words(R.string.jam_strip, listening) else words(R.string.jam_strip_guest, jam.host, listening)
+    return if (jam.host == null) words(R.string.jam_strip, listening) else words(R.string.jam_strip_guest, jam.host.isolatedName(), listening)
 }
 
 /**
@@ -297,10 +298,10 @@ private fun JamCallCard(call: JamCall, more: Int, cover: (String?) -> String?, o
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 val title = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
                 when (call) {
-                    is JamCall.Knock -> LookText(words(dev.nori.music.core.R.string.jam_knocking, call.name), ink, style = title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    is JamCall.Knock -> LookText(words(dev.nori.music.core.R.string.jam_knocking, call.name.isolatedName()), ink, style = title, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     is JamCall.Song -> {
                         LookText(call.title, ink, style = title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        LookText(words(R.string.jam_asked_by, call.name), quiet, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        LookText(words(R.string.jam_asked_by, call.name.isolatedName()), quiet, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (call.provider) LookText(words(R.string.jam_will_download), quiet, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -362,7 +363,7 @@ private fun Request(p: Pending, coverUrl: String?, decides: Boolean, ink: ColorP
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             LookText(p.song.title, ink, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             LookText(
-                if (decides) words(R.string.jam_asked_by, p.fromName) else words(R.string.jam_waiting_for_host), quiet,
+                if (decides) words(R.string.jam_asked_by, p.fromName.isolatedName()) else words(R.string.jam_waiting_for_host), quiet,
                 style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             if (p.provider && decides) LookText(words(R.string.jam_will_download), quiet, style = MaterialTheme.typography.bodySmall, maxLines = 2)
@@ -538,7 +539,7 @@ private fun Knocking(j: JamView, ink: ColorProducer, vm: RemoteViewModel) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Avatar(m.name, 32.dp)
                     LookText(
-                        words(dev.nori.music.core.R.string.jam_knocking, m.name), ink, Modifier.weight(1f).padding(horizontal = 12.dp),
+                        words(dev.nori.music.core.R.string.jam_knocking, m.name.isolatedName()), ink, Modifier.weight(1f).padding(horizontal = 12.dp),
                         style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                     GlyphButton(Iconoir.Xmark, words(R.string.jam_decline)) { vm.admit(m.id, false) }

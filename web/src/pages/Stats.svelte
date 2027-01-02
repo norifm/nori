@@ -329,6 +329,7 @@
   }
   .name,
   .sub {
+    unicode-bidi: plaintext;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

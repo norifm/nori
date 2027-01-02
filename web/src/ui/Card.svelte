@@ -78,6 +78,7 @@
   }
   /* Two lines: names that start alike ("Aphex Twin", "Aphex Twin & …") are told apart by how they end. */
   .round .title {
+    unicode-bidi: plaintext;
     margin-top: 7px;
     font-weight: 400;
     display: -webkit-box;

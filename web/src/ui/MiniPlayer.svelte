@@ -5,7 +5,7 @@
   import { player } from "../state/player.svelte";
   import { ui } from "../state/ui.svelte";
   import { remote } from "../state/remote.svelte";
-  import { W } from "../words";
+  import { isolate, W } from "../words";
   import Controls from "./Controls.svelte";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
@@ -18,11 +18,11 @@
 </script>
 
 <div class="mini">
-  <button id="mini" aria-label="{W.nowPlayingBar} · {s.title} · {s.artist}" onclick={() => (ui.full = true)}>
+  <button id="mini" aria-label="{W.nowPlayingBar} · {isolate(s.title)} · {isolate(s.artist)}" onclick={() => (ui.full = true)}>
     <span class="art"><Cover src={s.cover} /></span>
     <span class="text">
       <span class="title clip">{s.title}</span>
-      <span class="line clip">{remote.guestAudio === "HostPaused" ? W.jamHostPaused : remote.jam?.musicWaits ? W.waitingForServer : s.station && s.album ? `${s.artist} · ${s.album}` : s.artist}</span>
+      <span class="line clip">{remote.guestAudio === "HostPaused" ? W.jamHostPaused : remote.jam?.musicWaits ? W.waitingForServer : s.station && s.album ? `${isolate(s.artist)} · ${isolate(s.album)}` : s.artist}</span>
     </span>
   </button>
   {#if !n?.asks}

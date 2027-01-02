@@ -18,7 +18,7 @@ struct HomePage: View {
             PageTitle(text: L("Listen now")) { ProfileButton() }
             SignatureNotice.Row()
             if !filters.isEmpty, !Setting.offline {
-                Strip(all: Array(-1..<filters.count), now: now, words: { $0 < 0 ? Say.searchAll : filters[$0].label }) { page.choose($0 < 0 ? nil : filters[$0]) }.padding(.vertical, 5)
+                Strip(all: Array(-1..<filters.count), now: now, words: { $0 < 0 ? Say.searchAll : Say.filterLabel(filters[$0].label) }) { page.choose($0 < 0 ? nil : filters[$0]) }.padding(.vertical, 5)
             }
             if Setting.offline {
                 HStack(spacing: 8) {

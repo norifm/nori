@@ -80,7 +80,7 @@ struct AddedBy: View {
         .padding(.leading, 2).padding(.trailing, 7).padding(.vertical, 1)
         .background(look.veil(0.13), in: Capsule())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(LF("Added by %@", name))
+        .accessibilityLabel(LF("Added by %@", name.isolatedName))
     }
 }
 
@@ -227,7 +227,7 @@ private struct JamCallCard: View {
                             Text(Say.jamKnocking(call.name)).type(16, .semibold, most: 22).lineLimit(2)
                         } else {
                             Text(call.title).type(16, .semibold, most: 22).lineLimit(1)
-                            Text(LF("Asked by %@", call.name)).type(13, most: 18).foregroundStyle(look.soft).lineLimit(1)
+                            Text(LF("Asked by %@", call.name.isolatedName)).type(13, most: 18).foregroundStyle(look.soft).lineLimit(1)
                             if call.provider { Text(L("Downloaded to your server if accepted")).type(13, most: 18).foregroundStyle(look.soft).lineLimit(2) }
                         }
                     }

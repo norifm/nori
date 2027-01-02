@@ -63,7 +63,7 @@ pub fn sign_in(name: &str, r: &SignInResult) -> String {
     match r {
         SignInResult::SignedIn { name: user } => message(tr("Signed in to {name} as {user}"), &[("name", name), ("user", user)]),
         SignInResult::NoSession => tr("That isn't a signed-in session").into(),
-        SignInResult::Refused => tr("{name} didn't accept this sign-in").replace("{name}", name),
+        SignInResult::Refused => tr("{name} didn't accept this sign-in").replace("{name}", &isolate(name)),
         SignInResult::Unreachable { reason } => message(tr("Couldn't reach {name} ({reason}); nothing changed"), &[("name", name), ("reason", reason)]),
     }
 }
@@ -212,7 +212,7 @@ pub fn setup_keys(rows: bool, back: bool) -> String {
 
 /// The device a speaker is reached through.
 pub fn through(device: &str) -> String {
-    tr("through {device}").replace("{device}", device)
+    tr("through {device}").replace("{device}", &isolate(device))
 }
 
 /// The pages an artist's about part links to, by their own names.
@@ -307,7 +307,7 @@ pub fn profiles_unsaved() -> &'static str {
 
 /// Asks before removing `name`: a plugin, a repo, a profile or a group.
 pub fn remove_asked(name: &str) -> String {
-    tr("Remove {name}?").replace("{name}", name)
+    tr("Remove {name}?").replace("{name}", &isolate(name))
 }
 
 /// The Downloads page's line while songs arrive: "34 of 412 · 3.2 MB/s · 12:34 left · c stops all".
@@ -318,9 +318,10 @@ pub fn downloads_head(n: &nori_core::transfers::Notice) -> String {
 
 /// A line plugin `name` adds to a song's info, with where its link goes.
 pub fn info_line(name: &str, l: &nori_plugins::InfoLine) -> String {
+    let line = name_pair(name, &l.words);
     match &l.link {
-        Some(url) => format!("{name} · {} · {url}", l.words),
-        None => format!("{name} · {}", l.words),
+        Some(url) => format!("{line} · {url}"),
+        None => line,
     }
 }
 
@@ -343,7 +344,7 @@ pub fn repo_name(r: &nori_plugins::Repo) -> String {
 
 /// A repo that couldn't be read, in the browser.
 pub fn repo_failed(f: &nori_plugins::RepoFailure) -> String {
-    format!("{} · {}", repo_name(&f.repo), repo_problem(f.problem))
+    name_pair(&repo_name(&f.repo), repo_problem(f.problem))
 }
 
 /// Why plugins are off at this start: the `names` of those nori stopped in, or none for a start that
@@ -419,7 +420,7 @@ pub fn clock(ms: i64) -> String {
 
 /// A scrobbling account: its service, and who, where not the kind's own service.
 pub fn scrobbler_name(a: &nori_core::settings::SavedScrobbler) -> String {
-    [scrobbler(a.kind).to_string(), a.user.clone(), nori_core::settings::label("", &a.url)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+    [scrobbler(a.kind).to_string(), isolate(&a.user).into_owned(), nori_core::settings::label("", &a.url)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 /// The profile's server's line, first in its scrobbling list: picking it switches it.
@@ -429,7 +430,7 @@ pub fn sources_line(on: bool) -> String {
 }
 
 pub fn scrobbler_itself_line(name: &str, on: bool) -> String {
-    message(tr("{name} · built in · {value}"), &[("name", name), ("value", if on { "on" } else { "off" })])
+    message(tr("{name} · built in · {value}"), &[("name", &isolate(name)), ("value", if on { "on" } else { "off" })])
 }
 
 /// A scrobbling account's line in its profile's list: picking it switches it.
@@ -499,7 +500,7 @@ pub fn identities_title(kind: nori_core::providers::IdentityKind) -> &'static st
 /// One the account may act as: its name, and what tells it apart.
 pub fn identity_line(i: &nori_core::providers::Identity) -> String {
     match &i.detail {
-        Some(d) if !d.is_empty() => format!("{} · {d}", i.name),
+        Some(d) if !d.is_empty() => name_pair(&i.name, d),
         _ => i.name.clone(),
     }
 }
@@ -524,9 +525,9 @@ pub fn progress(p: &nori_core::transfers::Progress) -> (String, String) {
         Progress::Fetching(n) => {
             let what = match n.kind {
                 NoticeKind::Waiting => message(tr("Waiting for a network · {value1} of {value2}"), &[("value1", &n.position.to_string()), ("value2", &n.total.to_string())]),
-                NoticeKind::OneNamed => tr("Downloading “{name}”").replace("{name}", &n.current),
+                NoticeKind::OneNamed => tr("Downloading “{name}”").replace("{name}", &isolate(&n.current)),
                 NoticeKind::One => tr_plural("said_downloading", 1, "Downloading 1 song", "Downloading %d songs"),
-                NoticeKind::Many if !n.label.is_empty() => message(tr("Downloading “{value1}” · {value2} of {value3}"), &[("value1", &n.label), ("value2", &n.position.to_string()), ("value3", &n.total.to_string())]),
+                NoticeKind::Many if !n.label.is_empty() => message(tr("Downloading “{value1}” · {value2} of {value3}"), &[("value1", &isolate(&n.label)), ("value2", &n.position.to_string()), ("value3", &n.total.to_string())]),
                 NoticeKind::Many => message(tr("Downloading {value1} of {value2}"), &[("value1", &n.position.to_string()), ("value2", &n.total.to_string())]),
             };
             (what, time_left(n.eta_s))
@@ -701,7 +702,7 @@ pub fn ceiling(db: f32) -> String {
 /// The credit line for lyrics from a lyrics service: "LRCLIB", "LRCLIB · not timed".
 pub fn lyrics_credit(origin: &LyricsOrigin, synced: bool, plugin_name: &dyn Fn(&str) -> Option<String>) -> String {
     let source = lyrics_origin(origin, &|id| plugin_name(id).unwrap_or_else(|| id.into()));
-    if synced { source } else { tr("{source} · not timed").replace("{source}", &source) }
+    if synced { source } else { tr("{source} · not timed").replace("{source}", &isolate(&source)) }
 }
 
 /// The question when downloaded songs are offered an analysis: its title, and its lines.
@@ -834,7 +835,7 @@ pub fn new_playlist() -> &'static str {
 pub fn playlist_choice(c: &nori_core::menus::PlaylistChoice, asked: usize, source_name: impl Fn(&Option<String>) -> String) -> String {
     let asked = asked as u32;
     let holds = match (&c.refused, c.holds) {
-        (Some(nori_core::menus::PlaylistRefusal::OtherSource { source }), _) => return message(tr("{value1} · only songs from {value2}"), &[("value1", &c.playlist.name), ("value2", &source_name(source))]),
+        (Some(nori_core::menus::PlaylistRefusal::OtherSource { source }), _) => return message(tr("{value1} · only songs from {value2}"), &[("value1", &isolate(&c.playlist.name)), ("value2", &isolate(&source_name(source)))]),
         (None, holds) => holds,
     };
     let holds = match holds {
@@ -846,12 +847,12 @@ pub fn playlist_choice(c: &nori_core::menus::PlaylistChoice, asked: usize, sourc
         h if h == asked => tr("has all {asked} ✓").replace("{asked}", &asked.to_string()),
         h => message(tr("has {h} of {asked}"), &[("h", &h.to_string()), ("asked", &asked.to_string())]),
     };
-    format!("{} · {holds}", c.playlist.name)
+    name_pair(&c.playlist.name, &holds)
 }
 
 /// Songs added to a playlist: "Added to Road trip".
 pub fn added_to(name: &str) -> String {
-    tr("Added to {name}").replace("{name}", name)
+    tr("Added to {name}").replace("{name}", &isolate(name))
 }
 
 /// A line of a menu that is not the song's own.
@@ -880,12 +881,12 @@ pub fn menu_act(a: &crate::menu::MenuAct, missing: usize) -> String {
 
 /// A song taken out of a playlist: "Removed from Road trip".
 pub fn removed_from(name: &str) -> String {
-    tr("Removed from {name}").replace("{name}", name)
+    tr("Removed from {name}").replace("{name}", &isolate(name))
 }
 
 /// A picked file's list, to choose: its name and how many songs it has.
 pub fn import_list_line(list: &nori_core::m3u::ImportList) -> String {
-    format!("{} · {}", import_name(list), Noun::Song.count(list.songs.len() as u64))
+    name_pair(&import_name(list), &Noun::Song.count(list.songs.len() as u64))
 }
 
 /// How far looking for an import's songs is and about how long the rest takes (`seconds_left`), then how
@@ -907,7 +908,7 @@ pub fn import_caption(r: &nori_core::m3u::ImportReview, seconds_left: Option<u32
 
 /// A playlist made: "Created nori discover".
 pub fn created(name: &str) -> String {
-    tr("Created {name}").replace("{name}", name)
+    tr("Created {name}").replace("{name}", &isolate(name))
 }
 
 /// One of a page's head's actions, as the phone words it.
@@ -1006,17 +1007,17 @@ pub fn output_name(output: &str) -> String {
 
 /// The account's session ended at the source called `name`.
 pub fn signed_out_again(name: &str) -> String {
-    tr("{name} signed you out. Sign in again to see your library and likes.").replace("{name}", name)
+    tr("{name} signed you out. Sign in again to see your library and likes.").replace("{name}", &isolate(name))
 }
 
 /// The source called `name` refuses to play without an account.
 pub fn account_needed(name: &str) -> String {
-    tr("{name} is blocking playback without an account.").replace("{name}", name)
+    tr("{name} is blocking playback without an account.").replace("{name}", &isolate(name))
 }
 
 /// Where a code is allowed, at the source called `name`.
 pub fn code_how(name: &str) -> String {
-    tr("Open this page in a browser where you're signed in to {name}, and allow nori:").replace("{name}", name)
+    tr("Open this page in a browser where you're signed in to {name}, and allow nori:").replace("{name}", &isolate(name))
 }
 
 /// The line pointing at the guide to copying the request, with screenshots, at `url`.
@@ -1037,8 +1038,12 @@ pub fn no_sign_in_window(why: crate::app::NoWindow) -> &'static str {
 
 /// Headphones a plugin controls: their name, battery and noise control.
 pub fn headphones_line(d: &nori_plugins::ControlledDevice) -> String {
-    let named = d.level.map_or_else(|| d.name.clone(), |l| with_level(&d.name, l));
-    d.noise.map_or_else(|| named.clone(), |n| format!("{named} · {}", noise(n)))
+    match (d.level, d.noise) {
+        (Some(level), Some(n)) => format!("{} · {}", with_level(&d.name, level), noise(n)),
+        (Some(level), None) => with_level(&d.name, level),
+        (None, Some(n)) => name_pair(&d.name, noise(n)),
+        (None, None) => d.name.clone(),
+    }
 }
 
 /// Where a plugin's asset stands: "12 MB, not downloaded", "Downloading, 40%".
@@ -1119,7 +1124,7 @@ pub fn curve_notice(n: &CurveNotice) -> String {
 
 /// Beside a song a guest asked for: " · waiting for Desk".
 pub fn jam_waiting(host: &str) -> String {
-    tr(" · waiting for {host}").replace("{host}", host)
+    tr(" · waiting for {host}").replace("{host}", &isolate(host))
 }
 
 /// The strip while someone waits for this device to decide: "Jam · Ana wants to join".
@@ -1130,14 +1135,14 @@ pub fn jam_called(call: &nori_core::remote::JamCall) -> String {
 /// A listener by name, and role when it is more than a guest's.
 pub fn jam_member(name: &str, role: Role) -> String {
     match role {
-        Role::Admin => tr("{name} (admin)").replace("{name}", name),
+        Role::Admin => tr("{name} (admin)").replace("{name}", &isolate(name)),
         Role::Host | Role::Guest => name.into(),
     }
 }
 
 /// Who asked for a song: " · asked by Gus".
 pub fn jam_asked(from: &str) -> String {
-    tr(" · asked by {from}").replace("{from}", from)
+    tr(" · asked by {from}").replace("{from}", &isolate(from))
 }
 
 /// The jam's settings, one line each; remote songs only where the server offers them (`Some`).
@@ -1190,7 +1195,7 @@ pub fn sound_profile_line(p: &nori_core::SoundProfile) -> String {
     if p.outputs.is_empty() {
         return p.name.clone();
     }
-    format!("{}  ·  {}", p.name, tr("Used on {outputs}").replace("{outputs}", &profile_outputs(&p.outputs)))
+    format!("{}  ·  {}", isolate(&p.name), tr("Used on {outputs}").replace("{outputs}", &profile_outputs(&p.outputs)))
 }
 
 /// Reset pairing's confirmation: its title and what it says.

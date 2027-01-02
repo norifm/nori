@@ -351,7 +351,7 @@ struct InstallSheet: View {
 
     var body: some View {
         let p = preview.card, look = Theme.shared.look
-        SheetPage(title: p.name, detail: ([LF("Version %@", p.version)] + p.kinds + from + (preview.signed ? [] : [L("Unsigned")])).joined(separator: " · ")) {
+        SheetPage(title: p.name, detail: ([LF("Version %@", p.version)] + p.kinds + from.map(\.isolatedName) + (preview.signed ? [] : [L("Unsigned")])).joined(separator: " · ")) {
             VStack(alignment: .leading, spacing: 14) {
                 if !p.about.isEmpty { Text(p.about).type(15) }
                 if !p.may.isEmpty {
@@ -385,7 +385,7 @@ struct InstallSheet: View {
 extension View {
     /// Asks whether plugin `name` may reach any website.
     fileprivate func asksAnyHost(_ name: String, isPresented: Binding<Bool>, allow: @escaping () -> Void) -> some View {
-        alert(LF("Let %1$@ reach any website?", name), isPresented: isPresented) {
+        alert(LF("Let %1$@ reach any website?", name.isolatedName), isPresented: isPresented) {
             Button(Say.cancel, role: .cancel) {}
             Button(L("Allow"), action: allow)
         } message: { Text(L("It can send what it sees to any site, not only those it names.")) }
@@ -420,7 +420,7 @@ struct GetPluginsPage: View {
             }
             Field(hint: L("Search plugins"), text: $query, glyph: Iconoir.search).padding(.horizontal, Space.gutter).padding(.vertical, 8)
             if repos.count > 1 { Strip(all: [""] + repos.map { $0["url"] as? String ?? "" }, now: repo, words: { url in repos.first { $0["url"] as? String == url }.map(PluginReposPage.name) ?? Say.searchAll }) { r in withAnimation(Theme.shared.fade) { repo = r } } }
-            if !failed.isEmpty { ForEach(failed.indices, id: \.self) { i in Text("\(PluginReposPage.name(failed[i]["repo"] as? [String: Any] ?? [:])) · \(PluginReposPage.problem(failed[i]["problem"] as? String))").type(13).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.vertical, 4) } }
+            if !failed.isEmpty { ForEach(failed.indices, id: \.self) { i in Text("\(PluginReposPage.name(failed[i]["repo"] as? [String: Any] ?? [:]).isolatedName) · \(PluginReposPage.problem(failed[i]["problem"] as? String))").type(13).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.vertical, 4) } }
             if kinds.count > 1 { Strip(all: kinds, now: now, words: { words[$0] ?? $0 }) { c in withAnimation(Theme.shared.turn) { category = c } }.padding(.vertical, 5) }
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 0) {
@@ -449,7 +449,7 @@ struct GetPluginsPage: View {
             ForEach(shown.indices, id: \.self) { i in
                 let o = shown[i], id = o["id"] as? String ?? "", state = o["state"] as? String ?? "", version = (o["versions"] as? [[String: Any]])?.first?["version"] as? String ?? ""
                 VStack(spacing: 0) {
-                    PluginLine(id: id, name: o["name"] as? String ?? id, about: o["about"] as? String ?? "", line: "\(version) · \(PluginReposPage.name(o["repo"] as? [String: Any] ?? [:]))",
+                    PluginLine(id: id, name: o["name"] as? String ?? id, about: o["about"] as? String ?? "", line: "\(version) · \(PluginReposPage.name(o["repo"] as? [String: Any] ?? [:]).isolatedName)",
                                open: { push(.plugin(id)) }) {
                         if state == "Installed" { Text(L("Installed")).type(13).foregroundStyle(look.soft) } else {
                             Button(fetching == id ? L("Installing…") : state == "Update" ? SettingWords.update : L("Install")) { fetch(o) }.type(14, .semibold, most: 20).foregroundStyle(look.text).buttonStyle(Pressed()).disabled(!fetching.isEmpty)
@@ -571,7 +571,7 @@ struct PluginPage: View {
         let from = plugin?.d["repo"] as? String ?? (plugin == nil ? (offer?["repo"] as? [String: Any])?["url"] as? String : nil)
         let called = from.map { url in repos.first { $0["url"] as? String == url }.map(PluginReposPage.name) ?? url }
         let parts = [plugin?.stopping, plugin?.version ?? newest] + (plugin?.kinds ?? []) + [called, plugin != nil && from == nil ? L("Installed from a file") : nil]
-        return parts.compactMap { $0 }.joined(separator: " · ")
+        return parts.compactMap { $0 }.map(\.isolatedName).joined(separator: " · ")
     }
 
     private func read() async {
@@ -584,11 +584,11 @@ struct PluginPage: View {
     private func asset(_ a: [String: Any]) -> String {
         let name = a["name"] as? String ?? ""
         switch a["state"] as? String {
-        case "waiting": return LF("%1$@ · waiting for Wi-Fi", name)
-        case "fetching": return LF("%1$@ · downloading, %2$lld%%", name, a["share"] as? Int ?? 0)
-        case "ready": return LF("%1$@ · downloaded", name)
-        case "failed": return LF("%1$@ · couldn’t download", name)
-        default: return LF("%1$@ · %2$@, not downloaded", name, Size.words(a["size"] as? Int ?? 0))
+        case "waiting": return LF("%1$@ · waiting for Wi-Fi", name.isolatedName)
+        case "fetching": return LF("%1$@ · downloading, %2$lld%%", name.isolatedName, a["share"] as? Int ?? 0)
+        case "ready": return LF("%1$@ · downloaded", name.isolatedName)
+        case "failed": return LF("%1$@ · couldn’t download", name.isolatedName)
+        default: return LF("%1$@ · %2$@, not downloaded", name.isolatedName, Size.words(a["size"] as? Int ?? 0))
         }
     }
 
@@ -604,7 +604,7 @@ struct PluginPage: View {
     }
 
     private func remove(_ p: Plugin) {
-        Nori.shared.question = Question(title: LF("Remove %@?", p.name), text: L("Its own settings go with it."), yes: Say.remove, no: Say.cancel, destructive: true) {
+        Nori.shared.question = Question(title: LF("Remove %@?", p.name.isolatedName), text: L("Its own settings go with it."), yes: Say.remove, no: Say.cancel, destructive: true) {
             Task { _ = try? await Ask.pluginUninstall(id).answer(); dismiss() }
         }
     }
@@ -631,7 +631,7 @@ struct PluginRows: View {
         for r in rows {
             if r["kind"] as? String == "Section" {
                 let label = r["label"] as? String ?? ""
-                out.append((out.count, title.map { "\($0) · \(label)" } ?? label, []))
+                out.append((out.count, title.map { "\($0.isolatedName) · \(label.isolatedName)" } ?? label, []))
             } else { out[out.count - 1].2.append(r) }
         }
         return out.filter { !$0.2.isEmpty }
@@ -708,7 +708,7 @@ private struct PluginRowView: View {
         case "Level":
             let now = level ?? (value["level"] as? NSNumber)?.doubleValue ?? number("min", 0)
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(label) · \(shown(now))").type(13)
+                Text("\(label.isolatedName) · \(shown(now))").type(13)
                 if let hint { Text(hint).type(13).foregroundStyle(look.soft) }
                 NoriSlider(value: now, range: number("min", 0)...max(number("max", 1), number("min", 0) + 0.001), step: max(0.0001, number("step", 0.01))) { level = $0 } ended: { if let level { set(["level": .real(level)]) } }.accessibilityLabel(label)
             }

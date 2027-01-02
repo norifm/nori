@@ -17,7 +17,7 @@
   import { refreshTheme, worn } from "../state/theme.svelte";
   import { ui } from "../state/ui.svelte";
   import type { MusicFolderSwitch, Place, Profile, ProfileIcon, ProfilePlace, ProfileRow, SettingRow, SettingsSection } from "../state/types";
-  import { W } from "../words";
+  import { isolate, W } from "../words";
   import About from "../ui/About.svelte";
   import AddProfile from "../ui/AddProfile.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -144,7 +144,7 @@
   const rows = $derived(profiles?.list.filter((r) => !r.group) ?? []);
   const folded = $derived(rows.filter((r) => r.kind === "group").map((r) => r.id));
   const members = (group: string) => profiles?.list.filter((r) => r.group === group) ?? [];
-  const detail = (r: ProfileRow) => [sub(r), ui.signedOut.includes(r.id) ? W.signedOut : ""].filter(Boolean).join(" · ");
+  const detail = (r: ProfileRow) => ui.signedOut.includes(r.id) ? [isolate(sub(r)), W.signedOut].filter(Boolean).join(" · ") : sub(r);
   // Reopening the active library refreshes Settings. Keep the sheet raised across that refresh.
   let managing = $state.raw<{ id: string; reveal: Tween<number> }>();
   const group = $derived(rows.find((r) => r.id === managing?.id));
@@ -451,7 +451,7 @@
           {/if}
         </button>
         {#if profiles?.picks}
-          <button class="glyph" aria-label="{W.more} · {profileName(p)}" data-hint={W.more} aria-haspopup="menu" onclick={(e) => profileMenu(e, p)}><Icon name="more-horiz" /></button>
+          <button class="glyph" aria-label="{W.more} · {isolate(profileName(p))}" data-hint={W.more} aria-haspopup="menu" onclick={(e) => profileMenu(e, p)}><Icon name="more-horiz" /></button>
         {/if}
       </div>
     {/each}

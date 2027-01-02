@@ -4008,7 +4008,7 @@ impl App {
         let Some(Load::Ready(r)) = self.import_page(serial) else { return };
         let title = r.list.songs.get(row).map(|e| e.title.clone()).unwrap_or_default();
         let songs = found.unwrap_or_default();
-        let mut options: Vec<(String, String)> = songs.iter().enumerate().map(|(i, s)| (format!("{} · {}", s.title, s.artist), i.to_string())).collect();
+        let mut options: Vec<(String, String)> = songs.iter().enumerate().map(|(i, s)| (crate::text::name_pair(&s.title, &s.artist), i.to_string())).collect();
         options.push((format!("{}…", tr("Search")), "search".into()));
         options.push((tr("Leave out").into(), "leave".into()));
         self.overlay = Some(Overlay::Picker { title, options, sel: Sel::default(), target: Target::StandIn { row, songs } });
@@ -4628,7 +4628,7 @@ impl App {
             Event::Error { id, kind, .. } => {
                 let message = crate::text::playback_error(kind);
                 match id.and_then(|id| self.shared.song(&id)) {
-                    Some(song) => self.say(format!("“{}” · {message}", song.title), true),
+                    Some(song) => self.say(format!("“{}” · {message}", crate::text::isolate(&song.title)), true),
                     None => self.say(message, true),
                 }
             }
@@ -6155,7 +6155,7 @@ impl App {
                 self.overlay = Some(if name.is_empty() {
                     Overlay::Input { title: format!("{} · {}", tr("New station"), tr("Name")), text: String::new(), secret: false, target: Target::StationName }
                 } else {
-                    Overlay::Input { title: format!("{name} · {}", tr("Stream URL")), text: "https://".into(), secret: false, target: Target::StationUrl(name) }
+                    Overlay::Input { title: crate::text::name_pair(&name, tr("Stream URL")), text: "https://".into(), secret: false, target: Target::StationUrl(name) }
                 });
             }
             Target::StationUrl(name) => {
@@ -6163,7 +6163,7 @@ impl App {
                 if nori_core::browse::radio_can_add(name.clone(), url.clone()) {
                     self.cmds.push(Cmd::StationAdd { name, url });
                 } else {
-                    self.overlay = Some(Overlay::Input { title: format!("{name} · {}", tr("Stream URL")), text: value, secret: false, target: Target::StationUrl(name) });
+                    self.overlay = Some(Overlay::Input { title: crate::text::name_pair(&name, tr("Stream URL")), text: value, secret: false, target: Target::StationUrl(name) });
                 }
             }
             Target::PlaylistLink if !value.trim().is_empty() => self.open_import(Load::Loading, Some(value.trim().to_string())),
@@ -7284,7 +7284,7 @@ impl App {
             (Action::Open, Some(HomeLine::Filters)) => {
                 let filters = self.home.filters.clone();
                 let at = filters.iter().position(|f| Some(f) == self.home.selected.as_ref()).map_or(0, |i| i + 1);
-                let options = std::iter::once(tr("All").to_string()).chain(filters.iter().map(|f| f.label.clone()))
+                let options = std::iter::once(tr("All").to_string()).chain(filters.iter().map(|f| crate::text::filter_label(&f.label)))
                     .enumerate().map(|(i, label)| (label, i.to_string())).collect();
                 self.overlay = Some(Overlay::Picker { title: crate::text::listen_now().into(), options, sel: Sel { at, ..Default::default() }, target: Target::HomeFilter(filters) });
                 return;
@@ -7579,7 +7579,7 @@ impl App {
         }
         filters::rows(filter, facets, |field, value| {
             let current = value.unwrap_or_else(|| tr("Any"));
-            options.push((format!("{} · {current}", filters::label(field)), filters::key(field).into()));
+            options.push((crate::text::name_pair(filters::label(field), current), filters::key(field).into()));
         });
         if !filter.is_empty() || favorites {
             options.push((tr("Clear filters").into(), "clear".into()));

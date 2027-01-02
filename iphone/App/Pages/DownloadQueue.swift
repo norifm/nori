@@ -265,7 +265,7 @@ struct DownloadQueuePage: View {
         case .lyrics: return L("Finding lyrics…")
         case .analysing: return L("Analyzing…")
         case .beats: return L("Detecting beats…")
-        default: return [item.subtitle, mark.percent >= 0 ? LF("%lld%%", mark.percent) : "", Say.speed(mark.speed), Say.timeLeft(mark.left)].filter { !$0.isEmpty }.joined(separator: " · ")
+        default: return [item.subtitle, mark.percent >= 0 ? LF("%lld%%", mark.percent) : "", Say.speed(mark.speed), Say.timeLeft(mark.left)].displayLine
         }
     }
 

@@ -4399,7 +4399,7 @@ impl App {
         let mut labels = Vec::<SharedString>::new();
         if !filters.is_empty() {
             labels.push(words::all().into());
-            labels.extend(filters.iter().map(|f| f.label.as_str().into()));
+            labels.extend(filters.iter().map(|f| words::filter_label(&f.label).into()));
         }
         self.home_filters = filters;
         self.ui().set_home_filters(ModelRc::new(VecModel::from(labels)));
@@ -4430,7 +4430,7 @@ impl App {
     fn show_home(&mut self) {
         let shown = match (&self.selected_home, &self.filtered_home) {
             (Some(filter), None) => HomeShown {
-                shelves: vec![Shelf { title: filter.label.as_str().into(), loaded: false, ..Default::default() }],
+                shelves: vec![Shelf { title: words::filter_label(&filter.label).into(), loaded: false, ..Default::default() }],
                 songs: vec![Vec::new()],
                 rows: vec![None],
             },
@@ -13201,7 +13201,7 @@ fn shared_playlist_card(p: &nori_core::Playlist) -> Card {
     let mut card = playlist_card(p);
     if let Some(owner) = p.owner.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
         card.sub = match p.known_song_count() {
-            Some(n) => format!("{owner} · {}", words::songs(n as usize)).into(),
+            Some(n) => format!("{} · {}", words::isolate(owner), words::songs(n as usize)).into(),
             None => owner.into(),
         };
     }
@@ -13375,6 +13375,14 @@ mod jam_tests;
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn favorites_find_across_name_isolates() {
+        let album = album_card(&nori_core::Album { artist: "فيروز".into(), year: 1991, ..Default::default() });
+        let found = kept_cards(&nori_core::pages::Find::new("فيروز · 1991"), &[album]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].sub, "\u{2068}فيروز\u{2069} · 1991");
+    }
 
     /// The Folders tree draws an arrow only on folders that may hold folders, and reads ahead, top to
     /// bottom, the shown folders of open folders whose listing does not say, so a folder of songs has

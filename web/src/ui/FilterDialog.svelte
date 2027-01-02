@@ -226,6 +226,7 @@
     background: var(--press);
   }
   .val {
+    unicode-bidi: plaintext;
     font-size: 13px;
     color: var(--ink2);
     max-width: 160px;

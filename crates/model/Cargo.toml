@@ -17,6 +17,7 @@ std = ["dep:rusqlite", "dep:thiserror", "dep:nori-time", "nori-audio/std", "serd
 ffi = ["std", "dep:uniffi"]
 
 [dependencies]
+unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data"] }
 # Time, read the same way natively and in a browser.
 nori-time = { path = "../time", optional = true }
 uniffi = { workspace = true, optional = true }

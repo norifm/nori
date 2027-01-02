@@ -227,14 +227,14 @@ struct PageView<Top: View, Lead: View>: View {
     /// "Disc 1 · Title".
     private func disc(_ s: Section) -> String {
         let n = s.raw["disc"] as? Int ?? 1
-        return s.title.isEmpty ? LF("Disc %lld", n) : LF("Disc %lld · %@", n, s.title)
+        return s.title.isEmpty ? LF("Disc %lld", n) : LF("Disc %lld · %@", n, s.title.isolatedName)
     }
 
     /// The page's sections, of them only what Find keeps.
     private var shown: [Section] {
-        let words = (page.headed ? narrowed : find).trimmingCharacters(in: .whitespaces), all = scoped ? byArtist(left[scope].map { [$0.section] } ?? page.sections.filter { $0.key == scope }) : page.sections
+        let words = (page.headed ? narrowed : find).withoutNameIsolates.trimmingCharacters(in: .whitespaces), all = scoped ? byArtist(left[scope].map { [$0.section] } ?? page.sections.filter { $0.key == scope }) : page.sections
         guard !words.isEmpty else { return all }
-        let holds = { (i: Item) in i.title.localizedStandardContains(words) || i.subtitle.localizedStandardContains(words) || i.album.localizedStandardContains(words) || i.kind == "decade" && (Say.decade(i.year).localizedStandardContains(words) || Int(words).map { (i.year..<i.year + 10).contains($0) } == true) }
+        let holds = { (i: Item) in i.title.localizedStandardContains(words) || i.subtitle.withoutNameIsolates.localizedStandardContains(words) || i.album.localizedStandardContains(words) || i.kind == "decade" && (Say.decade(i.year).localizedStandardContains(words) || Int(words).map { (i.year..<i.year + 10).contains($0) } == true) }
         return all.map { Section(key: $0.key, grid: $0.grid, items: $0.items.filter(holds), title: $0.title, raw: $0.raw) }.filter { !$0.items.isEmpty }
     }
 

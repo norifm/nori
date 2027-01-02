@@ -9,7 +9,7 @@
   import { itemHref } from "../state/route.svelte";
   import { pointer, ui, type Pane } from "../state/ui.svelte";
   import { remote } from "../state/remote.svelte";
-  import { W } from "../words";
+  import { isolate, W } from "../words";
   import Controls from "./Controls.svelte";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
@@ -38,7 +38,8 @@
         {#if remote.jam?.call && !remote.callsShown && !remote.asked.length}<button class="held clip" onclick={() => (ui.jam = "jam")}>{W.jamCall(remote.jam.call)}</button>{:else}
         <span class="sub clip">
           {#if remote.guestAudio === "HostPaused"}{W.jamHostPaused}{:else if remote.jam?.musicWaits}{W.waitingForServer}{:else}
-          {#if s.artistId}<a href={itemHref("artist", s.artistId, s)}>{s.artist}</a>{:else}{s.artist}{/if}{#if s.albumId}&nbsp;·&nbsp;<a href={itemHref("album", s.albumId, s)}>{s.album}</a>{:else if s.station && s.album}&nbsp;·&nbsp;{s.album}{/if}{#if n?.mixing}&nbsp;·&nbsp;{W.autoMix}{/if}
+          {@const artist = s.albumId || (s.station && s.album) || n?.mixing ? isolate(s.artist) : s.artist}
+          {#if s.artistId}<a href={itemHref("artist", s.artistId, s)}>{artist}</a>{:else}{artist}{/if}{#if s.albumId}&nbsp;·&nbsp;<a href={itemHref("album", s.albumId, s)}>{isolate(s.album)}</a>{:else if s.station && s.album}&nbsp;·&nbsp;{isolate(s.album)}{/if}{#if n?.mixing}&nbsp;·&nbsp;{W.autoMix}{/if}
           {/if}
         </span>
         {/if}

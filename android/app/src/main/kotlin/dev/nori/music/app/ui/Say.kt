@@ -5,6 +5,7 @@ import android.icu.text.MeasureFormat
 import android.icu.util.Measure
 import android.icu.util.MeasureUnit
 import dev.nori.music.app.R
+import dev.nori.music.text.isolatedName
 import dev.nori.music.app.vm.BackupUi
 import dev.nori.music.downloads.DownloadSourceUnavailable
 import dev.nori.music.downloads.DownloadSubmission
@@ -83,19 +84,20 @@ fun providerWords(r: Resources, kind: ServerKind, pluginName: String? = null, pl
         ServerKind.Group -> r.getString(R.string.profile_kind_group)
         is ServerKind.Plugin -> pluginName ?: kind.id
     }
+    val embedded = name.isolatedName()
     val jellyfin = kind == ServerKind.Jellyfin
     val account = AccountWords(
-        r.getString(R.string.provider_sign_in_hint), r.getString(R.string.provider_sign_in_page, name), name, r.getString(R.string.provider_page_refused, name),
+        r.getString(R.string.provider_sign_in_hint), r.getString(R.string.provider_sign_in_page, embedded), name, r.getString(R.string.provider_page_refused, embedded),
         r.getString(R.string.provider_paste_instead), listOf(
-            r.getString(R.string.provider_paste_step_1, name), r.getString(R.string.provider_paste_step_2), r.getString(R.string.provider_paste_step_3),
+            r.getString(R.string.provider_paste_step_1, embedded), r.getString(R.string.provider_paste_step_2), r.getString(R.string.provider_paste_step_3),
             r.getString(R.string.provider_paste_step_4), r.getString(R.string.provider_paste_step_5),
         ),
         r.getString(R.string.provider_paste_guide), r.getString(R.string.provider_cookies),
-        r.getString(R.string.provider_account_risk, name), r.getString(R.string.provider_offer_title, name), r.getString(if (jellyfin) R.string.provider_sign_in_hint else R.string.provider_offer_text),
-        r.getString(R.string.provider_signed_out_again, name), if (jellyfin) r.getString(R.string.provider_sign_in_hint) else r.getString(R.string.provider_blocked, name), r.getString(R.string.provider_blocked_risk, name), r.getString(R.string.provider_no_session), r.getString(R.string.provider_refused, name),
-        r.getString(R.string.provider_unreachable, name),
+        r.getString(R.string.provider_account_risk, embedded), r.getString(R.string.provider_offer_title, embedded), r.getString(if (jellyfin) R.string.provider_sign_in_hint else R.string.provider_offer_text),
+        r.getString(R.string.provider_signed_out_again, embedded), if (jellyfin) r.getString(R.string.provider_sign_in_hint) else r.getString(R.string.provider_blocked, embedded), r.getString(R.string.provider_blocked_risk, embedded), r.getString(R.string.provider_no_session), r.getString(R.string.provider_refused, embedded),
+        r.getString(R.string.provider_unreachable, embedded),
         CodeWords(
-            r.getString(R.string.provider_code_button), if (jellyfin) r.getString(R.string.jellyfin_code_how) else r.getString(R.string.provider_code_how, name), r.getString(R.string.provider_code_asking),
+            r.getString(R.string.provider_code_button), if (jellyfin) r.getString(R.string.jellyfin_code_how) else r.getString(R.string.provider_code_how, embedded), r.getString(R.string.provider_code_asking),
             r.getString(R.string.provider_code_copy), r.getString(R.string.provider_code_copied),
             r.getString(R.string.provider_code_waiting), r.getString(R.string.provider_code_expired), r.getString(R.string.provider_code_renew),
             r.getString(R.string.provider_code_refused),
@@ -104,9 +106,9 @@ fun providerWords(r: Resources, kind: ServerKind, pluginName: String? = null, pl
     return when (kind) {
         ServerKind.Jellyfin -> ProviderWords(name, r.getString(R.string.jellyfin_hint), r.getString(R.string.connect), r.getString(R.string.profile_kind_plugin_no_user), account)
         ServerKind.Subsonic -> ProviderWords(name, r.getString(R.string.server_hint), r.getString(R.string.connect), r.getString(R.string.settings_server_api_key), account)
-        ServerKind.Local -> ProviderWords(name, "", r.getString(R.string.provider_add, name), r.getString(R.string.profile_kind_local_no_user), account)
+        ServerKind.Local -> ProviderWords(name, "", r.getString(R.string.provider_add, embedded), r.getString(R.string.profile_kind_local_no_user), account)
         ServerKind.Group -> ProviderWords(name, "", r.getString(R.string.new_group), r.getString(R.string.group_empty), account)
-        is ServerKind.Plugin -> ProviderWords(name, pluginAbout.orEmpty(), r.getString(R.string.provider_add, name), r.getString(R.string.profile_kind_plugin_no_user), account)
+        is ServerKind.Plugin -> ProviderWords(name, pluginAbout.orEmpty(), r.getString(R.string.provider_add, embedded), r.getString(R.string.profile_kind_plugin_no_user), account)
     }
 }
 
@@ -141,7 +143,7 @@ class Say(private val r: Resources) {
     val autoplay: String = r.getString(R.string.queue_autoplay)
     val queue: String = r.getString(R.string.queue)
     /** Where what plays next comes from: its album. */
-    fun queueFrom(album: String): String = r.getString(R.string.queue_from, album)
+    fun queueFrom(album: String): String = r.getString(R.string.queue_from, album.isolatedName())
     val lyrics: String = r.getString(R.string.lyrics)
     val jamPausedHere: String = r.getString(R.string.jam_paused_here)
     val favourite: String = r.getString(R.string.favourite)
@@ -149,7 +151,7 @@ class Say(private val r: Resources) {
     val removeFromFavourites: String = r.getString(R.string.remove_from_favourites)
     val remove: String = r.getString(R.string.remove)
     val undo: String = r.getString(R.string.undo)
-    fun queueRemoved(title: String): String = r.getString(R.string.queue_removed, title)
+    fun queueRemoved(title: String): String = r.getString(R.string.queue_removed, title.isolatedName())
     fun queueCleared(n: Int): String = r.getQuantityString(R.plurals.queue_cleared, n, n)
     val queuePrevious: String = r.getString(R.string.queue_previous)
     val queueRestore: String = r.getString(R.string.queue_restore)
@@ -239,7 +241,7 @@ class Say(private val r: Resources) {
     /** Who left the queue the Home page offers. */
     fun continueFrom(by: dev.nori.music.ffi.library.QueueBy): String = when (by) {
         is dev.nori.music.ffi.library.QueueBy.Nori -> r.getString(R.string.continue_from_nori)
-        is dev.nori.music.ffi.library.QueueBy.App -> r.getString(R.string.continue_from_app, by.name)
+        is dev.nori.music.ffi.library.QueueBy.App -> r.getString(R.string.continue_from_app, by.name.isolatedName())
     }
     val homeRowsTitle: String = r.getString(R.string.settings_home_rows)
     val recentlyAdded: String = r.getString(R.string.library_recently_added)
@@ -493,7 +495,7 @@ class Say(private val r: Resources) {
     val saveAsProfile: String = r.getString(R.string.save_as_profile)
     val noSavedProfiles: String = r.getString(R.string.no_saved_profiles)
     val replace: String = r.getString(R.string.replace)
-    fun replaceQuestion(name: String): String = r.getString(R.string.replace_question, name)
+    fun replaceQuestion(name: String): String = r.getString(R.string.replace_question, name.isolatedName())
     /** Deleting a profile some devices are chosen for: which, and what they get instead. */
     fun profileDeleteDevices(devices: List<String>): String = r.getString(R.string.profile_delete_devices, devices.joinToString(", "))
     val soundProfileNotSaved: String = r.getString(R.string.sound_profile_not_saved)
@@ -541,7 +543,7 @@ class Say(private val r: Resources) {
     /** A word by its resource id. */
     fun word(id: Int): String = r.getString(id)
     val account: String get() = r.getString(R.string.account)
-    fun signedInAs(name: String): String = r.getString(R.string.signed_in_as, name)
+    fun signedInAs(name: String): String = r.getString(R.string.signed_in_as, name.isolatedName())
     val signOut: String get() = r.getString(R.string.sign_out)
     val signedIn: String get() = r.getString(R.string.signed_in)
     /** What a group of those an account may act as is called. */
@@ -550,8 +552,8 @@ class Say(private val r: Resources) {
     }
     /** A profile whose server refuses its login. */
     val signedOut: String get() = r.getString(R.string.signed_out)
-    fun signInTo(name: String): String = r.getString(R.string.provider_offer_title, name)
-    fun signedYouOut(name: String): String = r.getString(R.string.provider_signed_out_again, name)
+    fun signInTo(name: String): String = r.getString(R.string.provider_offer_title, name.isolatedName())
+    fun signedYouOut(name: String): String = r.getString(R.string.provider_signed_out_again, name.isolatedName())
     val signInAction: String get() = r.getString(R.string.sign_in_action)
     val signingIn: String get() = r.getString(R.string.signing_in)
     val tryAgain: String get() = r.getString(R.string.try_again)
@@ -647,11 +649,11 @@ class Say(private val r: Resources) {
 
     /** An asset's line on its plugin's page. */
     fun pluginAsset(a: dev.nori.music.ffi.plugins.AssetLine): String = when (val st = a.state) {
-        is dev.nori.music.ffi.plugins.AssetState.Missing -> r.getString(R.string.plugins_asset_missing, a.name, size(a.size))
-        is dev.nori.music.ffi.plugins.AssetState.WaitingForWifi -> r.getString(R.string.plugins_asset_waiting, a.name)
-        is dev.nori.music.ffi.plugins.AssetState.Fetching -> r.getString(R.string.plugins_asset_fetching, a.name, if (st.total > 0uL) (st.done * 100uL / st.total).toInt() else 0)
-        is dev.nori.music.ffi.plugins.AssetState.Ready -> r.getString(R.string.plugins_asset_ready, a.name)
-        is dev.nori.music.ffi.plugins.AssetState.Failed -> r.getString(R.string.plugins_asset_failed, a.name)
+        is dev.nori.music.ffi.plugins.AssetState.Missing -> r.getString(R.string.plugins_asset_missing, a.name.isolatedName(), size(a.size))
+        is dev.nori.music.ffi.plugins.AssetState.WaitingForWifi -> r.getString(R.string.plugins_asset_waiting, a.name.isolatedName())
+        is dev.nori.music.ffi.plugins.AssetState.Fetching -> r.getString(R.string.plugins_asset_fetching, a.name.isolatedName(), if (st.total > 0uL) (st.done * 100uL / st.total).toInt() else 0)
+        is dev.nori.music.ffi.plugins.AssetState.Ready -> r.getString(R.string.plugins_asset_ready, a.name.isolatedName())
+        is dev.nori.music.ffi.plugins.AssetState.Failed -> r.getString(R.string.plugins_asset_failed, a.name.isolatedName())
     }
     val pluginAssetsOnMobile: String get() = r.getString(R.string.plugins_assets_on_mobile)
     val pluginsGet: String get() = r.getString(R.string.plugins_get)
@@ -664,13 +666,13 @@ class Say(private val r: Resources) {
     fun pluginUpdateLine(from: String, to: String): String = r.getString(R.string.plugins_update_line, from, to)
     fun pluginRepoCount(n: Int): String = r.getQuantityString(R.plurals.plugins_repo_count, n, n)
     val pluginsAsking: String get() = r.getString(R.string.plugins_asking)
-    fun pluginOfferLine(version: String, repo: String): String = r.getString(R.string.plugins_offer_line, version, repo)
+    fun pluginOfferLine(version: String, repo: String): String = r.getString(R.string.plugins_offer_line, version, repo.isolatedName())
     val pluginInstalling: String get() = r.getString(R.string.plugins_installing)
     val pluginDownloadTitle: String get() = r.getString(R.string.plugins_download_title)
     val pluginDownloadWarning: String get() = r.getString(R.string.plugins_download_warning)
     val restorePlugins: String get() = r.getString(R.string.settings_restore_plugins)
     val pluginInstall: String get() = r.getString(R.string.plugins_install)
-    fun allowAnyHostTitle(name: String): String = r.getString(R.string.plugins_any_host_title, name)
+    fun allowAnyHostTitle(name: String): String = r.getString(R.string.plugins_any_host_title, name.isolatedName())
     val anyHostReach: String get() = r.getString(R.string.plugins_any_host_text)
     val allowAnyHost: String get() = r.getString(R.string.plugins_allow_any_host)
     val allow: String get() = r.getString(R.string.update_allow)
@@ -688,12 +690,12 @@ class Say(private val r: Resources) {
     val pluginRepoWarning: String get() = r.getString(R.string.plugins_repo_warning)
     val pluginMayTitle: String get() = r.getString(R.string.plugins_may)
     val notSet: String get() = r.getString(R.string.plugins_not_set)
-    fun pluginRemoveTitle(name: String): String = r.getString(R.string.plugins_remove_title, name)
+    fun pluginRemoveTitle(name: String): String = r.getString(R.string.plugins_remove_title, name.isolatedName())
     val pluginRemoveText: String get() = r.getString(R.string.plugins_remove_text)
-    fun pluginLevel(label: String, value: String): String = r.getString(R.string.plugins_level, label, value)
+    fun pluginLevel(label: String, value: String): String = r.getString(R.string.plugins_level, label.isolatedName(), value.isolatedName())
     fun pluginUnit(value: String, unit: String): String = r.getString(R.string.plugins_unit, value, unit)
-    fun pluginSection(plugin: String, section: String): String = r.getString(R.string.plugins_section, plugin, section)
-    fun pluginUpdated(name: String, to: String): String = r.getString(R.string.plugins_updated, name, to)
+    fun pluginSection(plugin: String, section: String): String = r.getString(R.string.plugins_section, plugin.isolatedName(), section.isolatedName())
+    fun pluginUpdated(name: String, to: String): String = r.getString(R.string.plugins_updated, name.isolatedName(), to)
     /** Plugins whose updates wait for the user, by [names]. */
     fun pluginsWaiting(names: List<String>): String = r.getString(R.string.plugins_waiting, names.joinToString(", "))
     val pluginVersions: String get() = r.getString(R.string.plugins_versions)
@@ -764,10 +766,10 @@ class Say(private val r: Resources) {
     )
 
     fun profileWaitAction(name: String, wait: dev.nori.music.ffi.ProfileWait): String? = when (wait) {
-        dev.nori.music.ffi.ProfileWait.INSTALL -> r.getString(R.string.profile_wait_install, name)
-        dev.nori.music.ffi.ProfileWait.TURN_ON -> r.getString(R.string.profile_wait_turn_on, name)
+        dev.nori.music.ffi.ProfileWait.INSTALL -> r.getString(R.string.profile_wait_install, name.isolatedName())
+        dev.nori.music.ffi.ProfileWait.TURN_ON -> r.getString(R.string.profile_wait_turn_on, name.isolatedName())
         dev.nori.music.ffi.ProfileWait.PLUGINS_ON -> r.getString(R.string.profile_wait_plugins_on)
-        dev.nori.music.ffi.ProfileWait.UPDATE_BY_USER -> r.getString(R.string.profile_wait_update, name)
+        dev.nori.music.ffi.ProfileWait.UPDATE_BY_USER -> r.getString(R.string.profile_wait_update, name.isolatedName())
         dev.nori.music.ffi.ProfileWait.UPDATE, dev.nori.music.ffi.ProfileWait.NO_PLUGINS -> null
     }
     val addProfile: String get() = r.getString(R.string.settings_add_server)
@@ -802,7 +804,7 @@ class Say(private val r: Resources) {
     )
     val manageProfiles: String get() = r.getString(R.string.manage_profiles)
     val inUse: String get() = r.getString(R.string.profile_in_use)
-    fun removeProfileTitle(name: String): String = r.getString(R.string.remove_profile_title, name)
+    fun removeProfileTitle(name: String): String = r.getString(R.string.remove_profile_title, name.isolatedName())
     val removeProfileText: String get() = r.getString(R.string.remove_profile_text)
     /** What removing a group takes with it, and that its profiles stay. */
     val removeGroupText: String get() = r.getString(R.string.remove_group_text)
@@ -968,7 +970,7 @@ class Say(private val r: Resources) {
     val addProfiles: String get() = r.getString(R.string.group_add_profiles)
     val groupNoLibrary: String get() = r.getString(R.string.group_no_library)
     /** Which library the new playback provider should play for. */
-    fun pairTitle(name: String): String = r.getString(R.string.pair_title, name)
+    fun pairTitle(name: String): String = r.getString(R.string.pair_title, name.isolatedName())
     val pairNoLibrary: String get() = r.getString(R.string.pair_no_library)
     val pairOpen: String get() = r.getString(R.string.pair_open)
     val sourceBadgesDetail: String = r.getString(R.string.source_badges_detail)
@@ -1100,8 +1102,14 @@ class Say(private val r: Resources) {
         if (s.channelCount > 0u) "${s.channelCount} ch" else null,
     )
 
+    /** Keep the raw filter label for selection and isolate its source only when drawn. */
+    fun filterLabel(label: String): String {
+        val at = label.lastIndexOf(" · ")
+        return if (at < 0) label else "${label.substring(0, at).isolatedName()} · ${label.substring(at + 3).isolatedName()}"
+    }
+
     /** A song's second line where it is shown on its own (its menu's head): "Artist · Album". */
-    fun songLine(artist: String, album: String): String = if (album.isEmpty()) artist else "$artist · $album"
+    fun songLine(artist: String, album: String): String = if (album.isEmpty()) artist else "${artist.isolatedName()} · ${album.isolatedName()}"
 
     /** Everything the server said about one file, in the order the details sheet shows it, blanks left out. */
     fun trackInfo(s: Song, recording: dev.nori.music.ffi.RecordingInfo? = null): List<Pair<String, String>> {
@@ -1151,7 +1159,7 @@ class Say(private val r: Resources) {
     fun discHeading(d: DiscGroup): String = when {
         !d.headed -> ""
         d.title.isEmpty() -> r.getString(R.string.disc_heading, d.disc.toInt())
-        else -> r.getString(R.string.disc_heading_titled, d.disc.toInt(), d.title)
+        else -> r.getString(R.string.disc_heading_titled, d.disc.toInt(), d.title.isolatedName())
     }
 
     // ---- the player ----
@@ -1202,7 +1210,7 @@ class Say(private val r: Resources) {
 
     /** Where lyrics came from and how finely they are timed: "From LRCLIB · timed line by line". */
     fun lyricsSource(o: LyricsOrigin, synced: Boolean, wordTimed: Boolean, pluginNames: Map<String, String>): String = r.getString(
-        R.string.lyrics_source, lyricsOrigin(o, pluginNames),
+        R.string.lyrics_source, lyricsOrigin(o, pluginNames).isolatedName(),
         r.getString(if (!synced) R.string.lyrics_not_timed else if (wordTimed) R.string.lyrics_timed_words else R.string.lyrics_timed_lines),
     )
 
@@ -1248,7 +1256,7 @@ class Say(private val r: Resources) {
         SongAction.StopDownload -> stopDownload
         SongAction.Download -> menuDownload
         is SongAction.GoToAlbum -> menuGoToAlbum
-        is SongAction.GoToArtist -> if (a.named) r.getString(R.string.menu_go_to_named, a.name) else menuGoToArtist
+        is SongAction.GoToArtist -> if (a.named) r.getString(R.string.menu_go_to_named, a.name.isolatedName()) else menuGoToArtist
         SongAction.AddToLibrary -> r.getString(R.string.menu_add_to_library)
         SongAction.Lyrics -> menuLyricsTiming
         SongAction.SleepTimer -> menuSleepTimer
@@ -1556,10 +1564,10 @@ class Say(private val r: Resources) {
         outputKind(port)?.let { r.getString(R.string.output_named, it, outputName(port, name)) } ?: outputName(port, name)
 
     /** What the player's output button says to a screen reader. */
-    fun outputDescription(port: OutputPort, name: String?): String = r.getString(R.string.output_description, outputLabel(port, name))
+    fun outputDescription(port: OutputPort, name: String?): String = r.getString(R.string.output_description, outputLabel(port, name).isolatedName())
 
     /** What the output button says while device [name] plays: "Playing on S22". */
-    fun devicePlayingOn(name: String): String = r.getString(R.string.devices_playing_on, name)
+    fun devicePlayingOn(name: String): String = r.getString(R.string.devices_playing_on, name.isolatedName())
     fun noise(n: dev.nori.music.ffi.plugins.Noise): String = r.getString(
         when (n) {
             dev.nori.music.ffi.plugins.Noise.OFF -> R.string.device_noise_off
@@ -1576,7 +1584,7 @@ class Say(private val r: Resources) {
             b.case?.let { r.getString(R.string.device_battery_case, it.toInt()) },
         ).joinToString(" · ")
     /** An output's name with its battery: "WH-1000XM5 · 80%". */
-    fun withLevel(name: String, level: UByte): String = r.getString(R.string.device_with_level, name, level.toInt())
+    fun withLevel(name: String, level: UByte): String = r.getString(R.string.device_with_level, name.isolatedName(), level.toInt())
     val allowBluetooth: String get() = r.getString(R.string.plugins_allow_bluetooth)
     val allowUsb: String get() = r.getString(R.string.plugins_allow_usb)
 
@@ -1598,7 +1606,7 @@ class Say(private val r: Resources) {
     val syncPair: String get() = r.getString(R.string.sync_pair)
     val syncReset: String get() = r.getString(R.string.sync_reset)
     val syncResetTitle: String get() = r.getString(R.string.sync_reset_title)
-    fun syncRemoveTitle(name: String): String = r.getString(R.string.sync_remove_title, name)
+    fun syncRemoveTitle(name: String): String = r.getString(R.string.sync_remove_title, name.isolatedName())
     /** With an auth key held ([authKey]), a lost device could still get in with it. */
     fun syncRemoveNote(authKey: Boolean): String = r.getString(if (authKey) R.string.sync_remove_note_auth_key else R.string.sync_remove_note)
     val syncRenameNote: String get() = r.getString(R.string.sync_rename_note)
@@ -1640,18 +1648,18 @@ class Say(private val r: Resources) {
     val syncSectionNearby: String get() = r.getString(R.string.sync_section_nearby)
     val syncStarting: String get() = r.getString(R.string.sync_starting)
     val syncConfirmWords: String get() = r.getString(R.string.sync_confirm_words)
-    fun syncMergeGroupsTitle(name: String): String = r.getString(R.string.sync_merge_groups_title, name)
+    fun syncMergeGroupsTitle(name: String): String = r.getString(R.string.sync_merge_groups_title, name.isolatedName())
     val syncMergingGroups: String get() = r.getString(R.string.sync_merging_groups)
     val syncMergeGroupsDetail: String get() = r.getString(R.string.sync_merge_groups_detail)
-    fun syncJoinTitle(name: String): String = r.getString(R.string.sync_join_title, name)
+    fun syncJoinTitle(name: String): String = r.getString(R.string.sync_join_title, name.isolatedName())
     val syncJoinAction: String get() = r.getString(R.string.sync_join_action)
-    fun syncWaitingFor(name: String): String = r.getString(R.string.sync_waiting_for, name)
+    fun syncWaitingFor(name: String): String = r.getString(R.string.sync_waiting_for, name.isolatedName())
     val syncPairAction: String get() = r.getString(R.string.sync_pair_action)
     val syncProfile: String get() = r.getString(R.string.sync_profile)
     val syncProfileOffText: String get() = r.getString(R.string.sync_profile_off_text)
     val syncProfileOffRemove: String get() = r.getString(R.string.sync_profile_off_remove)
     val syncProfileOffKeep: String get() = r.getString(R.string.sync_profile_off_keep)
-    fun syncProfileOffTitle(name: String): String = r.getString(R.string.sync_profile_off_title, name)
+    fun syncProfileOffTitle(name: String): String = r.getString(R.string.sync_profile_off_title, name.isolatedName())
     val syncAddressTitle: String get() = r.getString(R.string.sync_address_title)
     val syncAddressText: String get() = r.getString(R.string.sync_address_text)
     val syncAddressAll: String get() = r.getString(R.string.sync_address_all)
@@ -1662,10 +1670,10 @@ class Say(private val r: Resources) {
     val syncKeepBoth: String get() = r.getString(R.string.sync_keep_both)
 
     /** "Give MacBook your sign-ins for 3 profiles?" */
-    fun syncConfirmTitle(name: String, profiles: Int): String = r.getQuantityString(R.plurals.sync_confirm_title, profiles, name, profiles)
+    fun syncConfirmTitle(name: String, profiles: Int): String = r.getQuantityString(R.plurals.sync_confirm_title, profiles, name.isolatedName(), profiles)
 
     /** "MacBook will stop syncing with its 1 other device." */
-    fun syncConfirmLeaves(name: String, others: Int): String = r.getQuantityString(R.plurals.sync_confirm_leaves, others, name, others)
+    fun syncConfirmLeaves(name: String, others: Int): String = r.getQuantityString(R.plurals.sync_confirm_leaves, others, name.isolatedName(), others)
 
     /** Reset pairing's confirmation: the others stop syncing with this device. */
     val syncResetText: String get() = r.getString(R.string.sync_reset_text)
@@ -1722,15 +1730,15 @@ class Say(private val r: Resources) {
 
     /** What happened in the group, as the app's notice. */
     fun syncEvent(e: dev.nori.music.ffi.sync.SyncEvent): String = when (e) {
-        is dev.nori.music.ffi.sync.SyncEvent.NewDevice -> r.getString(R.string.sync_new_device, e.name)
-        is dev.nori.music.ffi.sync.SyncEvent.DeviceLeft -> r.getString(R.string.sync_device_left, e.name)
-        is dev.nori.music.ffi.sync.SyncEvent.Unpaired -> r.getString(R.string.sync_unpaired, e.name)
+        is dev.nori.music.ffi.sync.SyncEvent.NewDevice -> r.getString(R.string.sync_new_device, e.name.isolatedName())
+        is dev.nori.music.ffi.sync.SyncEvent.DeviceLeft -> r.getString(R.string.sync_device_left, e.name.isolatedName())
+        is dev.nori.music.ffi.sync.SyncEvent.Unpaired -> r.getString(R.string.sync_unpaired, e.name.isolatedName())
         dev.nori.music.ffi.sync.SyncEvent.UpdateThis -> r.getString(R.string.sync_update_this)
-        is dev.nori.music.ffi.sync.SyncEvent.UpdateOther -> r.getString(R.string.sync_update_other, e.name)
+        is dev.nori.music.ffi.sync.SyncEvent.UpdateOther -> r.getString(R.string.sync_update_other, e.name.isolatedName())
         is dev.nori.music.ffi.sync.SyncEvent.Refused -> syncRefusal(e.reason)
-        is dev.nori.music.ffi.sync.SyncEvent.Conflict -> r.getString(R.string.sync_conflict, e.profile, e.other, e.kept)
-        is dev.nori.music.ffi.sync.SyncEvent.RemovedWhileChanged -> r.getString(R.string.sync_removed_while_changed, e.profile, e.removed, e.changed)
-        is dev.nori.music.ffi.sync.SyncEvent.CertificateDropped -> r.getString(R.string.sync_certificate_dropped, e.profile)
+        is dev.nori.music.ffi.sync.SyncEvent.Conflict -> r.getString(R.string.sync_conflict, e.profile.isolatedName(), e.other.isolatedName(), e.kept.isolatedName())
+        is dev.nori.music.ffi.sync.SyncEvent.RemovedWhileChanged -> r.getString(R.string.sync_removed_while_changed, e.profile.isolatedName(), e.removed.isolatedName(), e.changed.isolatedName())
+        is dev.nori.music.ffi.sync.SyncEvent.CertificateDropped -> r.getString(R.string.sync_certificate_dropped, e.profile.isolatedName())
         dev.nori.music.ffi.sync.SyncEvent.CopyTooLarge -> r.getString(R.string.sync_copy_too_large)
     }
 
@@ -1743,7 +1751,7 @@ class Say(private val r: Resources) {
 
     /** A sign-in to another account than the one profile sync holds, which [name] is (null when unknown). */
     fun syncOtherAccount(name: String?): String =
-        if (name == null) r.getString(R.string.sync_other_account_unnamed) else r.getString(R.string.sync_other_account, name)
+        if (name == null) r.getString(R.string.sync_other_account_unnamed) else r.getString(R.string.sync_other_account, name.isolatedName())
 
     /** A time of day in Unix ms, as the phone shows times. */
     private fun clock(unixMs: Long): String = java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT)
@@ -1764,12 +1772,12 @@ class Say(private val r: Resources) {
             "earbud" -> r.getString(R.string.autoeq_earbud)
             else -> e.form
         }
-        return listOf(e.source, form, e.target).filter { it.isNotEmpty() }.joinToString(" · ")
+        return listOf(e.source, form, e.target).filter { it.isNotEmpty() }.joinToString(" · ") { it.isolatedName() }
     }
 
     // ---- confirmations ----
 
-    fun addedToPlaylist(name: String): String = r.getString(R.string.said_added_to_playlist, name)
+    fun addedToPlaylist(name: String): String = r.getString(R.string.said_added_to_playlist, name.isolatedName())
     val sync: String = r.getString(R.string.sync)
     val syncing: String = r.getString(R.string.said_syncing)
     val syncUnreadable: String = r.getString(R.string.said_sync_unreadable)
@@ -1779,10 +1787,10 @@ class Say(private val r: Resources) {
         r.getString(R.string.said_synced_removed, removed).takeIf { removed > 0 },
     ).joinToString(" · ").ifEmpty { r.getString(R.string.said_in_sync) }
     /** A playlist of source [source], which takes only that source's songs. */
-    fun takesOnlyItsSongs(name: String, source: String): String = r.getString(R.string.said_takes_only_its_songs, name, source)
+    fun takesOnlyItsSongs(name: String, source: String): String = r.getString(R.string.said_takes_only_its_songs, name.isolatedName(), source.isolatedName())
     /** A playlist offered for songs of another source: it takes only [source]'s. */
     fun onlySongsFrom(source: String): String = r.getString(R.string.only_songs_from, source)
-    fun playlistCreated(name: String): String = r.getString(R.string.said_playlist_created, name)
+    fun playlistCreated(name: String): String = r.getString(R.string.said_playlist_created, name.isolatedName())
     val playingNext: String get() = r.getString(R.string.said_playing_next)
     val addedToQueue: String get() = r.getString(R.string.said_added_to_queue)
     fun jamJoin(result: JamJoin): String? = when (result) {
@@ -1800,7 +1808,7 @@ class Say(private val r: Resources) {
         else -> r.getString(if (joining) R.string.jam_join_failed else R.string.jam_failed)
     }
 
-    fun jamAsked(title: String): String = r.getString(R.string.jam_asked, title)
+    fun jamAsked(title: String): String = r.getString(R.string.jam_asked, title.isolatedName())
     fun jamCall(call: dev.nori.music.ffi.JamCall): String = dev.nori.music.remote.jamCallWords(r, call)
     val homeClosedToGuests: String get() = r.getString(R.string.home_closed_to_guests)
     val homeOfflineOff: String get() = r.getString(R.string.home_offline_off)
@@ -1828,7 +1836,7 @@ class Say(private val r: Resources) {
         }
         return r.getString(R.string.repair_lost, done, lost)
     }
-    fun jamEnded(host: String?): String = host?.let { r.getString(R.string.jam_ended_by, it) } ?: r.getString(R.string.jam_ended)
+    fun jamEnded(host: String?): String = host?.let { r.getString(R.string.jam_ended_by, it.isolatedName()) } ?: r.getString(R.string.jam_ended)
     val backInMixes: String get() = r.getString(R.string.said_back_in_mixes)
     val excludedFromMixes: String get() = r.getString(R.string.said_excluded_from_mixes)
     val serverDownloading: String get() = r.getString(R.string.said_server_downloading)
@@ -1877,9 +1885,9 @@ class Say(private val r: Resources) {
     val analysisOfferCharging: String = r.getString(R.string.analysis_offer_charging)
     val analysisOfferYes: String = r.getString(R.string.analysis_offer_yes)
     val analysisOfferNo: String = r.getString(R.string.analysis_offer_no)
-    fun autoeqApplied(name: String): String = r.getString(R.string.autoeq_applied, name)
-    fun deleteNamed(name: String): String = r.getString(R.string.delete_named, name)
-    fun deleteQuestion(name: String): String = r.getString(R.string.delete_question, name)
+    fun autoeqApplied(name: String): String = r.getString(R.string.autoeq_applied, name.isolatedName())
+    fun deleteNamed(name: String): String = r.getString(R.string.delete_named, name.isolatedName())
+    fun deleteQuestion(name: String): String = r.getString(R.string.delete_question, name.isolatedName())
     val cannotBeUndone: String get() = r.getString(R.string.cannot_be_undone)
 
     /** Stopping every download: its title, and what it does to [unfinished] songs. */
@@ -1922,8 +1930,8 @@ class Say(private val r: Resources) {
     val shareLinkButton: String get() = r.getString(R.string.share_link_button)
     val openInNori: String get() = r.getString(R.string.share_in_nori)
     /** A nori link opened to what this library does not hold; [sharedInBrowser] when its public link opened instead. */
-    fun sharedElsewhere(name: String): String = r.getString(R.string.shared_elsewhere, name)
-    fun sharedInBrowser(name: String): String = r.getString(R.string.shared_in_browser, name)
+    fun sharedElsewhere(name: String): String = r.getString(R.string.shared_elsewhere, name.isolatedName())
+    fun sharedInBrowser(name: String): String = r.getString(R.string.shared_in_browser, name.isolatedName())
     fun removeDownloadsTitle(n: Int): String = r.getQuantityString(R.plurals.remove_downloads_title, n, n)
     fun removeDownloadsText(n: Int): String = r.getQuantityString(R.plurals.remove_downloads_text, n, n)
 
@@ -2068,7 +2076,7 @@ class Say(private val r: Resources) {
     // Home: the Continue card and the mix cards.
     val continueLabel: String = r.getString(R.string.continue_label)
     val resume: String = r.getString(R.string.resume)
-    fun offerPlace(artist: String, at: Int, of: Int): String = r.getString(R.string.offer_place, artist, at, of)
+    fun offerPlace(artist: String, at: Int, of: Int): String = r.getString(R.string.offer_place, artist.isolatedName(), at, of)
 
     companion object {
         /** Counts up to this are made once and kept. */

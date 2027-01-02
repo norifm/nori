@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
 import dev.nori.music.SafeHandler
+import dev.nori.music.text.isolatedName
 import dev.nori.music.Nori
 import dev.nori.music.app.R
 import dev.nori.music.app.widget.Widgets.tint
@@ -262,7 +263,7 @@ internal object LyricsLine {
             if (short) v.setViewPadding(R.id.widget_open, (16 * density).toInt(), (10 * density).toInt(), (16 * density).toInt(), (10 * density).toInt())
             val thumb = Widgets.px(context, 30f)
             v.setImageViewBitmap(R.id.widget_cover, Painter.cover(context, Widgets.picture(context, p.cover, thumb), thumb, thumb, 6 * density, look))
-            v.setTextViewText(R.id.widget_title, listOfNotNull(p.title, p.artist?.takeIf { it.isNotEmpty() }).joinToString(" · ").ifEmpty { dev.nori.music.Nori.get(context).language.words.getString(R.string.lyrics) })
+            v.setTextViewText(R.id.widget_title, listOfNotNull(p.title, p.artist?.takeIf { it.isNotEmpty() }).joinToString(" · ") { it.isolatedName() }.ifEmpty { dev.nori.music.Nori.get(context).language.words.getString(R.string.lyrics) })
             v.setTextColor(R.id.widget_title, look[CoverLook.ON_VARIANT])
             val w = write(context, v, look)
             v.setOnClickPendingIntent(R.id.widget_open, Widgets.open(context, if (p.song == null) null else "lyrics"))

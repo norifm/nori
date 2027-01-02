@@ -14,7 +14,7 @@
   import { sync } from "../state/sync.svelte";
   import type { Profile, Scrobbling, ScrobblerKindForm } from "../state/types";
   import { ui } from "../state/ui.svelte";
-  import { W } from "../words";
+  import { isolate, W } from "../words";
   import AddScrobbler from "./AddScrobbler.svelte";
   import QuickConnect from "./QuickConnect.svelte";
   import Icon from "./Icon.svelte";
@@ -187,7 +187,7 @@
       {/if}
       {#each s.list as a (a.id)}
         <label class="group-row" data-scrobbler={a.id}>
-          <span class="words"><span>{W.scrobbler(a.kind)}</span><span class="sub">{[a.user, a.host].filter(Boolean).join(" · ")}</span></span>
+          <span class="words"><span>{W.scrobbler(a.kind)}</span><span class="sub">{[a.user, a.host].filter(Boolean).map(isolate).join(" · ")}</span></span>
           <input type="checkbox" class="switch" aria-label={W.scrobbler(a.kind)} checked={a.on} onchange={(e) => void change(ask("scrobbler_switch", id, a.id, e.currentTarget.checked))} />
           <button class="glyph" aria-label={W.more} data-hint onclick={(e) => ui.drop(e, [{ label: W.remove, run: () => change(ask("scrobbler_remove", id, a.id)) }])}><Icon name="more-horiz" /></button>
         </label>

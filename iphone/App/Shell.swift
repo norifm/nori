@@ -778,7 +778,7 @@ struct MiniPlayer: View {
         /// Who it is by; of a station, what is on.
         private var line: String {
             guard song.station else { return song.subtitle }
-            let on = [song.subtitle, song.album].filter { !$0.isEmpty }.joined(separator: " · ")
+            let on = [song.subtitle, song.album].displayLine
             return on.isEmpty ? L("Radio") : on
         }
     }

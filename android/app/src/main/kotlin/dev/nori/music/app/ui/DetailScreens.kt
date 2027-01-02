@@ -1,6 +1,7 @@
 package dev.nori.music.app.ui
 
 import dev.nori.music.data.key
+import dev.nori.music.text.isolatedName
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.text.withStyle
@@ -244,7 +245,11 @@ private fun LazyItemScope.late(arrival: State<Float>): Modifier =
     itemMotion().arriving(arrival)
 
 /** The second line of a song on its artist's page: "Album · 1979", the artist being the page's. */
-private fun albumYear(song: Song): String = listOfNotNull(song.album.takeIf { it.isNotEmpty() }, song.year.takeIf { it > 0u }).joinToString(" · ")
+private fun albumYear(song: Song): String = when {
+    song.year == 0u -> song.album
+    song.album.isEmpty() -> song.year.toString()
+    else -> "${song.album.isolatedName()} · ${song.year}"
+}
 
 /** An artist's releases by kind, as the core grouped them when the artist was read (`pages::release_groups`). */
 private class Releases(val kind: dev.nori.music.ffi.library.ReleaseKind, val title: String, val albums: List<Album>)

@@ -23,6 +23,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nori.music.app.vm.SettingsViewModel
+import dev.nori.music.text.isolatedName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import dev.nori.music.ffi.ScrobblerAsk
@@ -66,7 +67,7 @@ fun ScrobblingPart(vm: SettingsViewModel, profile: SavedServer) {
             val host = a.url.takeIf { it.isNotBlank() }?.let { android.net.Uri.parse(it.trim()).host ?: it.trim() }
             GroupRow(
                 say.scrobbler(a.kind), { vm.putScrobbler(profile, a.copy(on = !a.on)) }, Modifier.testTag("scrobbler-${a.id}"),
-                subtitle = listOfNotNull(a.user.ifBlank { null }, host).joinToString(" · "),
+                subtitle = listOfNotNull(a.user.ifBlank { null }, host).joinToString(" · ") { it.isolatedName() },
             ) {
                 Spacer(Modifier.width(12.dp))
                 NoriSwitch(a.on, { on -> vm.putScrobbler(profile, a.copy(on = on)) })

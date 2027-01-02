@@ -128,6 +128,7 @@
     color: color-mix(in srgb, var(--ink) 65%, transparent);
   }
   .title {
+    unicode-bidi: plaintext;
     padding-right: 16px;
     margin-top: 6px;
     font: 600 21px/24px var(--display);

@@ -359,6 +359,7 @@
     color: color-mix(in srgb, var(--ink) 65%, transparent);
   }
   .top .title {
+    unicode-bidi: plaintext;
     --descent: 0.035em;
     margin-top: 3px;
     font: 600 26px/1.25 var(--display);

@@ -3,7 +3,7 @@ import Foundation
 /// Additional words for the iPhone app, extending `Say.swift`.
 extension Say {
     /// Who waits for an answer in a jam: "Ana wants to join", "Ana asked for “Song”".
-    static func jamCall(_ c: JamCall) -> String { c.member == nil ? LF("%1$@ asked for “%2$@”", c.name, c.title) : jamKnocking(c.name) }
+    static func jamCall(_ c: JamCall) -> String { c.member == nil ? LF("%1$@ asked for “%2$@”", c.name.isolatedName, c.title.isolatedName) : jamKnocking(c.name) }
 
     /// Why plugins are off at this start: those nori stopped in, or every one.
     static func pluginsStopped(_ names: [String]?) -> String {
@@ -104,7 +104,7 @@ extension Say {
         }
         // A plugin that is gone is named by its id, as on the desktop.
         guard let p = read.plugins[kind] else { return Say.ProviderWords(name: kind, about: "", note: "", add: LF("Add %1$@", kind)) }
-        return Say.ProviderWords(name: p.name, about: p.about, note: "", add: LF("Add %1$@", p.name))
+        return Say.ProviderWords(name: p.name, about: p.about, note: "", add: LF("Add %1$@", p.name.isolatedName))
     }
 
     /// What `kind` is called, a plugin that isn't installed here as another device says (`elsewhere`).
@@ -158,22 +158,22 @@ extension Say {
     /// What the profile in use plays from and waits for.
     static func waits(_ name: String, _ wait: String) -> String {
         switch wait {
-        case "Install": return LF("This profile plays from %1$@, a plugin that isn’t installed.", name)
-        case "Update": return LF("This profile plays from %1$@, a plugin being updated for this version of nori.", name)
-        case "UpdateByUser": return LF("This profile plays from %1$@, a plugin with an update for this version of nori.", name)
-        case "TurnOn": return LF("This profile plays from %1$@, a plugin that’s off.", name)
-        case "PluginsOn": return LF("This profile plays from %1$@, a plugin, and plugins are off.", name)
-        default: return LF("This profile plays from %1$@, a plugin, which can’t run here.", name)
+        case "Install": return LF("This profile plays from %1$@, a plugin that isn’t installed.", name.isolatedName)
+        case "Update": return LF("This profile plays from %1$@, a plugin being updated for this version of nori.", name.isolatedName)
+        case "UpdateByUser": return LF("This profile plays from %1$@, a plugin with an update for this version of nori.", name.isolatedName)
+        case "TurnOn": return LF("This profile plays from %1$@, a plugin that’s off.", name.isolatedName)
+        case "PluginsOn": return LF("This profile plays from %1$@, a plugin, and plugins are off.", name.isolatedName)
+        default: return LF("This profile plays from %1$@, a plugin, which can’t run here.", name.isolatedName)
         }
     }
 
     /// The step that opens it; nil where nothing here can.
     static func waitStep(_ name: String, _ wait: String) -> String? {
         switch wait {
-        case "Install": return LF("Install %1$@", name)
-        case "TurnOn": return LF("Turn on %1$@", name)
+        case "Install": return LF("Install %1$@", name.isolatedName)
+        case "TurnOn": return LF("Turn on %1$@", name.isolatedName)
         case "PluginsOn": return L("Turn on plugins")
-        case "UpdateByUser": return LF("Update %1$@", name)
+        case "UpdateByUser": return LF("Update %1$@", name.isolatedName)
         default: return nil
         }
     }
