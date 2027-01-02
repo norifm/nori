@@ -203,7 +203,11 @@ impl Phone {
 
     /// The frames in 16-bit steps.
     fn heard(&self) -> Vec<[f64; 2]> {
-        self.frames(&self.time.device.lock()).iter().map(|h| h.map(|v| v * 32_768.0)).collect()
+        self.heard_from(0)
+    }
+
+    fn heard_from(&self, first: usize) -> Vec<[f64; 2]> {
+        self.frames(&self.time.device.lock())[first..].iter().map(|&[l, r]| [l * 32_768.0, r * 32_768.0]).collect()
     }
 
     /// The place in the song, ms, read now.
@@ -633,9 +637,9 @@ fn coded(song: &[i16]) -> Option<CodedSong> {
     let file: Arc<[u8]> = mp3(song)?.into();
     let p = Phone::with(SPEAKER, vec![file.clone()], Settings::default(), 3, 0);
     p.run(song.len() as u64 / 96 + 1_000);
-    let heard = p.heard();
-    drop(p);
-    Some((file, Arc::new(heard.iter().flatten().map(|v| v.round() as i16).collect())))
+    let air = p.time.device.lock();
+    let samples = p.frames(&air).as_flattened().iter().map(|v| (v * 32_768.0).round() as i16).collect();
+    Some((file, Arc::new(samples)))
 }
 
 #[test]
@@ -1076,11 +1080,13 @@ fn jumps_in_the_last_song_of_the_queue() {
                             p.run(gap);
                         }
                         p.run(3_000);
-                        let heard = p.heard();
+                        // Only the last second before the jump and the following audio are checked.
+                        let heard = p.heard_from(before - RATE as usize);
+                        let before = RATE as usize;
                         let &(song, place) = jumps.last().expect("one");
                         let at = heard.len() - RATE as usize;
                         let on = place_in(&heard, at, &songs[song], 1.0).map(|on| on as i64 / 48 - place * 1_000);
-                        let quiet = silence(&heard[before - RATE as usize..]);
+                        let quiet = silence(&heard);
                         let (low, _) = loudness(&heard[before..], loudness(&heard[before - RATE as usize..before], 1.0).0);
                         let placed = p.placed.lock().len();
                         if quiet > 8 || low < 0.6 || placed > jumps.len() + usize::from(coded) || on.is_none_or(|on| on < 1_400) {

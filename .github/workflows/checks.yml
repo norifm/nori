@@ -93,7 +93,12 @@ jobs:
       matrix:
         # `tests` only names the job. A name of its own shows as its formula whenever the job is skipped.
         include: >-
-          ${{ fromJSON((needs.changes.outputs.tests == '' || contains(needs.changes.outputs.tests, 'package(nori-engine)'))
+          ${{ fromJSON(needs.changes.outputs.tests == ''
+              && '[{"shard": 1, "tests": "engine"},
+                   {"shard": 2, "tests": "binaries, integration"},
+                   {"shard": 3, "tests": "library, doctests"},
+                   {"shard": 4, "tests": "player, AutoMix"}]'
+              || contains(needs.changes.outputs.tests, 'package(nori-engine)')
               && '[{"shard": 1, "tests": "engine"},
                    {"shard": 2, "tests": "binaries, integration, doctests"},
                    {"shard": 3, "tests": "library"}]'
@@ -115,6 +120,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/apt
+        if: matrix.shard != 4
         with:
           parallel: true
           packages: checks
@@ -134,6 +140,7 @@ jobs:
       # The plugin has its own lockfile. Reuse its wasm across workspace lockfile
       # changes. The test host checks Wasmtime compatibility before using compiled copies.
       - id: plugins
+        if: matrix.shard != 4
         background: true
         uses: actions/cache/restore@v6
         with:
@@ -151,7 +158,7 @@ jobs:
             with:
               name: >-
                 ${{ matrix.shard == 3 && 'workspace-lib'
-                    || matrix.shard == 1 && 'workspace-engine'
+                    || (matrix.shard == 1 || matrix.shard == 4) && 'workspace-engine'
                     || 'workspace-test' }}
           - uses: taiki-e/install-action@v2
             with:
@@ -176,6 +183,7 @@ jobs:
           key: tested-rust${{ matrix.shard }}-${{ github.sha }}
           restore-keys: tested-rust${{ matrix.shard }}-
       - wait: plugins
+        if: matrix.shard != 4
       # Build and save exactly the targets nextest lists on each runner.
       - env:
           TESTS: ${{ needs.changes.outputs.tests }}
@@ -194,10 +202,13 @@ jobs:
             TMPDIR=/dev/shm .github/actions/nextest.sh -p nori-testdir
             cargo test "${workspace[@]}" --doc --exclude nori-android --exclude nori-ios
           else
-            # The integration runner also checks examples and docs after nextest.
+            # The bindgen binary changes Cargo's proc macros. Rustdoc reuses the library build.
             if [[ $SHARD == 2 ]]; then
               export NORI_WORKSPACE_CHECKS=docs
               if [[ $SHARDS == 3 ]]; then export NORI_WORKSPACE_CHECKS=examples-and-docs; fi
+              if [[ -z $TESTS ]]; then export NORI_WORKSPACE_CHECKS=examples; fi
+            elif [[ $SHARD == 3 && -z $TESTS ]]; then
+              export NORI_WORKSPACE_CHECKS=docs
             fi
             TMPDIR=/dev/shm .github/actions/nextest.sh "${workspace[@]}" --no-tests=pass ${TESTS:+-E "$TESTS"}
           fi
@@ -206,7 +217,9 @@ jobs:
         with:
           path: ~/tested.json
           key: tested-rust${{ matrix.shard }}-${{ github.sha }}
+      # The audio subset reads the engine archive. Only the engine job publishes it.
       - uses: ./.github/actions/cargo-cache-save
+        if: matrix.shard != 4
         with:
           # Only the integration runner omits targets when given a package filter.
           complete: ${{ matrix.shard != 2 || needs.changes.outputs.tests == '' }}
@@ -216,7 +229,7 @@ jobs:
         with:
           path: target/test-fixtures/ffmpeg
           key: ${{ steps.audio.outputs.cache-primary-key }}
-      - if: needs.changes.outputs.tests == '' && steps.plugins.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
+      - if: matrix.shard != 4 && needs.changes.outputs.tests == '' && steps.plugins.outputs.cache-hit != 'true' && (github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/candidate/'))
         uses: actions/cache/save@v6
         with:
           path: |

@@ -217,15 +217,17 @@ def dependencies_of(users):
 
 
 def workspace_checks(mode, build):
-    """Keep the integration build's dependency features for examples and doctests."""
+    """Reuse the current job's dependencies for examples and doctests."""
     workspace = ["--workspace", "--exclude", "nori-desktop", "--exclude", "nori-desktop-ui", "--exclude", "nori-glsl"]
     # Only nextest uses the RAM disk. Rustdoc may need to execute binaries in its temporary directory.
     env = os.environ.copy()
     env.pop("TMPDIR", None)
-    if mode == "examples-and-docs":
+    if mode in ("examples", "examples-and-docs"):
         # Selecting only examples changes how Cargo builds proc macros and
         # recompiles their users. Keep the exact targets nextest just built.
         subprocess.run(["cargo", "build", *build, "--profile", "test", "--examples"], env=env, check=True)
+        if mode == "examples":
+            return
     elif mode != "docs":
         raise ValueError(f"Unknown workspace checks: {mode}")
     # Cargo skips the mobile cdylib and staticlib, but their feature choices

@@ -18,15 +18,8 @@ targets=()
 case "${NORI_TEST_SHARD:-}" in
   1)
     targets=(--test engine)
-    # Focused runs can omit this runner. Keep pipeline on the integration runner then.
-    if [[ -z ${NORI_FOCUSED:-} ]]; then targets+=(--test pipeline); fi
     ;;
   2)
-    # With pipeline on the engine runner, this job has room for AutoMix.
-    # Only the workspace invocation below should build examples and doctests.
-    if [[ -z ${NORI_FOCUSED:-} ]]; then
-      NORI_WORKSPACE_CHECKS= run_tests --locked -p nori-mix --all-features --lib
-    fi
     # Keep workspace feature resolution, but leave unrelated binaries unlinked.
     # Checks passes exact package names. Release builds have no filter.
     flags=$(jq -r --arg filter "${NORI_FOCUSED:-}" '
@@ -44,8 +37,12 @@ case "${NORI_TEST_SHARD:-}" in
   # --lib overrides test = false on the wasm-only library.
   3)
     targets=(--lib --exclude nori-web)
-    # Focused runs keep all selected library tests here.
-    if [[ -z ${NORI_FOCUSED:-} ]]; then targets+=(--exclude nori-mix); fi
+    if [[ -z ${NORI_FOCUSED:-} ]]; then targets+=(--exclude nori-mix --exclude nori-player); fi
+    ;;
+  4)
+    # Build the player and AutoMix together, without the engine or plugin host.
+    run_tests --locked -p nori-mix -p nori-player --lib --test pipeline --features nori-mix/serde,nori-player/neural-beats
+    exit
     ;;
 esac
 run_tests "$@" "${targets[@]}"

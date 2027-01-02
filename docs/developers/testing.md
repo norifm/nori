@@ -135,12 +135,15 @@ For example, editing `web/compress.sh` runs those checks and the web job. Editin
 Focused runs use the library and integration caches in parallel. They keep workspace doctests,
 skip the engine integration target and limit binary and integration builds to selected targets.
 
-For a full run or a change that reaches `nori-engine`, one runner takes the engine's integration tests,
-another the binaries and the other integration tests, and a third the library tests. On full runs,
-the engine runner also takes the player pipeline and the second runner takes the AutoMix
-library tests (`nori-mix`). The second runner checks doctests and examples once for the workspace.
-When the change selects specific crates, it only links their binary and integration tests.
-Each runner caches the targets it builds and drops incremental compiler data before uploading.
+Full runs split Rust tests across four runners. One runs the engine integration tests.
+A second checks binaries, the remaining integration tests and examples. A third checks
+libraries and doctests together so rustdoc can reuse the library build. A fourth builds
+only the player and AutoMix library tests and the player pipeline. It reads the engine
+archive without uploading another copy.
+
+Focused changes that reach `nori-engine` keep its own runner. The integration runner
+checks the selected binaries and integration tests, examples and doctests. Selected
+library tests stay together.
 
 Master can skip identical test programs that passed on master. PRs can also reuse
 their own results. Manual runs start without test results. Linux jobs share Cargo downloads.

@@ -349,11 +349,14 @@ jobs:
             tests: engine
             cache: workspace-engine
           - shard: 2
-            tests: binaries, integration, doctests
+            tests: binaries, integration
             cache: workspace-test
           - shard: 3
-            tests: library
+            tests: library, doctests
             cache: workspace-lib
+          - shard: 4
+            tests: player, AutoMix
+            cache: workspace-engine
     env:
       RUSTC_WRAPPER: ''
       CARGO_BUILD_JOBS: '4'
@@ -380,8 +383,9 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
           # The plugin host's tests build their fixture plugin (crates/plugins/fixture).
-          rustup target add wasm32-wasip2
+          if [[ ${{ matrix.shard }} != 4 ]]; then rustup target add wasm32-wasip2; fi
       - uses: ./release-tooling/.github/actions/apt
+        if: matrix.shard != 4
         with:
           packages: checks
           parallel: true
@@ -415,6 +419,7 @@ jobs:
           path: target/test-fixtures/ffmpeg
           key: rust-fixtures-${{ steps.producers.outputs.ffmpeg }}-${{ hashFiles('crates/engine/tests/common/mod.rs', 'crates/engine/tests/apart.rs', 'crates/engine/tests/core.rs', 'crates/engine/tests/decoders.rs', 'crates/engine/tests/entered.rs', 'crates/engine/tests/estimated.rs', 'crates/engine/tests/fixtures.rs', 'crates/engine/tests/later.rs', 'crates/engine/tests/mp4.rs', 'crates/engine/tests/paths.rs', 'crates/engine/tests/pushed.rs', 'crates/engine/tests/radio.rs', 'crates/engine/tests/surround.rs', 'crates/engine/tests/transcode.rs') }}
       - uses: actions/cache/restore@v6
+        if: matrix.shard != 4
         with:
           path: |
             ~/.cache/nori-tests/plugin-fixture/wasm
@@ -429,8 +434,7 @@ jobs:
           unset NORI_SUPPORT_URL
           workspace=(--workspace --exclude nori-desktop --exclude nori-desktop-ui --exclude nori-glsl)
           NORI_TEST_SHARD="$SHARD" TMPDIR=/dev/shm release-tooling/.github/actions/nextest.sh --locked "${workspace[@]}" --no-tests=pass
-          if [[ $SHARD == 2 ]]; then
-            # Keep the same features as nextest. Cargo skips the two mobile library types.
+          if [[ $SHARD == 3 ]]; then
             cargo test --locked "${workspace[@]}" --doc
           fi
   release:
