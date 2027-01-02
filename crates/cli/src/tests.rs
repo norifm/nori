@@ -284,6 +284,16 @@ fn window_layout() {
     }
     dump("empty", &s);
     dump("empty-80x24", &draw(&mut a, 80, 24));
+
+    // At 50 columns the old cutoff left just the F of "F player" and hid the way to help.
+    for (width, keys) in [
+        (50, "enter open  m menu  x play  / search  ? keys"),
+        (8, "? keys"),
+        (7, ""),
+        (70, "enter open  m menu  x play  / search  1-9 go  F player  ? keys"),
+    ] {
+        assert_eq!(draw(&mut a, width, 24).lines().last().unwrap().trim(), keys, "{width} columns");
+    }
 }
 
 /// The words of the rows above the repair notice's hairline, without its key, as one line.
