@@ -221,10 +221,6 @@ pub(super) fn glide_ahead(p: &mut TransitionPlan, a: &TrackAnalysis, b: &TrackAn
 
 /// Bars of tempo glide at the end of a DJ mix, at most and at least.
 pub(super) const BEND_BARS: f64 = 8.0;
-/// The most a bend inside the mix moves the outgoing tempo a bar, percent, where a glide before the mix can take its
-/// place, and the gentler rate of that one.
-pub(super) const BEND_PCT_PER_BAR: f64 = 1.3;
-pub(super) const RIDE_PCT_PER_BAR: f64 = 1.0;
 pub(super) const BEND_MIN_BARS: f64 = 2.0;
 /// Tempo gaps under this are left to the ramp after the mix, percent.
 pub(super) const BEND_MIN_PCT: f64 = 0.5;
