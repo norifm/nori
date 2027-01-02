@@ -504,7 +504,7 @@ private fun SheetHandle(state: androidx.compose.material3.SheetState, hair: Colo
 @Composable
 fun SheetTitle(title: String) = androidx.compose.material3.Text(
     title, Modifier.fillMaxWidth().padding(start = Space.gutter, end = Space.gutter, top = 2.dp, bottom = 10.dp),
-    style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+    style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp).atMost(1.5f),
     maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
 )
 

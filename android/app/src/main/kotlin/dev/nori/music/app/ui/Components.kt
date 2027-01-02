@@ -813,11 +813,11 @@ fun CoverCard(
         else Cover(coverUrl, size, cover, radius = Radius.card, mark = mark)
         RemoteLine(
             title, remote && subtitle.isBlank(), color = Color.Unspecified,
-            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium).atMost(1.6f),
             modifier = Modifier.padding(top = 8.dp),
         )
         // A line high even when empty, so a shelf keeps its height while cards scroll in.
-        RemoteLine(subtitle, remote, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5f.sp))
+        RemoteLine(subtitle, remote, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5f.sp).atMost(1.5f))
     }
 }
 
@@ -869,9 +869,9 @@ fun ArtistCard(name: String, subtitle: String, coverUrl: String?, size: Dp, onCl
         // to be as tall as they are.
         RemoteLine(
             name, remote && subtitle.isBlank(), minLines = nameLines, maxLines = nameLines, color = Color.Unspecified,
-            style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center), modifier = Modifier.padding(top = if (nameLines == 1) 8.dp else 7.dp),
+            style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center).atMost(1.5f), modifier = Modifier.padding(top = if (nameLines == 1) 8.dp else 7.dp),
         )
-        RemoteLine(subtitle, remote, MaterialTheme.typography.bodySmall)
+        RemoteLine(subtitle, remote, MaterialTheme.typography.bodySmall.atMost(1.5f))
     }
 }
 

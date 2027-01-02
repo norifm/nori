@@ -207,6 +207,20 @@ val NoriTypography = Typography().run {
 }
 
 /**
+ * This style grown with the system's text size to at most [most] times its own: for words in a place that does not
+ * grow with them (a tile, a pill, the chrome), which at Android's largest text broke or were cut. What scrolls or
+ * wraps takes the reader's whole scale.
+ */
+@Composable
+fun TextStyle.atMost(most: Float): TextStyle {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    if (density.fontScale <= most) return this
+    // In dp, for Android may grow large text by less than small.
+    fun androidx.compose.ui.unit.Density.held(size: androidx.compose.ui.unit.TextUnit) = if (size.isSp) minOf(size.toDp(), (size.value * most).dp).toSp() else size
+    return with(density) { copy(fontSize = held(fontSize), lineHeight = held(lineHeight)) }
+}
+
+/**
  * The colours a page wears, taken from its artwork: its whole [look] as nori-look dressed it (see
  * [Look]), and the wash - the cover blurred and pulled towards the page, drawn stretched over the page so
  * the colours vary the way the artwork's do instead of settling into one average.
@@ -506,7 +520,7 @@ fun SectionHeader(
     ) {
         Text(
             title, Modifier.weight(1f),
-            style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+            style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp).atMost(1.65f),
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         action?.invoke(this)
@@ -524,7 +538,7 @@ fun GroupLabel(text: String, modifier: Modifier = Modifier) {
         // In line with its card's words, which in a sheet start on the gutter.
         if (LocalInSheet.current) modifier.padding(start = Space.gutter, end = Space.gutter, top = 16.dp, bottom = 6.dp)
         else modifier.padding(start = 32.dp, end = 32.dp, top = 22.dp, bottom = 8.dp),
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.06.em),
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.06.em).atMost(1.5f),
         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
     )
 }
@@ -779,7 +793,7 @@ fun LargeTitle(text: String, modifier: Modifier = Modifier, trailing: @Composabl
     ) {
         Text(
             text, Modifier.weight(1f),
-            style = titled(MaterialTheme.typography.headlineMedium.copy(fontSize = 31.sp)),
+            style = titled(MaterialTheme.typography.headlineMedium.copy(fontSize = 31.sp)).atMost(1.5f),
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         trailing?.invoke(this)
@@ -833,7 +847,7 @@ fun PillButton(
             if (icon != null) Icon(icon, null, Modifier.size(18.dp))
             Text(
                 text, Modifier.padding(start = if (icon != null) 7.dp else 0.dp),
-                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp), maxLines = 1,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp).atMost(1.5f), maxLines = 1,
             )
         }
     }

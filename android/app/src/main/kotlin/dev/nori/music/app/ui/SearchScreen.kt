@@ -354,22 +354,22 @@ private fun TopResultCard(t: dev.nori.music.ffi.library.SearchItem, r: SearchRes
             Column(Modifier.weight(1f).fillMaxHeight().padding(start = 6.dp, top = 16.dp, end = 16.dp, bottom = 14.dp), Arrangement.SpaceBetween) {
                 Column {
                     Text(
-                        remember(t.kind, say) { say.topKind(t.kind).uppercase() }, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, letterSpacing = 0.7.sp),
+                        remember(t.kind, say) { say.topKind(t.kind).uppercase() }, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, letterSpacing = 0.7.sp).atMost(1.3f),
                         color = ink.copy(alpha = 0.65f),
                     )
                     RemoteLine(
                         top.name, top.remote && top.line.isBlank(), modifier = Modifier.padding(top = 6.dp),
-                        style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, lineHeight = 24.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
+                        style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, lineHeight = 24.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)).atMost(1.2f),
                         color = ink, maxLines = 2,
                     )
-                    RemoteLine(top.line, top.remote, MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), Modifier.padding(top = 2.dp), color = ink.copy(alpha = 0.7f))
+                    RemoteLine(top.line, top.remote, MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp).atMost(1.3f), Modifier.padding(top = 2.dp), color = ink.copy(alpha = 0.7f))
                 }
                 Row(
                     Modifier.height(38.dp).clip(PillShape).background(ink).clickable(enabled = enabled, onClick = top.playIt).padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     androidx.compose.material3.Icon(Iconoir.PlaySolid, null, Modifier.size(18.dp), tint = page)
-                    Text(say.play, Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp), color = page)
+                    Text(say.play, Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp).atMost(1.35f), color = page)
                 }
             }
         }
@@ -442,10 +442,10 @@ internal fun GenreCard(name: String, songCount: UInt, cover: String?, onClick: (
             ) { if (mosaic.isNotEmpty()) MixCovers(mosaic, GENRE_TILE) else Cover(cover, GENRE_TILE, radius = 0.dp) }
             Column(Modifier.align(Alignment.CenterStart).padding(start = 14.dp, end = GENRE_TILE / 2)) {
                 Text(
-                    name, style = titled(MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
+                    name, style = titled(MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)).atMost(1.3f),
                     maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
-                Text(remember(songCount, say) { say.songs(songCount.toInt()) }, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
+                Text(remember(songCount, say) { say.songs(songCount.toInt()) }, style = MaterialTheme.typography.bodySmall.atMost(1.3f), color = scheme.onSurfaceVariant, maxLines = 1)
             }
         }
     }

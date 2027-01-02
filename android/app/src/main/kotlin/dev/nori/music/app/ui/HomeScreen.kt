@@ -511,8 +511,8 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.songColumns(
                             ) {
                                 Cover(vm.cover(s.coverArt, CoverSize.CARD), 44.dp, radius = Radius.cover, mark = s.source)
                                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                    Text(say.title(s.title), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
-                                    Text(s.artist, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(say.title(s.title), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium).atMost(1.25f))
+                                    Text(s.artist, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp).atMost(1.25f), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -549,8 +549,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.tileShelf(title: Stri
                             // The tile's corners are its cover's and the inset round it.
                             Cover(url, TILE - TILE_PAD * 2, Modifier.padding(start = TILE_PAD).opensFrom(if (current) "album/${a.id}" else null, Radius.cover), radius = Radius.cover, mark = a.source)
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                                RemoteLine(a.name, a.isExternal && a.subtitle.isBlank(), color = androidx.compose.ui.graphics.Color.Unspecified, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
-                                RemoteLine(a.subtitle, a.isExternal, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp))
+                                RemoteLine(a.name, a.isExternal && a.subtitle.isBlank(), color = androidx.compose.ui.graphics.Color.Unspecified, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium).atMost(1.3f))
+                                RemoteLine(a.subtitle, a.isExternal, MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp).atMost(1.3f))
                             }
                         }
                     }
@@ -606,17 +606,17 @@ private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions
         ) {
             Text(
                 say.continueLabel.uppercase(), Modifier.padding(end = 34.dp),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 0.7.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 0.7.sp).atMost(1.35f),
                 color = ink.copy(alpha = 0.72f), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
             Text(
                 song.title,
-                style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, lineHeight = 23.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)),
+                style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, lineHeight = 23.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)).atMost(1.3f),
                 color = ink, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
             Text(
                 remember(song, offer, say) { say.offerPlace(song.artist, offer.index.toInt() + 1, offer.songs.size) },
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = ink.copy(alpha = 0.78f),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp).atMost(1.35f), color = ink.copy(alpha = 0.78f),
                 maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
             Row(
@@ -624,7 +624,7 @@ private fun QueueOfferCard(offer: dev.nori.music.ffi.library.QueueOffer, actions
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             ) {
                 Icon(Iconoir.PlaySolid, null, Modifier.size(16.dp), tint = ink)
-                Text(say.resume, Modifier.padding(start = 5.dp), style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), color = ink, maxLines = 1)
+                Text(say.resume, Modifier.padding(start = 5.dp), style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp).atMost(1.35f), color = ink, maxLines = 1)
             }
         }
         Box(

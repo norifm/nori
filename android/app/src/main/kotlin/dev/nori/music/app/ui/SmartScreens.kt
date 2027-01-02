@@ -190,7 +190,7 @@ private fun MixCardView(card: MixCard, modifier: Modifier, onClick: () -> Unit) 
         }
         Text(
             card.title, Modifier.align(Alignment.BottomStart).padding(start = Space.row, end = Space.row, bottom = Space.row),
-            style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)),
+            style = titled(MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)).atMost(1.3f),
             color = ink, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         )
         if (down) Box(Modifier.fillMaxSize().background(page.copy(alpha = 0.18f)))

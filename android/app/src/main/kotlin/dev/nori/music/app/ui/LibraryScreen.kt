@@ -353,7 +353,7 @@ private fun FilterSheet(
     }
 }
 
-private val BAR_TEXT @Composable get() = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium)
+private val BAR_TEXT @Composable get() = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium).atMost(1.5f)
 
 // The touch area extends into the page gutter so the first label lines up with the covers.
 private val BarInset = 8.dp

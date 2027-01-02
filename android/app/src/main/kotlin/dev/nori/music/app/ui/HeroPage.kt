@@ -227,10 +227,10 @@ fun HeroPage(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    title, held, style = titled(MaterialTheme.typography.headlineSmall.copy(fontSize = titleSize)), textAlign = TextAlign.Center,
+                    title, held, style = titled(MaterialTheme.typography.headlineSmall.copy(fontSize = titleSize)).atMost(1.5f), textAlign = TextAlign.Center,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                val subtitleStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium)
+                val subtitleStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium).atMost(1.4f)
                 if (subtitled || subtitleLine.value > 0f) Box(
                     Modifier.fillMaxWidth().then(if (playlistHeader) Modifier.clipToBounds() else Modifier).layout { measurable, constraints ->
                         val placeable = measurable.measure(constraints)
