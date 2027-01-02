@@ -41,7 +41,7 @@
 <Page libraryPage back narrow sketch="Album" ready={!!a} error={page.error} again={page.again}>
   {#if a}
     <Hero cover={a.cover} record={a.id} title={a.name} {label} item={itemMark("album", a.id, { title: a.name, line: a.artist, cover: a.cover }, a)} playable={!!data} page={{ kind: "Album", id: a.id, source: a.source }} onplay={(shuffle) => void player.play(songs, 0, shuffle, "Album", a.id, a.source)}>
-      {#snippet by()}{#if a.artistId}<a href={itemHref("artist", a.artistId, a)}>{a.artist}</a>{:else}{a.artist}{/if}{/snippet}
+      {#snippet by()}{#if a.artistId}<a href={itemHref("artist", a.artistId, a)} title={a.artist}>{a.artist}</a>{:else}<span title={a.artist}>{a.artist}</span>{/if}{/snippet}
       {#snippet seal()}
         {#if !remote.jam?.guest}<Seal what="album" id={a.id} source={a.source} on={albumSeal(a)} />{/if}
       {/snippet}

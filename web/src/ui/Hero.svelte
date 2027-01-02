@@ -55,7 +55,7 @@
 <div class="hero" class:collection class:circle={round} class:pending class:illustrated={!ui.wide && (collection || !!(record && cover))}>
   <div class="art" class:soft-edge={!!record && !!cover && !ui.wide} {...item}><Cover src={picture} {mosaic} {round} radius="var(--hero-art)" {fallback} {onmiss} /></div>
   <div class="text" class:playlist={page?.kind === "Playlist"} class:described={!!note} style:--note-ms={`${motion.fadeMs}ms`}>
-    <h1 {...item}>{title}</h1>
+    <h1 class="descends" {title} {...item}>{title}</h1>
     {#if page?.kind === "Playlist"}
       <div class="by"><div class="comment clip" title={note ?? undefined}>{note ?? ""}</div></div>
     {:else if by}<div class="by">{@render by()}</div>{/if}
@@ -105,9 +105,17 @@
     flex-direction: column;
     gap: 4px;
   }
+  /* A long name is cut so Play stays on the first screen; its title attribute has all of it. */
   h1 {
+    --descent: 0.035em;
     font-size: 34px;
-    line-height: 1.15;
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
   }
   .by {
     font-size: 20px;
@@ -179,7 +187,7 @@
       gap: 2px;
     }
     h1 {
-      margin-bottom: 2px;
+      margin-bottom: calc(2px - var(--descent));
       line-height: 1.45;
       letter-spacing: -0.5px;
     }
@@ -270,9 +278,20 @@
     }
     h1 {
       font-size: 27px;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      /* Chrome adds a cut name's dots past its centered line: into the gutter, where they still show. */
+      margin-inline: -0.5em;
+      padding-inline: 0.5em;
     }
     .by {
       font-size: 17px;
+    }
+    /* A playlist's holds its note, which is clipped on its own. */
+    .text:not(.playlist) .by {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     /* Phone transport row: Shuffle, Play and Seal only, mirroring Android and iOS. */
     .hero-actions {
@@ -381,9 +400,6 @@
       text-align: center;
       background: var(--page);
       border-bottom: 1px solid var(--hair);
-    }
-    .collection h1 {
-      overflow-wrap: anywhere;
     }
     .collection .list-head {
       margin-top: 6px;
