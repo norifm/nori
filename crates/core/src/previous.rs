@@ -170,6 +170,9 @@ impl Core {
     /// coming back from another device or from its last save, which loses nothing.
     /// `continues`: the player keeps the audible stream in the new queue.
     pub fn queue_replaced_at(&self, heard: Option<(usize, u64)>, position_ms: u64, handed: &[ItemKey], continues: bool) {
+        if !self.session.offers_previous() {
+            return;
+        }
         let lost = self.session.playlist(|p| {
             let mut added = p.queued_by_user().map(|i| &p.ids()[i]).peekable();
             if handed.is_empty() || added.peek().is_none() {
@@ -223,6 +226,10 @@ impl Core {
         let header = body.as_ref().map(|r| Header { account: self.queue_account.read().clone(), ..r.header() });
         let _before = {
             let mut previous = self.previous.lock();
+            // The switch may have changed while we copied the queue.
+            if !self.session.offers_previous() {
+                return;
+            }
             let stored = previous.stored;
             let pending = Pending { conditional: swapped, replaced: body.as_ref().map(|r| r.queue.at), header: header.clone(), body: body.clone() };
             let kept = header.map(|header| Kept { header, heard: body.as_ref().and_then(|b| b.heard), body, dismissed_ms: None });
@@ -309,12 +316,13 @@ impl Core {
         }
     }
 
-    /// The stored queue's header. One too old, dismissed or of another account goes.
+    /// Discard expired, dismissed or disabled offers and those from another account.
     fn stored_header(&self, now: i64) -> crate::Result<Option<Header>> {
+        let offers = self.session.offers_previous();
         let db = self.db.lock();
         let Some(stored) = previous_bytes(&db, HEADER)? else { return Ok(None) };
         let header: Header = nori_pack::from_slice(&stored).map_err(|e| nori_model::CoreError::Parse { reason: e.to_string() })?;
-        if offered(header.at, now) && !header.dismissed && header.account == nori_db::kv_get(&db, "server")? {
+        if offers && offered(header.at, now) && !header.dismissed && header.account == nori_db::kv_get(&db, "server")? {
             // Another window may have signed in since this one opened.
             return Ok((header.account == *self.queue_account.read()).then_some(header));
         }
@@ -470,6 +478,27 @@ impl Core {
     /// Reads which queue is on offer for a profile opened again while its queue plays on, which loads none.
     pub fn previous_read(&self) {
         self.read_previous();
+    }
+
+    /// Disabling restore clears the offer and its dismissal undo. Returns true if the client should
+    /// refresh the queue and schedule a save to remove the stored offer.
+    pub fn previous_offer_changed(&self) -> bool {
+        if self.session.offers_previous() {
+            return false;
+        }
+        // Drop the songs outside the lock. A read in flight must not reinstate the old offer.
+        let _gone = {
+            let mut previous = self.previous.lock();
+            if previous.known && previous.kept.is_none() {
+                return false;
+            }
+            // A queue just started is saved whatever another window stored, as it would be with its offer.
+            let conditional = previous.pending.as_ref().is_none_or(|p| p.conditional);
+            let pending = Some(Arc::new(Pending { replaced: None, conditional, header: None, body: None }));
+            let (stored, rejected) = (previous.stored, previous.rejected);
+            std::mem::replace(&mut *previous, Previous { known: true, stored, rejected, pending, ..Default::default() })
+        };
+        true
     }
 
     /// [`Core::queue_replaced_at`], the audible entry named by its sequence alone (None: the current one).
@@ -860,6 +889,75 @@ mod tests {
         app.playlist_save(0).unwrap();
         assert_eq!(stored(&path), (1, None));
         assert_eq!(previous_bytes(&app.db.lock(), SONGS).unwrap(), None, "and its songs go");
+    }
+
+    #[test]
+    fn disabling_restore_clears_the_offer_but_keeps_the_current_queue() {
+        let dir = nori_testdir::TempDir::new("previous-queue-off");
+        let path = dir.join("nori.db").to_string_lossy().to_string();
+        let (app, id) = replaced_in(&path);
+        app.session.settings.open(&path).unwrap();
+        let switch = |on| app.session.settings.update(|p| p.offer_previous_queue = on).unwrap();
+        assert!(!app.previous_offer_changed(), "still on");
+        assert!(app.previous_prepare(id).unwrap());
+
+        // Even a prepared restore becomes invalid. The next save removes both records.
+        switch(false);
+        assert!(app.previous_offer_changed());
+        assert_eq!((app.previous_queue(), app.previous_swap(id, None, 0), app.previous_put_back(id)), (None, false, false));
+        app.playlist_save(0).unwrap();
+        for key in [HEADER, SONGS] {
+            assert_eq!(previous_bytes(&app.db.lock(), key).unwrap(), None, "{key}");
+        }
+        assert!(!app.previous_offer_changed(), "nothing left to save");
+        assert_eq!(stored(&path), (1, None));
+
+        // Re-enabling restore cannot bring back a queue replaced while it was off.
+        app.session.take(9, keys(&["x"]), vec![Hand::Last]);
+        app.session.replacing();
+        assert!(app.session.order_before().is_none());
+        play(&app, &["a1"], 0);
+        switch(true);
+        assert!(!app.previous_offer_changed());
+        assert!(app.previous_queue().is_none() && app.previous.lock().pending.is_none());
+        app.session.take(9, keys(&["x"]), vec![Hand::Last]);
+        play(&app, &["b1"], 0);
+        assert_eq!(app.previous_queue().map(|p| p.songs), Some(2), "the next replacement is offered");
+        app.playlist_save(12_000).unwrap();
+
+        // A restart after the preference was written but before the queue save ran.
+        switch(false);
+        app.session.settings.writer.flush();
+        let late = Core::new(path.clone(), "t".into(), Arc::default()).unwrap();
+        assert!(!late.session.settings.open(&path).unwrap().offer_previous_queue);
+        let resumed = late.load_queue().unwrap();
+        assert_eq!((ids(&resumed), resumed.position_ms), (vec!["b1"], 12_000));
+        assert_eq!(late.previous_queue(), None);
+        assert_eq!(stored(&path), (1, None));
+    }
+
+    /// Another window stored its own offer since this one last read it. Switched off before the save, the
+    /// queue just started here is still saved.
+    #[test]
+    fn disabling_restore_does_not_lose_a_queue_just_started() {
+        let dir = nori_testdir::TempDir::new("previous-queue-off-shared");
+        let path = dir.join("nori.db").to_string_lossy().to_string();
+        let (app, _) = replaced_in(&path);
+        app.session.settings.open(&path).unwrap();
+        let other = Core::new(path.clone(), "t".into(), Arc::default()).unwrap();
+        known(&other, &["b1", "y", "c1"]);
+        other.session.set(keys(&["b1"]), Some(0), false, None);
+        other.session.take(9, keys(&["y"]), vec![Hand::Last]);
+        play(&other, &["c1"], 0);
+        other.playlist_save(0).unwrap();
+
+        known(&app, &["a1", "x"]);
+        app.session.take(9, keys(&["x"]), vec![Hand::Last]);
+        play(&app, &["a1", "x"], 0);
+        app.session.settings.update(|p| p.offer_previous_queue = false).unwrap();
+        assert!(app.previous_offer_changed());
+        app.playlist_save(0).unwrap();
+        assert_eq!(stored(&path), (2, None));
     }
 
     #[test]

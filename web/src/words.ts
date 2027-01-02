@@ -807,6 +807,7 @@ export const W = localized({
     autoMix: "AutoMix",
     crossfadeKeepAlbums: "Keep albums gapless",
     skipExplicit: "Skip explicit songs",
+    offerPreviousQueue: "Offer to restore previous queue",
     autoFill: "When the queue ends",
     autoFillBasis: "Choose by",
     autoFillRemote: "Include remote songs",

@@ -8,6 +8,7 @@ enum SettingWords {
         case "autoMix": return L("AutoMix")
         case "crossfadeKeepAlbums": return L("Keep albums gapless")
         case "skipExplicit": return L("Skip explicit songs")
+        case "offerPreviousQueue": return L("Offer to restore previous queue")
         case "autoFill": return L("When the queue ends")
         case "autoFillBasis": return L("Choose by")
         case "autoFillRemote": return L("Include remote songs")

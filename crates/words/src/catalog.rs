@@ -1484,6 +1484,7 @@ pub(super) static STRINGS: &[[&str; TAGS.len()]] = &[
     ["Off · switch it on to hear the bands", "Desactivado · actívalo para oír las bandas", "Wył. · włącz, by słyszeć pasma", "关闭 · 开启后才能听到频段效果", "關閉 · 開啟後才能聽到頻段效果"],
     ["Off, the terminal selects text", "Desactivado, el terminal selecciona texto", "Wył., terminal zaznacza tekst", "关闭，终端可选择文本", "關閉，終端機可選取文字"],
     ["Off: nori stopped while it ran", "Desactivado: nori se detuvo con él", "Wyłączona: nori padło podczas jej pracy", "已关闭：nori 在其运行时停止", "已關閉：nori 在其執行時停止"],
+    ["Offer to restore previous queue", "Ofrecer restaurar la cola anterior", "Proponuj przywrócenie poprzedniej kolejki", "提示恢复上一个播放队列", "提示還原上一個播放佇列"],
     ["Offered", "Ofrecido", "Proponowane", "推荐", "推薦"],
     ["Offers %1$s", "Ofrece %1$s", "Obsługuje %1$s", "支持 %1$s", "支援 %1$s"],
     ["Offers a matching AutoEQ curve when one is known", "Ofrece una curva de AutoEQ que encaje cuando se conoce", "Proponuje pasującą krzywą AutoEQ, gdy jest znana", "已知匹配的 AutoEQ 曲线时提示使用", "已知相符的 AutoEQ 曲線時提示使用"],

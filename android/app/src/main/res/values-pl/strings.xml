@@ -40,6 +40,7 @@
     <string name="settings_beat_model_cost">Zużywa więcej baterii podczas analizy utworów</string>
     <string name="settings_keep_albums">Albumy bez przerw</string>
     <string name="settings_skip_explicit">Pomijaj utwory z wulgaryzmami</string>
+    <string name="settings_offer_previous_queue">Proponuj przywrócenie poprzedniej kolejki</string>
     <string name="queue_autoplay">Autoodtwarzanie</string>
     <string name="settings_auto_fill">Po zakończeniu kolejki</string>
     <string name="settings_auto_fill_stop">Zatrzymaj</string>

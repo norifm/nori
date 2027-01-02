@@ -172,6 +172,7 @@ fn sample() -> StoredPrefs {
         swipe_right: SwipeAction::Download,
         swipe_left: SwipeAction::PlayNext,
         skip_explicit: true,
+        offer_previous_queue: false,
         home_rows: vec![HomeRow::Random, HomeRow::Playlists, HomeRow::Newest],
         list_prefs: [("albums".to_string(), "grid".to_string())].into(),
         support: nori_settings::settings::Supporter { login: "cus_1.k".into(), paid: vec![1_775_822_400, 1_784_548_800], monthly: false, ends: Some(1_787_227_200) },

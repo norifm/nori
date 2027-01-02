@@ -56,6 +56,7 @@ pub fn setting_title(client: Client, name: &str) -> &str {
         "autoMix" => "AutoMix",
         "crossfadeKeepAlbums" => tr("Keep albums gapless"),
         "skipExplicit" => tr("Skip explicit songs"),
+        "offerPreviousQueue" => tr("Offer to restore previous queue"),
         "autoFill" => tr("When the queue ends"),
         "autoFillBasis" => tr("Choose by"),
         "autoFillRemote" => tr("Include remote songs"),

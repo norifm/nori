@@ -40,6 +40,7 @@
     <string name="settings_beat_model_cost">Gasta más batería mientras analiza las canciones</string>
     <string name="settings_keep_albums">Álbumes sin pausas</string>
     <string name="settings_skip_explicit">Saltar canciones explícitas</string>
+    <string name="settings_offer_previous_queue">Ofrecer restaurar la cola anterior</string>
     <string name="queue_autoplay">Repr. automática</string>
     <string name="settings_auto_fill">Al terminar la cola</string>
     <string name="settings_auto_fill_stop">Detener</string>

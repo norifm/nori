@@ -1652,6 +1652,7 @@
     "Off · switch it on to hear the bands": "關閉 · 開啟後才能聽到頻段效果",
     "Off, the terminal selects text": "關閉，終端機可選取文字",
     "Off: nori stopped while it ran": "已關閉：nori 在其執行時停止",
+    "Offer to restore previous queue": "提示還原上一個播放佇列",
     "Offered": "推薦",
     "Offers %1$s": "支援 %1$s",
     "Offers a matching AutoEQ curve when one is known": "已知相符的 AutoEQ 曲線時提示使用",

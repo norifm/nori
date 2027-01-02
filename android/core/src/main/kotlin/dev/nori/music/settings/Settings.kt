@@ -151,7 +151,7 @@ class Settings(private val context: Context) {
 
     /**
      * What each change asks of the player, as the core says (settings_store.rs: APPLY_AUDIO 1,
-     * APPLY_GAIN 2, REPLAN 4, SOUND 8); nothing for a change only screens care about.
+     * APPLY_GAIN 2, REPLAN 4, SOUND 8, PREVIOUS_OFFER 64); nothing for a change only screens care about.
      */
     private val _effects = kotlinx.coroutines.flow.MutableSharedFlow<Int>(extraBufferCapacity = 16)
     val effects: kotlinx.coroutines.flow.SharedFlow<Int> = _effects
