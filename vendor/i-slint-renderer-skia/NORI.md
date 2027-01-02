@@ -8,6 +8,9 @@ On macOS the default Metal renderer leaves out `glutin` and `glow`. Enable `open
 The build script watches its own source. Restoring identical files in a different directory
 order then reuses the renderer and the generated desktop UI.
 
+Snapshots use the matching i-slint-core patch to zero the readback buffer in bulk.
+Dropping a shared vector uses slice drop glue so pixel buffers need no per-pixel loop.
+
 Changes marked NORI expose owned Skia image conversion, the wgpu 30 resource-cache budget,
 and rendering offscreen layers through a shared OpenGL context. OpenGL context access supports
 owned cover uploads and GPU mosaics. Custom presentation asks for the buffer's age and tells EGL what changed

@@ -205,7 +205,7 @@ fn read_snapshot_pixels(
     size: PhysicalWindowSize,
 ) -> Result<SharedPixelBuffer<i_slint_core::graphics::Rgba8Pixel>, PlatformError> {
     let mut pixels =
-        SharedPixelBuffer::<i_slint_core::graphics::Rgba8Pixel>::new(size.width, size.height);
+        SharedPixelBuffer::<i_slint_core::graphics::Rgba8Pixel>::zeroed(size.width, size.height);
     // `Rgba8Pixel` is straight alpha, so Skia unpremultiplies while reading back.
     if !target.read_pixels(
         &target.image_info().with_alpha_type(skia_safe::AlphaType::Unpremul),
