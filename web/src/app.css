@@ -674,13 +674,18 @@ button.group-row:active:enabled {
   height: 18px;
 }
 
+/* A modal notice occupies its own strip above the active dialog. */
+dialog {
+  --notice-room: 0px;
+}
+
 /* A sheet: opaque paper on the surface rising from the bottom over the scrim, a hairline along its top edge
    and a quiet bar for a handle, no shadow. */
 dialog.sheet {
   margin: auto auto 0;
   width: 100%;
   max-width: 560px;
-  max-height: 86vh;
+  max-height: min(86vh, 100dvh - var(--notice-room));
   padding: 8px 16px calc(16px + env(safe-area-inset-bottom));
   border: 0;
   border-top: var(--hairline) solid var(--hair);
@@ -714,7 +719,13 @@ dialog.card {
   background: var(--surface);
   color: var(--ink);
   width: min(400px, calc(100vw - 32px));
-  max-height: calc(100dvh - 64px);
+  max-height: min(var(--card-limit, 100dvh), 100dvh - max(64px, 2 * var(--notice-room)));
+}
+
+/* The group clips its rounded corners. Let the card scroll instead of
+   shrinking a group until its switches disappear in landscape. */
+:where(dialog.card, dialog.card > form.body) > .group {
+  flex-shrink: 0;
 }
 
 dialog.card[open],
@@ -1177,8 +1188,9 @@ input[type="range"].range::-moz-range-thumb {
   }
   dialog.card {
     width: min(380px, calc(100vw - 32px));
-    margin: 80px auto auto;
-    max-height: calc(100dvh - 120px);
+    --card-top: max(80px, var(--notice-room));
+    margin: var(--card-top) auto auto;
+    max-height: min(var(--card-limit, 100dvh), 100dvh - var(--card-top) - 40px);
     --pad-foot: var(--pad-dialog);
     padding: var(--pad-dialog);
     border-radius: calc(var(--r-cover) + var(--pad-dialog));

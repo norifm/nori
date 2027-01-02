@@ -87,15 +87,32 @@
   // Keep the notice in that dialog and above its scrolling or animated content.
   function showToast(node: HTMLElement) {
     const home = node.parentElement!;
+    let dialog: HTMLDialogElement | null = null;
+    // The message can wrap after a resize or be replaced without closing.
+    const size = new ResizeObserver(([entry]) => {
+      if (!dialog) return;
+      // Keep an already visible action row in view when the notice grows.
+      const actions = dialog.querySelector(":scope > .end, :scope > form.body > .end");
+      const visible = actions && actions.getBoundingClientRect().bottom <= dialog.getBoundingClientRect().bottom;
+      const height = entry.borderBoxSize[0].blockSize;
+      dialog.style.setProperty("--notice-room", `calc(env(safe-area-inset-top) + ${height}px + 24px)`);
+      if (visible) actions.scrollIntoView({ block: "nearest" });
+    });
     const removed = new MutationObserver(() => {
       if (!node.isConnected) place();
     });
-    function place() {
+    function release() {
+      size.disconnect();
+      dialog?.style.removeProperty("--notice-room");
       removed.disconnect();
-      const dialog = document.activeElement?.closest("dialog:modal") ?? document.querySelector("dialog:modal");
+    }
+    function place() {
+      release();
+      dialog = document.activeElement?.closest<HTMLDialogElement>("dialog:modal") ?? document.querySelector("dialog:modal");
       const host = dialog ?? home;
       if (node.parentElement !== host) host.append(node);
       node.showPopover?.();
+      if (dialog) size.observe(node, { box: "border-box" });
       // Svelte can unmount a dialog without a close event.
       for (let parent = dialog?.parentElement; parent; parent = parent.parentElement) {
         removed.observe(parent, { childList: true });
@@ -108,7 +125,7 @@
     document.addEventListener("toggle", toggled, true);
     return () => {
       document.removeEventListener("toggle", toggled, true);
-      removed.disconnect();
+      release();
       node.remove();
     };
   }
@@ -310,7 +327,9 @@
     border-radius: 24px;
     font-size: 15px;
     z-index: 60;
+    width: max-content;
     max-width: calc(100vw - 32px);
+    overflow-wrap: anywhere;
     display: flex;
     align-items: center;
     gap: 12px;
@@ -318,8 +337,13 @@
     pointer-events: none;
   }
   /* Over who asks to join, or for a song (JamCalls). */
-  .toast.lifted {
+  :global(:not(dialog)) > .toast.lifted {
     bottom: calc(var(--bar-h) + 88px);
+  }
+  /* Leave the dialog's actions and the bottom sheet clear. */
+  :global(dialog) > .toast {
+    top: calc(env(safe-area-inset-top) + 12px);
+    bottom: auto;
   }
   .toast button {
     font-weight: 600;
