@@ -471,6 +471,14 @@ struct Lists {
     favorite_playlists: Vec<Card>,
 }
 
+/// Only a new visit needs to check whether the retained list belongs to the page opening.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewRead {
+    Open,
+    Load,
+    Refresh,
+}
+
 /// A genre's or a decade's page with lists to show (`browse::songs_views`): the Library's Albums, Artists and
 /// Songs lists with `filter` (`browse::genre_scope` or `decade_scope`) locked in theirs (`browse::scoped`).
 /// They are the Library's lists, read and shown by its code: what is the Library's own is kept aside
@@ -502,6 +510,22 @@ impl Scope {
             _ => return None,
         };
         Some(Scope { page, filter, summary: Default::default(), library: LibraryLists::default(), reading: true })
+    }
+
+    /// Read the head first, even if the first answer only offered songs and left no scope.
+    fn refresh<'a>(scope: Option<&'a Scope>, view: View, page: Option<&'a PageAsk>) -> Option<&'a PageAsk> {
+        scope.map(|s| &s.page).or_else(|| page.filter(|p| view == View::Page && matches!(p, PageAsk::Genre(_) | PageAsk::Decade(_))))
+    }
+
+    /// Keep the current list when it is still offered, including a tab restored by Back.
+    fn answered(&mut self, ui: &AppWindow, summary: nori_core::browse::ScopeSummary, prefs: HashMap<String, String>) -> nori_core::browse::SongsView {
+        (self.summary, self.reading) = (summary, false);
+        let current = scope_view_of(ui.get_view());
+        let view = current.filter(|v| nori_core::browse::songs_views(&self.summary).contains(v)).unwrap_or_else(|| self.view(prefs));
+        if current == Some(view) {
+            show_scope_tabs(ui, &self.summary);
+        }
+        view
     }
 
     /// Its name: the genre's, or the decade's.
@@ -1368,6 +1392,8 @@ pub struct App {
     album_order: AlbumOrder,
     /// Song pages in the chosen order.
     song_pages: Paged<u32>,
+    /// A refresh collects as many rows as are already visible before replacing them.
+    refreshing_songs: Option<Vec<Song>>,
     song_sort: SongSort,
     song_reversed: bool,
     artist_sort: nori_core::browse::ArtistSort,
@@ -1883,12 +1909,14 @@ fn albums_paged(list: &mut Vec<nori_core::Album>, pages: &mut Paged<u32>, sort: 
     if !pages.answered(&offset, next) {
         return (None, false);
     }
-    // While refreshing an unchanged prefix, keep later pages and their
-    // scroll range in place. A shorter final answer must still trim the tail.
+    // Keep later pages and their scroll range until their own answers arrive.
+    // A shorter final answer must still trim the tail.
     let start = offset as usize;
     let end = start + page.len();
     let unchanged = !repeats && (next.is_some() || end == list.len()) && list.get(start..end) == Some(page);
-    if !unchanged {
+    if !unchanged && next.is_some() && end < list.len() {
+        list[start..end].clone_from_slice(page);
+    } else if !unchanged {
         list.truncate(start);
         if !repeats {
             list.extend_from_slice(page);
@@ -2180,6 +2208,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             album_pages: Paged::new(0),
             albums_next: None,
             song_pages: Paged::new(0),
+            refreshing_songs: None,
             song_sort: SongSort::Title,
             song_reversed: false,
             artist_sort: nori_core::browse::ArtistSort::ByName,
@@ -4183,7 +4212,7 @@ impl App {
             self.songs = Rc::default();
             self.show_songs();
         }
-        self.read_view(view, true);
+        self.read_view(view, ViewRead::Open);
     }
 
     /// The library starts to wait (for its owner, or a jam's host), or can be read again: then the page in view is.
@@ -4194,12 +4223,12 @@ impl App {
         library_waits_shown(&ui, waits);
         let view = ui.get_view();
         if waited && waits.is_none() && needs_library(view, ui.get_offline_mode()) {
-            self.read_view(view, false);
+            self.read_view(view, ViewRead::Load);
         }
     }
 
     /// Reads what `view` shows, where it is scrolled to and narrowed by left as they are.
-    fn read_view(&mut self, view: View, reuse: bool) {
+    fn read_view(&mut self, view: View, mode: ViewRead) {
         let ui = self.ui();
         if ui.get_library_waits() && needs_library(view, ui.get_offline_mode()) {
             ui.set_loading(false);
@@ -4228,7 +4257,9 @@ impl App {
             View::All => {
                 let lists = self.root.app.settings.current().unwrap_or_default().list_prefs;
                 // A new shuffle each time the page opens; its refreshes keep it.
-                self.library_seed = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0);
+                if mode != ViewRead::Refresh {
+                    self.library_seed = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0);
+                }
                 self.library_sort = nori_core::browse::library_sort_saved(lists.clone());
                 self.library_reversed = nori_core::browse::sort_reversed_saved(lists, SortedList::Library);
                 self.show_library_sorts();
@@ -4251,7 +4282,7 @@ impl App {
                 self.song_sort = nori_core::browse::song_sort_saved(lists.clone());
                 self.song_reversed = nori_core::browse::sort_reversed_saved(lists, nori_core::browse::SortedList::Songs);
                 if !self.stars() { self.load_facets_if_needed(FilterList::Songs); }
-                self.read_songs();
+                self.read_songs(mode == ViewRead::Refresh);
                 None
             }
             View::Genres => {
@@ -4318,7 +4349,7 @@ impl App {
         if let Some(r) = req {
             // The retained list is ready immediately. Refresh in the background
             // without replacing visible cards with a loading sketch.
-            let ready = reuse && match &r {
+            let ready = mode == ViewRead::Refresh || mode == ViewRead::Open && match &r {
                 Req::Page(PageAsk::Albums { order, favorites, filter, .. }) => {
                     self.browse.album_query.as_ref().is_some_and(|(o, f, q)| (o, f, q) == (order, favorites, filter))
                         && !self.browse.albums.is_empty()
@@ -4504,6 +4535,7 @@ impl App {
 
     /// The page shown is left: no dialog or menu opened over it stays open over the next.
     fn page_left(&mut self) {
+        self.refreshing_songs = None;
         if self.ui().get_view() == View::Support {
             nori_host::support::left();
         }
@@ -4826,8 +4858,9 @@ impl App {
         }
         // A genre's or a decade's page opened before its answer waits for it whatever list it shows, what stands in
         // for that list kept until the list is read.
-        let awaited = self.scope.as_ref().is_some_and(|s| s.reading && req == Req::Page(s.page.clone()));
-        let shown = self.want.contains(&req) || awaited;
+        let scope = self.scope.as_ref().filter(|s| matches!(&req, Req::Page(page) if *page == s.page));
+        let awaited = scope.is_some_and(|s| s.reading);
+        let shown = self.want.contains(&req) || scope.is_some();
         if shown && matches!(req, Req::Page(PageAsk::Artist(..))) && ui.get_view() == View::Artists {
             ui.set_artist_reading(false);
         } else if let Req::Page(PageAsk::Folder(id, source)) = &req {
@@ -4979,11 +5012,23 @@ impl App {
                     || (favorites, filter) != self.list_filter(&self.browse.song_filter) {
                     return;
                 }
-                if !self.song_pages.answered(&offset, (!exhausted).then_some(offset + v.len() as u32)) {
+                let next = (!exhausted && !v.is_empty()).then_some(offset + v.len() as u32);
+                if !self.song_pages.answered(&offset, next) {
                     return;
                 }
                 ui.set_more_songs(self.song_pages.more());
-                self.add_songs(offset as usize, v.into_iter());
+                if let Some(mut rows) = self.refreshing_songs.take() {
+                    rows.truncate(offset as usize);
+                    rows.extend(v);
+                    if next.is_some() && rows.len() < self.songs.len() {
+                        self.refreshing_songs = Some(rows);
+                        return self.next_song_page();
+                    }
+                    self.songs = Rc::new(rows);
+                    self.show_songs();
+                } else {
+                    self.add_songs(offset as usize, v.into_iter());
+                }
             }
             Data::Page(PageGot::LibraryFacets(facets)) => {
                 let Req::Page(PageAsk::LibraryFacets { albums } | PageAsk::ScopeFacets { albums, .. }) = req else { return };
@@ -5483,7 +5528,7 @@ impl App {
         self.set_page_art(covers.first().cloned().or_else(|| songs.iter().find_map(|s| s.cover_art.clone())));
         self.page_songs = Rc::new(songs);
         self.page_actions(PageKind::Playlist { imported: false });
-        if self.scope.as_ref().is_some_and(|s| s.reading && s.page == page) {
+        if self.scope.as_ref().is_some_and(|s| s.page == page) {
             return self.scope_answered(summary);
         }
         let Some(mut scope) = Scope::of(page, summary) else { return self.show_page_songs() };
@@ -5532,15 +5577,13 @@ impl App {
         };
         let prefs = self.root.app.settings.current().unwrap_or_default().list_prefs;
         let Some(scope) = self.scope.as_mut() else { return };
-        (scope.summary, scope.reading) = (summary, false);
-        // Back can restore a different tab from the last one saved for a new page.
-        let view = scope_view_of(ui.get_view()).filter(|v| nori_core::browse::songs_views(&scope.summary).contains(v)).unwrap_or_else(|| scope.view(prefs));
+        let mode = if scope.reading { ViewRead::Load } else { ViewRead::Refresh };
+        let view = scope.answered(&ui, summary, prefs);
         if scope_view_of(ui.get_view()) != Some(view) {
             return self.show_scope_view(view, true);
         }
         // Opened on it already: read where it stands, a place Back returned to kept.
-        show_scope_tabs(&ui, &scope.summary);
-        self.read_view(ui.get_view(), false);
+        self.read_view(ui.get_view(), mode);
     }
 
     /// The genre's or decade's page is left: the Library's lists are its own again.
@@ -5558,6 +5601,7 @@ impl App {
     /// reads it (`read`; not before the page's answer).
     fn show_scope_view(&mut self, view: nori_core::browse::SongsView, read: bool) {
         use nori_core::browse::SongsView;
+        self.refreshing_songs = None;
         let to = match view {
             SongsView::Albums => View::Albums,
             SongsView::Artists => View::Artists,
@@ -5582,7 +5626,7 @@ impl App {
             show_scope_tabs(&ui, &scope.summary);
         }
         if read {
-            self.read_view(to, false);
+            self.read_view(to, ViewRead::Load);
         }
     }
 
@@ -5932,11 +5976,12 @@ impl App {
         let Some((sort, reversed)) = song_order_picked(self.song_sort, self.song_reversed, at) else { return };
         (self.song_sort, self.song_reversed) = (sort, reversed);
         self.keep_sort(song_sort_kept(sort), SortedList::Songs, reversed);
-        self.read_songs();
+        self.read_songs(false);
     }
 
     /// Reads the songs list from its first page, in the order and filter chosen.
-    fn read_songs(&mut self) {
+    fn read_songs(&mut self, refresh: bool) {
+        self.refreshing_songs = refresh.then(Vec::new);
         self.show_song_sorts();
         self.song_pages.reset();
         self.next_song_page();
@@ -5945,7 +5990,8 @@ impl App {
     fn next_song_page(&mut self) {
         let Some(offset) = self.song_pages.ask() else { return };
         let (favorites, filter) = self.list_filter(&self.browse.song_filter);
-        self.load(Req::Page(PageAsk::Songs { sort: self.song_sort.name().into(), reversed: self.song_reversed, favorites, offset, filter }));
+        let req = Req::Page(PageAsk::Songs { sort: self.song_sort.name().into(), reversed: self.song_reversed, favorites, offset, filter });
+        if self.refreshing_songs.is_some() { self.request(req); } else { self.load(req); }
     }
 
     fn ordered_artists(&self) -> Vec<nori_core::Artist> {
@@ -6079,7 +6125,7 @@ impl App {
     fn reload_filtered(&mut self, list: FilterList) {
         match list {
             FilterList::Albums => self.reload_albums(),
-            FilterList::Songs => self.read_songs(),
+            FilterList::Songs => self.read_songs(false),
         }
     }
 
@@ -6262,7 +6308,8 @@ impl App {
         let Req::Page(page) = req else { return false };
         match page {
             PageAsk::Albums { .. } => !self.browse.albums.is_empty(),
-            PageAsk::Artists => !self.browse.artists.is_empty(),
+            PageAsk::Artists | PageAsk::ScopeArtists(_) => !self.browse.artists.is_empty(),
+            PageAsk::Genre(_) | PageAsk::Decade(_) => self.scope.as_ref().is_some_and(|s| !s.reading) || !self.page_songs.is_empty(),
             PageAsk::Playlists => !self.lists.playlists.is_empty(),
             PageAsk::Genres => !self.lists.genres.is_empty(),
             PageAsk::Songs { .. } | PageAsk::Favorites => !self.songs.is_empty(),
@@ -6285,7 +6332,7 @@ impl App {
         if part || view == View::Page || !is_library_section(view) {
             self.load(req);
         } else {
-            self.read_view(view, false);
+            self.read_view(view, ViewRead::Load);
         }
     }
 
@@ -9469,12 +9516,17 @@ impl App {
         if let Some(w) = self.session.as_ref().and_then(|s| s.widgets.as_ref()) {
             w.library_changed();
         }
-        self.browse.album_filter.facets = None;
-        self.browse.song_filter.facets = None;
-        // Read again where the list is scrolled to and narrowed by kept.
+        for lists in std::iter::once(&mut self.browse).chain(self.scope.as_mut().map(|s| &mut s.library)) {
+            lists.album_filter.facets = None;
+            lists.song_filter.facets = None;
+        }
         let view = self.ui().get_view();
-        if matches!(view, View::Home | View::All | View::Albums | View::Artists | View::Playlists | View::Songs | View::Genres | View::Decades | View::Folders | View::Radio | View::Favorites) {
-            self.read_view(view, false);
+        if let Some(page) = Scope::refresh(self.scope.as_ref(), view, self.page_ask.as_ref()) {
+            // The answer refreshes the list on whichever tab is then visible.
+            return self.request(Req::Page(page.clone()));
+        }
+        if matches!(view, View::Home | View::All | View::Albums | View::Artists | View::Playlists | View::Songs | View::Genres | View::Decades | View::Folders | View::Radio | View::Favorites | View::Search) {
+            self.read_view(view, ViewRead::Refresh);
         }
     }
 
@@ -9550,13 +9602,7 @@ impl App {
             Note::DownloadFailed(e) => self.say(&tr("Could not download the library: {why}").replace("{why}", &e.to_string()), true),
             Note::StarFailed(e) => self.say(&tr("Could not change the favorite: {why}").replace("{why}", &net_error(&e)), true),
             Note::Indexing => self.say(tr("Filling the offline index…"), false),
-            Note::Indexed(t) => {
-                if self.ui().get_view() == View::Downloads {
-                    self.on_session(|s| s.load(Req::Page(PageAsk::Downloads)));
-                }
-                self.say(&tr("Offline index: {songs}").replace("{songs}", &words::songs(t.songs as usize)), false);
-                self.library_changed();
-            }
+            Note::Indexed(t) => self.say(&tr("Offline index: {songs}").replace("{songs}", &words::songs(t.songs as usize)), false),
             Note::IndexStopped(e) => self.say(&tr("The offline index stopped: {why}").replace("{why}", &net_error(&e)), true),
             Note::CurveFailed(e) => self.say(&tr("Could not fetch the AutoEQ curve: {why}").replace("{why}", &net_error(&e)), true),
             Note::Done(chore) => self.say(match chore {
@@ -9804,7 +9850,15 @@ impl App {
                 self.settings_shown();
             }
             Msg::Session(Said::Rules) => self.account_changed(),
-            Msg::Session(Said::Syncing { .. }) => self.sync_said(),
+            Msg::Session(Said::Syncing { changed }) => {
+                self.sync_said();
+                if changed {
+                    if self.ui().get_view() == View::Downloads {
+                        self.on_session(|s| s.load(Req::Page(PageAsk::Downloads)));
+                    }
+                    self.library_changed();
+                }
+            }
             Msg::Session(Said::Pictured) => {
                 self.profiles_shown();
                 self.settings_shown();
@@ -10927,7 +10981,7 @@ impl App {
             self.set_home_filters(Vec::new());
             self.home_rows.clear();
             if ui.get_view() == View::Home {
-                self.read_view(View::Home, false);
+                self.read_view(View::Home, ViewRead::Load);
             }
         }
         self.queue_settings_shown();
@@ -15823,6 +15877,10 @@ pub(crate) mod tests {
         pages.ask();
         assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, false, 0, &page(0, full)), (Some(full as u32), false));
         assert_eq!(list.len(), full + 100, "returning to the grid keeps the scrolled-to row");
+        pages.reset();
+        pages.ask();
+        assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, false, 0, &page(1000, full)), (Some(full as u32), true));
+        assert_eq!(list.len(), full + 100, "a changed first page also keeps later rows until replaced");
         assert_eq!(albums_paged(&mut list, &mut pages, AlbumSort::ByName, false, full as u32, &page(full, 30)), (None, true));
         assert_eq!(list.len(), full + 30);
         let (mut list, mut pages) = fresh();
@@ -24150,6 +24208,26 @@ pub(crate) mod tests {
         ui.set_view(View::Songs);
         show_scope_tabs(&ui, &loose.summary);
         assert_eq!((texts(ui.get_scope_views()), ui.get_scope_view()), (vec!["Artists 1".to_string(), "Songs 3".to_string()], 1));
+    }
+
+    #[test]
+    fn an_open_scope_refreshes_its_head_without_leaving_the_list() {
+        use nori_core::browse::{ScopeSummary, SongsView};
+        let ui = shown_window(1280.0, 820.0);
+        ui.set_view(View::Artists);
+        ui.set_find_text("wave".into());
+        for page in [PageAsk::Genre("Test".into()), PageAsk::Decade(2000)] {
+            let partial = ScopeSummary { albums: 14, artists: 3, songs: 49, ..Default::default() };
+            let mut scope = Scope::of(page.clone(), Some(partial)).unwrap();
+            assert_eq!(Scope::refresh(Some(&scope), ui.get_view(), None), Some(&page));
+            let complete = ScopeSummary { albums: 14, artists: 9, songs: 51, ..Default::default() };
+            assert_eq!(scope.answered(&ui, complete, HashMap::new()), SongsView::Artists);
+            assert_eq!(texts(ui.get_scope_views()), ["Albums 14", "Artists 9", "Songs 51"]);
+            assert_eq!(ui.get_scope_view(), 1);
+            assert_eq!(ui.get_find_text(), "wave");
+            assert_eq!(Scope::refresh(None, View::Page, Some(&page)), Some(&page), "songs alone before the index filled");
+            assert_eq!(Scope::refresh(None, View::Artists, Some(&page)), None, "back in the Library");
+        }
     }
 
     /// Without an offline index (no summary), or with neither albums nor artists, a page offers no views: it
