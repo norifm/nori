@@ -31,6 +31,8 @@ struct LoginPage: View {
     @State private var form: LoginForm
     @State private var advanced = false
     @State private var busy = false
+    /// The sign-in on its way.
+    @State private var sent: SignInSent?
     @State private var failure = ""
     @State private var headers = false
     @State private var proxy = false
@@ -61,6 +63,9 @@ struct LoginPage: View {
 
     private var fields: [[String: Any]] { takenValue(nori_ios_form_fields(form.input.owned())) as? [[String: Any]] ?? [] }
 
+    /// Whether the form has something to send. Everything but the name applies at once where there is no sign-in to check.
+    private var saves: Bool { editing == nil || saved.map { !fields.isEmpty || form["name"].trimmingCharacters(in: .whitespaces) != $0.name } == true }
+
     var body: some View {
         let words = Sources.words(form["kind"]), all = fields, note = words.note.isEmpty && !Sources.builtIn(form["kind"]) ? words.about : words.note
         // An account's provider asks nothing but who signs in.
@@ -68,7 +73,10 @@ struct LoginPage: View {
         let folded = all.filter { $0["advanced"] as? Bool == true }
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PushedTitle(editing == nil ? words.name : form["name"].isEmpty ? words.name : form["name"])
+                PushedTitle(text: editing == nil ? words.name : form["name"].isEmpty ? words.name : form["name"]) {
+                    // A group's changes are kept as they are made: with no new name to save, there is nothing to cancel.
+                    GlyphButton(glyph: Iconoir.xmark, label: saved?.isGroup == true && !saves ? Say.done : Say.cancel, size: 22, side: 48, action: leave)
+                }
                 if !note.isEmpty, editing == nil { Text(note).type(16).foregroundStyle(look.soft).padding(.horizontal, Space.gutter).padding(.vertical, 4) }
                 if let saved { head(saved) }
                 ForEach(LoginPage.parts(accounts ? [] : all.filter { $0["advanced"] as? Bool != true }), id: \.0) { group, whats in
@@ -99,8 +107,7 @@ struct LoginPage: View {
         .modifier(UnderClock())
         // What the form does stands at the foot; what scrolls fades out above it.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            // Everything but the name applies at once where there is no sign-in to check.
-            if editing == nil || saved.map({ !all.isEmpty || form["name"].trimmingCharacters(in: .whitespaces) != $0.name }) == true { VStack(alignment: .leading, spacing: 10) {
+            if saves { VStack(alignment: .leading, spacing: 10) {
                 if !failure.isEmpty { Text(failure).type(14).foregroundStyle(Color.wrong).padding(.horizontal, Space.groupInset) }
                 if accounts {
                     Pill(title: busy ? Say.connecting : AccountWords(kind: form["kind"]).signIn, wide: true) { submit("signIn") }.disabled(busy || !ready)
@@ -114,6 +121,8 @@ struct LoginPage: View {
         .scrollDismissesKeyboard(.interactively)
         .background(look.paper.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+        // Swiped away, as by the cross.
+        .onDisappear { sent?.cancel() }
         .onChange(of: Nori.shared.changes, initial: true) { read() }
         .sheet(isPresented: $moving) { if let saved { ProfileDestinations(profile: saved) } }
         .sheet(isPresented: $picking) { if let editing { ProfileIcons(profile: editing) } }
@@ -265,26 +274,31 @@ struct LoginPage: View {
         keep(as_)
     }
 
+    /// Takes back a sign-in on its way. One saved already goes on where its answer, due any moment, leads.
+    private func leave() { if sent?.cancel() ?? true { dismiss() } }
+
     /// Has the core check the form and keep its profile.
     private func keep(_ as_: String = "remind", ownAddress: Bool = false) {
         (busy, failure) = (true, "")
         var whole = form
         if ownAddress { whole.switches["ownAddress"] = true }
-        LoginPage.send(whole, as: editing == nil ? as_ : nil) { why in
-            busy = false
+        sent = LoginPage.send(whole, as: editing == nil ? as_ : nil) { why in
+            (busy, sent) = (false, nil)
             guard why == nil else { return failure = why ?? "" }
             if let added { added() } else { dismiss() }
         }
     }
 
-    /// Has the core check `form` and keep its profile, one just added as `added`; then why not, or nil.
-    static func send(_ form: LoginForm, as added: String?, _ done: @escaping (String?) -> Void) {
-        let dir = dataDirectory.path
+    /// Has the core check `form` and keep its profile, one just added as `added`; then why not, or nil. Empty when it
+    /// was taken back, with nothing kept.
+    static func send(_ form: LoginForm, as added: String?, _ done: @escaping (String?) -> Void) -> SignInSent {
+        let dir = dataDirectory.path, sent = SignInSent()
         off({ () -> (Int32, String?) in
             var detail: UnsafeMutablePointer<CChar>?
-            let code = nori_ios_login(dir, form.input.owned(), &detail)
+            let code = nori_ios_login(dir, form.input.owned(), sent.p, &detail)
             return (code, taken(detail))
         }) { code, detail in
+            guard code != NORI_LOGIN_CANCELLED else { return done("") }
             guard code == NORI_LOGIN_OK || code == NORI_LOGIN_KEPT else { return done(Say.failure(code, detail)) }
             Haptics.done()
             if code == NORI_LOGIN_OK {
@@ -299,7 +313,16 @@ struct LoginPage: View {
             }
             done(nil)
         }
+        return sent
     }
+}
+
+/// A sign-in sent, freed once neither its page nor its thread holds it.
+final class SignInSent: @unchecked Sendable {
+    let p = nori_ios_login_new()
+    deinit { nori_ios_login_free(p) }
+    /// Whether nothing of it is kept: false once its profile was saved.
+    @discardableResult func cancel() -> Bool { nori_ios_login_cancel(p) != 0 }
 }
 
 private struct HeadersSheet: View {
@@ -360,6 +383,7 @@ struct ProvidersPage: View {
     @State private var naming = false
     /// Being added at once: its kind asks nothing.
     @State private var adding = ""
+    @State private var sent: SignInSent?
     @State private var off = false
     @State private var installed: [Plugin] = []
     @Environment(\.push) private var push
@@ -396,6 +420,7 @@ struct ProvidersPage: View {
             .padding(.top, 12)
             Group { line(id: "", glyph: Iconoir.community, Say.newGroup, L("Several profiles as one library")) { naming = true } end: { EmptyView() } }.padding(.top, 20)
         }
+        .onDisappear { sent?.cancel() }
         .task { offers = ((try? await Ask(name: .pluginOffers).answer()) as? [String: Any])?["offers"] as? [[String: Any]] ?? [] }
         .task(id: Nori.shared.changes.plugins) { (installed, off) = await Plugin.read() }
         .sheet(item: $preview) { p in InstallSheet(preview: p) { choose(p.card.id) } }
@@ -408,8 +433,9 @@ struct ProvidersPage: View {
         guard kind != "local", LoginPage.step(kind) == "AddNow" else { return push(.addProfile(kind)) }
         guard adding.isEmpty else { return }
         adding = kind
-        LoginPage.send(LoginForm(id: taken(nori_ios_new_id()) ?? "", kind: kind), as: "remind") { why in
-            adding = ""
+        sent = LoginPage.send(LoginForm(id: taken(nori_ios_new_id()) ?? "", kind: kind), as: "remind") { why in
+            (adding, sent) = ("", nil)
+            if why == "" { return }
             if let why { Nori.shared.say(why); push(.addProfile(kind)) } else { dismiss() }
         }
     }

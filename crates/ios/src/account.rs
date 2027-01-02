@@ -1,7 +1,10 @@
 //! Saved servers. Login checks the address, then writes the profile; it does not open playback.
 
 use std::ffi::c_char;
+use std::future::Future;
 use std::path::Path;
+use std::sync::Mutex;
+use std::task::{Poll, Waker};
 
 use nori_core::providers::flow::{WelcomeDo, WelcomeEvent, WelcomeFlow, WelcomeSource};
 use nori_core::providers::{form_fields, form_sections, form_taken, log_in, FieldGroup, FormField, Platform, ProfileDrop};
@@ -37,6 +40,8 @@ pub const LOGIN_IO: i32 = 18;
 /// Saved over a profile, or a group's new member, which the profile open took in place: nothing opens
 /// again.
 pub const LOGIN_KEPT: i32 = 21;
+/// Taken back before its profile was kept ([`nori_ios_login_cancel`]).
+pub const LOGIN_CANCELLED: i32 = 24;
 pub const ERROR_PLAYLIST_READ_ONLY: i32 = 20;
 pub const ERROR_PLAYLIST_CHANGED: i32 = 22;
 pub const ERROR_LIBRARY_UNCONFIRMED: i32 = 23;
@@ -685,7 +690,7 @@ fn proxy_error(e: ProxyError) -> i32 {
 /// [`sign_in_of`] says: a new one as the active one ([`LOGIN_OK`]: the app opens it); a saved one, or a
 /// group's new member, without changing which is in use, the profile open taking it in place
 /// ([`LOGIN_KEPT`]; [`LOGIN_OK`] with none open).
-pub(crate) fn login(dir: &Path, form: &Form) -> (i32, Option<String>) {
+pub(crate) fn login(dir: &Path, form: &Form, on: &Login) -> (i32, Option<String>) {
     let draft = match draft(form) {
         Ok(draft) => draft,
         Err(code) => return (code, None),
@@ -696,7 +701,10 @@ pub(crate) fn login(dir: &Path, form: &Form) -> (i32, Option<String>) {
     };
     let how = sign_in_of(form, &settings.current().unwrap_or_default());
     let kept = how != nori_core::settings::SignIn::Added;
-    match block_on(log_in(&crate::kinds(), Http::for_profile(&draft, dir), &settings, draft, how)) {
+    let Some(answer) = block_on(on.run(log_in(&crate::kinds(), Http::for_profile(&draft, dir), &settings, draft, how))) else {
+        return (LOGIN_CANCELLED, None);
+    };
+    match answer {
         Ok(p) => {
             settings.writer.flush();
             let taken = kept && crate::session::with_session(|s| s.profile_saved(&p.id)).is_some();
@@ -773,15 +781,101 @@ pub unsafe extern "C" fn nori_ios_address_asked(form: Input) -> i32 {
     })
 }
 
-/// Checks the address and saves the profile as the active server. Does not open playback.
-/// Returns a [`LOGIN_OK`] code. `detail`, when not NULL, receives a string to free, or NULL.
+/// One sign-in, which its page can take back until its profile is kept.
+#[derive(Default)]
+pub struct Login(Mutex<Stage>);
+
+#[derive(Default)]
+enum Stage {
+    /// Not sent yet, or the server is still to answer: what wakes its thread.
+    #[default]
+    Open,
+    Waiting(Waker),
+    Cancelled,
+    Kept,
+}
+
+impl Login {
+    fn stage(&self) -> std::sync::MutexGuard<'_, Stage> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether nothing of it is kept, now or later. False once its profile was saved.
+    fn cancel(&self) -> bool {
+        let mut stage = self.stage();
+        match std::mem::replace(&mut *stage, Stage::Cancelled) {
+            Stage::Kept => {
+                *stage = Stage::Kept;
+                return false;
+            }
+            Stage::Waiting(thread) => thread.wake(),
+            Stage::Open | Stage::Cancelled => {}
+        }
+        true
+    }
+
+    /// `log_in` to its end, or `None` once cancelled. It saves in the same step that takes the server's answer, and
+    /// every step holds the stage: a cancel comes before all of that step or after it. No step waits for the network.
+    async fn run<T, E>(&self, log_in: impl Future<Output = Result<T, E>>) -> Option<Result<T, E>> {
+        let mut log_in = std::pin::pin!(log_in);
+        std::future::poll_fn(|cx| {
+            let mut stage = self.stage();
+            if matches!(*stage, Stage::Cancelled) {
+                return Poll::Ready(None);
+            }
+            match log_in.as_mut().poll(cx) {
+                Poll::Ready(answer) => {
+                    *stage = if answer.is_ok() { Stage::Kept } else { Stage::Open };
+                    Poll::Ready(Some(answer))
+                }
+                Poll::Pending => {
+                    *stage = Stage::Waiting(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
+        })
+        .await
+    }
+}
+
+/// A sign-in to send with [`nori_ios_login`], once; freed with [`nori_ios_login_free`].
+#[no_mangle]
+pub extern "C" fn nori_ios_login_new() -> *mut Login {
+    nori_core::door::door(|| Box::into_raw(Box::default()))
+}
+
+/// Takes `login` back, sent or not: 1 when nothing of it is kept, now or later. 0 once its profile was saved, whose
+/// answer is on its way. Any thread; does not block.
 ///
 /// # Safety
-/// Strings are NUL-terminated UTF-8 or NULL. `form` transfers an owned input root. `detail` is NULL or a pointer this function writes.
+/// `login` is from [`nori_ios_login_new`] and not freed, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_login_cancel(login: *const Login) -> i32 {
+    nori_core::door::door(|| i32::from(unsafe { login.as_ref() }.is_none_or(Login::cancel)))
+}
+
+/// # Safety
+/// `login` is from [`nori_ios_login_new`], freed once and not in use, or NULL.
+#[no_mangle]
+pub unsafe extern "C" fn nori_ios_login_free(login: *mut Login) {
+    nori_core::door::door(|| {
+        if !login.is_null() {
+            drop(unsafe { Box::from_raw(login) });
+        }
+    })
+}
+
+/// Checks the address and saves the profile as the active server. Does not open playback.
+/// Returns a [`LOGIN_OK`] code, [`LOGIN_CANCELLED`] when `login` was taken back. `detail`, when not NULL, receives a string to free, or NULL.
+///
+/// # Safety
+/// Strings are NUL-terminated UTF-8 or NULL. `form` transfers an owned input root. `login` is from
+/// [`nori_ios_login_new`] and not freed until this returns. `detail` is NULL or a pointer this function writes.
 #[no_mangle]
 pub unsafe extern "C" fn nori_ios_login(
     data_dir: *const c_char,
     form: Input,
+    login: *const Login,
     detail: *mut *mut c_char,
 ) -> i32 {
     nori_core::door::door_or(LOGIN_OTHER, || {
@@ -793,7 +887,8 @@ pub unsafe extern "C" fn nori_ios_login(
             return LOGIN_DATABASE;
         }
         let Ok(form) = read::<Form>(form) else { return LOGIN_INCOMPLETE };
-        let (code, extra) = login(Path::new(&dir), &form);
+        let Some(on) = (unsafe { login.as_ref() }) else { return LOGIN_OTHER };
+        let (code, extra) = self::login(Path::new(&dir), &form, on);
         if !detail.is_null() {
             if let Some(extra) = extra.filter(|s| !s.is_empty()) {
                 unsafe { *detail = c(&extra).into_raw() };
@@ -1557,9 +1652,51 @@ mod tests {
     fn an_unreachable_server_is_not_saved() {
         let dir = nori_testdir::TempDir::new("ios-login");
         let form = Form { url: "http://127.0.0.1:1".into(), user: "ada".into(), password: "secret".into(), ..Form::default() };
-        let (code, _) = login(dir.path(), &form);
+        let (code, _) = login(dir.path(), &form, &Login::default());
         assert_eq!(code, LOGIN_UNREACHABLE);
         assert_eq!(active(dir.path()).unwrap(), None);
+    }
+
+    /// A sign-in taken back keeps nothing, though the server answers after it; one answered first is kept.
+    #[test]
+    fn a_sign_in_taken_back_is_not_saved() {
+        use std::io::{Read, Write};
+        let dir = nori_testdir::TempDir::new("ios-login-cancel");
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let (asked, hears) = std::sync::mpsc::channel();
+        let (answer, answers) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            for socket in server.incoming() {
+                let mut socket = socket.unwrap();
+                let _ = socket.read(&mut [0; 4096]);
+                let _ = asked.send(());
+                if answers.recv().is_err() { return; }
+                let body = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome"}}"#;
+                let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let form = Form { id: "one".into(), url, user: "ada".into(), password: "secret".into(), ..Form::default() };
+
+        let before = Login::default();
+        assert!(before.cancel());
+        assert_eq!(login(dir.path(), &form, &before).0, LOGIN_CANCELLED, "taken back before it was sent");
+
+        let waiting = Login::default();
+        std::thread::scope(|s| {
+            let sent = s.spawn(|| login(dir.path(), &form, &waiting).0);
+            hears.recv().unwrap();
+            assert!(waiting.cancel());
+            assert_eq!(sent.join().unwrap(), LOGIN_CANCELLED, "without waiting for the server");
+        });
+        // The late answers, and those of the sign-in that stands.
+        for _ in 0..32 { let _ = answer.send(()); }
+        assert_eq!(active(dir.path()).unwrap(), None);
+
+        let stands = Login::default();
+        assert_eq!(login(dir.path(), &form, &stands).0, LOGIN_OK);
+        assert!(!stands.cancel(), "kept already");
+        assert_eq!(active(dir.path()).unwrap(), Some(("ada".into(), ServerKind::Subsonic)));
     }
 
     #[test]
@@ -1652,7 +1789,7 @@ mod tests {
     #[test]
     fn a_blank_login_is_not_saved() {
         let dir = nori_testdir::TempDir::new("ios-blank");
-        let (code, _) = login(dir.path(), &Form::default());
+        let (code, _) = login(dir.path(), &Form::default(), &Login::default());
         assert_eq!(code, LOGIN_INCOMPLETE);
         assert!(dir.path().read_dir().unwrap().next().is_none());
     }

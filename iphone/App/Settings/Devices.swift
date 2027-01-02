@@ -245,6 +245,8 @@ private struct NeededPlugins: View {
 /// three words both screens show.
 struct PairPage: View {
     var link: String
+    /// Over the welcome, which has no tabs to leave by.
+    var closes = false
     @State private var showing = true
     @State private var typed = ""
     @State private var keep = true
@@ -261,7 +263,7 @@ struct PairPage: View {
     var body: some View {
         let _ = Nori.shared.changes.sync, s = SyncState.read(), p = s.pairing
         SettingsScroll {
-            PushedTitle(Say.syncPair)
+            PushedTitle(text: Say.syncPair) { if closes { GlyphButton(glyph: Iconoir.xmark, label: Say.cancel, size: 22, side: 48) { dismiss() } } }
             VStack(alignment: .leading, spacing: 16) {
                 if let c = p["confirm"] as? [String: Any] { confirm(c) } else if let j = p["join"] as? [String: Any] {
                     let name = j["name"] as? String ?? ""

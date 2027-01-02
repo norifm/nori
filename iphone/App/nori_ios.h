@@ -21,6 +21,7 @@ void nori_ios_free(char *s);
 /// A borrowed view of a Rust answer. Free an owned result once with nori_ios_value_free.
 /// Never free a page callback's answer or any child. Every view expires with its answer.
 typedef struct NoriValue NoriValue;
+typedef struct NoriLogin NoriLogin;
 typedef struct { const uint8_t *bytes; size_t len; } NoriText;
 typedef struct { const NoriValue *node; size_t count; } NoriChildren;
 #define NORI_VALUE_NULL 0
@@ -883,6 +884,8 @@ char *nori_ios_proxy(const char *address, const char *user, const char *password
 #define NORI_LOGIN_IO 18
 /// Saved over a profile, which the profile open took in place: nothing opens again.
 #define NORI_LOGIN_KEPT 21
+/// Taken back before anything was saved (nori_ios_login_cancel).
+#define NORI_LOGIN_CANCELLED 24
 #define NORI_ERROR_NO_FILTERS 19
 #define NORI_ERROR_PLAYLIST_READ_ONLY 20
 #define NORI_ERROR_PLAYLIST_CHANGED 22
@@ -934,7 +937,14 @@ void nori_ios_jam_admit(const char *member, int32_t accept);
 /// `nori_ios_free`, or is set NULL. `form` is {id, kind, url, user, password, name, alt, key,
 /// headers, legacyAuth, selfSigned, wifiOnly, clientCert, clientCertPassword, proxy, proxyUser, proxyPassword, ownAddress, syncOff, saved}: `id` from nori_ios_new_id or a saved profile's, `alt` the second address, `key` an API key
 /// that stands in for the password, `headers` one per line, the switches booleans; any may be missing.
-int32_t nori_ios_login(const char *data_dir, NoriValue *form, char **detail);
+/// `login` is from nori_ios_login_new, for this one call: NORI_LOGIN_CANCELLED when it was taken back.
+int32_t nori_ios_login(const char *data_dir, NoriValue *form, const NoriLogin *login, char **detail);
+/// One sign-in, to send with nori_ios_login. Free it once that returned.
+NoriLogin *nori_ios_login_new(void);
+void nori_ios_login_free(NoriLogin *login);
+/// Takes `login` back, sent or not, without waiting: 1 when nothing of it is saved, now or later; 0 once its profile
+/// was, whose answer is on its way.
+int32_t nori_ios_login_cancel(const NoriLogin *login);
 /// 1 when saving `form` (nori_ios_login's) gives a synced profile an address the other devices do not have:
 /// ask who uses it, and send the answer as its `ownAddress`, true for this iPhone only.
 int32_t nori_ios_address_asked(NoriValue *form);
