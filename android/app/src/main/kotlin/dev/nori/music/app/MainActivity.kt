@@ -162,7 +162,10 @@ class MainActivity : ComponentActivity() {
         }
         val cold = firstActivity
         firstActivity = false
-        enableEdgeToEdge()
+        // No system scrim behind the navigation buttons: the page already fades into its own color there, and the
+        // icons follow it (SystemBarIcons).
+        val bare = android.graphics.Color.TRANSPARENT
+        enableEdgeToEdge(navigationBarStyle = androidx.activity.SystemBarStyle.light(bare, bare))
         // A turn of the phone dissolves the old layout into the new one rather than spinning a picture of the
         // whole screen round, bar and all. Seamless, as this
         // was, is not honoured with the status bar shown, and the system cut to black instead.

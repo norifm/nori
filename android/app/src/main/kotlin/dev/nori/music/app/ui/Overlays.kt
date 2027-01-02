@@ -129,6 +129,11 @@ val LocalHiddenBars = staticCompositionLocalOf<State<HiddenBars>> { mutableState
 private fun AppStatusBar() {
     val hidden = LocalHiddenBars.current.value
     val view = LocalView.current
+    // No system scrim behind the navigation buttons here either (MainActivity), from the first frame on.
+    DisposableEffect(view) {
+        if (android.os.Build.VERSION.SDK_INT >= 29) (view.parent as? DialogWindowProvider)?.window?.isNavigationBarContrastEnforced = false
+        onDispose {}
+    }
     LaunchedEffect(hidden) {
         val window = (view.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
         hidden.applyTo(window, view)

@@ -920,40 +920,49 @@ private fun androidx.compose.material3.ColorScheme.dressedIn(l: Look): androidx.
     )
 }
 
+/** Whether a page wants dark icons in the [status] bar at its top and among the [navigation] buttons at its foot. */
+class BarIcons(val status: () -> Boolean, val navigation: () -> Boolean)
+
 /**
- * Who the status bar icons follow: the page or player that last came up and is still here, else the app.
+ * Who the system bars' icons follow: the page or player that last came up and is still here, else the app.
  * Asked each time rather than remembered, so a theme changed under a page holds when that page goes.
  */
 @androidx.compose.runtime.Stable
 class StatusBarLooks {
     var app: Look? by mutableStateOf(null)
-    val over = androidx.compose.runtime.mutableStateListOf<androidx.compose.runtime.State<() -> Boolean>>()
-    val darkIcons: Boolean? get() = over.lastOrNull()?.value?.invoke() ?: app?.wantsDarkIcons
+    val over = androidx.compose.runtime.mutableStateListOf<androidx.compose.runtime.State<BarIcons>>()
+    val darkStatus: Boolean? get() = over.lastOrNull()?.value?.status?.invoke() ?: app?.wantsDarkIcons
+    val darkNavigation: Boolean? get() = over.lastOrNull()?.value?.navigation?.invoke() ?: app?.wantsDarkIcons
 }
 
 val LocalStatusBarLooks = androidx.compose.runtime.staticCompositionLocalOf { StatusBarLooks() }
 
 private val Look.wantsDarkIcons: Boolean get() = argb(CoverLook.STATUS_LIGHT) != 0
 
-/** Keeps the window's status bar icons on what [looks]' top one asks for (a light page gets dark icons), as it changes colour too. */
+/** Keeps the window's status bar icons and navigation buttons on what [looks]' top one asks for (a light page gets dark icons), as it changes colour too. */
 @Composable
 fun StatusBarIconsFollow(looks: StatusBarLooks) {
     val view = androidx.compose.ui.platform.LocalView.current
     val controller = remember(view) {
         (view.context as? android.app.Activity)?.window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
     }
-    LaunchedEffect(controller, looks) {
+    // A turn or the system's day and night leave the activity up, and enableEdgeToEdge then puts back the icons it
+    // started with: asked again after each.
+    val turned = androidx.compose.ui.platform.LocalConfiguration.current
+    LaunchedEffect(controller, looks, turned) {
         if (controller == null) return@LaunchedEffect
-        androidx.compose.runtime.snapshotFlow { looks.darkIcons }
-            .collect { dark -> if (dark != null) controller.isAppearanceLightStatusBars = dark }
+        androidx.compose.runtime.snapshotFlow { looks.darkStatus to looks.darkNavigation }.collect { (status, navigation) ->
+            if (status != null) controller.isAppearanceLightStatusBars = status
+            if (navigation != null) controller.isAppearanceLightNavigationBars = navigation
+        }
     }
 }
 
-/** Status bar icons follow [look] for as long as this is composed, white while [overCover]: a cover is under them, shaded for white. */
+/** The system bars' icons follow [look] for as long as this is composed, the status bar's white while [overCover]: a cover is under them, shaded for white. */
 @Composable
 fun SystemBarIcons(look: Look, overCover: () -> Boolean = { false }) {
     val looks = LocalStatusBarLooks.current
-    val mine = androidx.compose.runtime.rememberUpdatedState({ !overCover() && look.wantsDarkIcons })
+    val mine = androidx.compose.runtime.rememberUpdatedState(BarIcons({ !overCover() && look.wantsDarkIcons }, { look.wantsDarkIcons }))
     androidx.compose.runtime.DisposableEffect(looks) {
         looks.over += mine
         onDispose { looks.over -= mine }
