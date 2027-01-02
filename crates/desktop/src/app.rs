@@ -5053,7 +5053,8 @@ impl App {
                 playlist_detail_note(&ui, &d.playlist, notes);
                 // Filling, as many as its source says, its length still unknown.
                 let caption = match (d.songs.is_empty(), d.filling) {
-                    (true, _) => String::new(),
+                    (true, true) => String::new(),
+                    (true, false) => words::songs(0),
                     (false, true) => words::songs(d.total as usize),
                     (false, false) => words::songs_caption(d.total as usize, d.seconds),
                 };
@@ -13172,12 +13173,16 @@ fn playlist_row(p: &nori_core::Playlist, notes: bool, shared: bool) -> Card {
     card
 }
 
+/// How many songs `p` has, where that is known: a provider's 0 is one it has not counted.
+fn playlist_count(p: &nori_core::Playlist) -> Option<u32> {
+    p.song_count.filter(|n| *n > 0 || !nori_core::is_provider_id(&p.id))
+}
+
 /// A playlist's card: its song count, or its own line (a provider's, who made it) when not counted.
 fn playlist_card(p: &nori_core::Playlist) -> Card {
-    let sub = match (p.song_count, &p.comment) {
-        (Some(0) | None, Some(line)) => line.clone(),
-        (Some(n), _) => words::songs(n as usize),
-        (None, None) => String::new(),
+    let sub = match playlist_count(p) {
+        Some(n) => words::songs(n as usize),
+        None => p.comment.clone().unwrap_or_default(),
     };
     Card { id: p.id.as_str().into(), source: card_source(&p.source), owner: p.owner.as_deref().unwrap_or_default().into(), readonly: p.read_only == Some(true), writable: p.read_only == Some(false), title: p.name.as_str().into(), sub: sub.into(), art: p.cover_art.clone().unwrap_or_default().into(), sub_artist: SharedString::default(), kind: 2, remote: nori_core::is_provider_id(&p.id), count: p.song_count.unwrap_or(0) as i32, seconds: p.duration as i32, mixed: p.mixed, ..Default::default() }
 }
@@ -13186,7 +13191,7 @@ fn playlist_card(p: &nori_core::Playlist) -> Card {
 fn shared_playlist_card(p: &nori_core::Playlist) -> Card {
     let mut card = playlist_card(p);
     if let Some(owner) = p.owner.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
-        card.sub = match p.song_count.filter(|n| *n > 0) {
+        card.sub = match playlist_count(p) {
             Some(n) => format!("{owner} · {}", words::songs(n as usize)).into(),
             None => owner.into(),
         };
