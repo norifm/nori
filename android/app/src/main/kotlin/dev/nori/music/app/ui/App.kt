@@ -14,8 +14,10 @@ import androidx.compose.runtime.collectAsState
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarData
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SnackbarHostState
@@ -632,6 +634,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
             LocalJam provides { devicesOnJam = true; devicesOpen = true },
             LocalSealTap provides { s, on -> actions.star(s, on) },
             LocalMessages provides actions::tell,
+            LocalSnackbar provides snackbar,
             LocalRules provides rules,
             LocalSourceMarks provides settings.sourceMarks.collectAsStateWithLifecycle().value,
             LocalSourceNames provides settings.sourceNames.collectAsStateWithLifecycle().value,
@@ -894,31 +897,8 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
               JamCalls(chromeLook)
               // Swipe or the X dismisses.
               SnackbarHost(snackbar) { data ->
-                  // Dismiss on release. onDismiss waits for the swipe animation to settle.
-                  @Suppress("DEPRECATION")
-                  val dismiss = androidx.compose.material3.rememberSwipeToDismissBoxState(
-                      confirmValueChange = {
-                          if (it != androidx.compose.material3.SwipeToDismissBoxValue.Settled) {
-                              data.dismiss()
-                              true
-                          } else false
-                      },
-                  )
-                  androidx.compose.material3.SwipeToDismissBox(
-                      state = dismiss,
-                      backgroundContent = {},
-                      enableDismissFromStartToEnd = true,
-                      enableDismissFromEndToStart = true,
-                  ) {
-                      val v = data.visuals
-                      Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                          MessagePill(
-                              v.message, chromeLook, Modifier.widthIn(max = 560.dp), maxLines = 3,
-                              action = v.actionLabel, onAction = data::performAction,
-                              onDismiss = if (v.withDismissAction) data::dismiss else null,
-                          )
-                      }
-                  }
+                  // Keep the timeout here even when a dialog owns the visible notice.
+                  if (LocalWindowInfo.current.isWindowFocused) AppNotice(data, chromeLook)
               }
               }
             }
@@ -945,6 +925,37 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
         }
         PairingHost(settings)
         StandingNotice(settings, noticeRoom)
+    }
+}
+
+internal val LocalSnackbar = staticCompositionLocalOf<SnackbarHostState?> { null }
+
+@Composable
+internal fun AppNotice(data: SnackbarData, chromeLook: Look) {
+    // Dismiss on release. onDismiss waits for the swipe animation to settle.
+    @Suppress("DEPRECATION")
+    val dismiss = androidx.compose.material3.rememberSwipeToDismissBoxState(
+        confirmValueChange = {
+            if (it != androidx.compose.material3.SwipeToDismissBoxValue.Settled) {
+                data.dismiss()
+                true
+            } else false
+        },
+    )
+    androidx.compose.material3.SwipeToDismissBox(
+        state = dismiss,
+        backgroundContent = {},
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = true,
+    ) {
+        val v = data.visuals
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            MessagePill(
+                v.message, chromeLook, Modifier.widthIn(max = 560.dp), maxLines = 3,
+                action = v.actionLabel, onAction = data::performAction,
+                onDismiss = if (v.withDismissAction) data::dismiss else null,
+            )
+        }
     }
 }
 

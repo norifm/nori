@@ -50,6 +50,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +69,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -120,6 +131,25 @@ private fun AppStatusBar() {
     }
 }
 
+// A sheet slides inside its own window. Anchor the notice to the window
+// instead of the sheet so it stays still during a drag.
+private object NoticePosition : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize,
+    ) = IntOffset((windowSize.width - popupContentSize.width) / 2, 0)
+}
+
+@Composable
+private fun OverlayNotice() {
+    val data = LocalSnackbar.current?.currentSnackbarData ?: return
+    if (!LocalWindowInfo.current.isWindowFocused) return
+    Popup(popupPositionProvider = NoticePosition) {
+        Box(Modifier.padding(top = 8.dp, start = 12.dp, end = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+            key(data) { AppNotice(data, rememberChromeLook()) }
+        }
+    }
+}
+
 /**
  * How a dialog arrives: a card in the middle over a scrim, a page over the whole screen, or (Bare) a moment
  * over the whole screen that draws and moves all of itself: no scrim, it comes and goes at once.
@@ -164,6 +194,7 @@ fun <T : Any> NoriDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
     ) {
         AppStatusBar()
+        OverlayNotice()
         // Back on a screen that was let go of, it stands there as it was left.
         var arrived by rememberSaveable { mutableStateOf(false) }
         val shownAt = remember { Animatable(if (arrived) 1f else 0f) }
@@ -382,6 +413,7 @@ fun <T : Any> NoriSheet(
                 dragHandle = { SheetHandle(state, scheme.outlineVariant) },
             ) {
                 AppStatusBar()
+                OverlayNotice()
                 // On a TV the remote starts on the sheet's first control and stays among them: above them were only
                 // Material's handle and scrim, focused with nothing to show for it.
                 androidx.compose.foundation.layout.Column(Modifier.nestedScroll(remember(state) { StaysDown(state) }).sheetHoldsRemote()) {
