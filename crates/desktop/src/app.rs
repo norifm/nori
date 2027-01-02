@@ -2431,11 +2431,11 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
     app
 }
 
-/// Keep visible overlays sharp through the lyrics blur and the fades under the player and top bar.
+/// Keep overlays sharp through the lyrics blur and above both bars.
 fn over_page(ui: &AppWindow) -> Vec<Raised> {
     let over = ui.global::<crate::OverPage>();
     let raised = |p: crate::Pane| Raised { rect: [p.x, p.y, p.width, p.height], radius: p.radius };
-    // The note slides offscreen after its text clears. Follow the pill through both animations.
+    // The note keeps sliding after dismissal. Follow it through both animations.
     let note = ui.get_note_pane();
     [
         (note.y + note.height > 0.0).then(|| raised(note)),
@@ -17433,10 +17433,18 @@ pub(crate) mod tests {
         let y = || toast.absolute_position().y;
         slide(&ui, y, || ui.set_note("".into()), 18);
         let hidden = y();
-        slide(&ui, y, || ui.set_note("Saved".into()), 18);
+        slide(&ui, y, || {
+            ui.set_note("Saved".into());
+            ui.set_note_action("Undo".into());
+        }, 18);
         let shown = y();
         assert!(hidden < 0.0 && shown >= 0.0);
-        slide(&ui, y, || ui.set_note("".into()), 6);
+        let width = ui.get_note_pane().width;
+        slide(&ui, y, || {
+            ui.set_note("".into());
+            ui.set_note_action("".into());
+        }, 6);
+        assert_eq!(ui.get_note_pane().width, width, "the notice keeps its words while crossing the bar");
         assert!(y() > hidden && y() < shown);
         slide(&ui, y, || ui.set_note("Removed".into()), 18);
         assert_eq!(y(), shown);
