@@ -13603,9 +13603,9 @@ export component AppWindow inherits Window {
     in property <[SketchPart]> sketch;
     // A refresh leaves what the page already shows in place.
     waiting := Waiting {
-        reading: root.loading && (root.list-empty || root.view == View.page || root.view == View.import
+        reading: root.page-unread || (root.loading && (root.list-empty || root.view == View.page || root.view == View.import
             || (root.view == View.shelf && root.shelf-cards.length == 0)
-            || (root.view == View.stats && !root.stats-ready));
+            || (root.view == View.stats && !root.stats-ready)));
     }
     in property <string> failed;
     in property <string> note;
@@ -13949,6 +13949,11 @@ export component AppWindow inherits Window {
     in property <bool> page-songs-more;
     // The playlist shown is still filling in: the rest of its songs are on their way.
     in property <bool> page-filling;
+    // A playlist or mix on the page without a song to show, not one the Filter hides: known to hold none once it
+    // is read whole, and still being read while it fills (a source may answer before its first songs).
+    property <bool> page-bare: root.view == View.page && root.page-kind == PageLayout.list && root.page-songs.length == 0 && root.find-text == "" && root.failed == "";
+    out property <bool> page-empty: root.page-bare && !root.loading && !root.page-filling;
+    property <bool> page-unread: root.page-bare && root.page-filling;
     callback all-songs(int);
     // An artist's releases, a shelf per kind (pages.rs's `release_groups`).
     in property <[Shelf]> page-shelves;
@@ -18522,11 +18527,15 @@ export component AppWindow inherits Window {
                                                     width: clamp(toolbar.width, self.min-width, self.preferred-width);
                                                     alignment: start;
                                                     // Artists play all releases even without individual song rows.
-                                                    on: root.page-kind == PageLayout.artist || root.page-songs.length > 0;
+                                                    // A list's are off only once it is known to be empty: before that
+                                                    // they play what its source has. One that failed has nothing.
+                                                    on: root.page-kind == PageLayout.artist || root.page-songs.length > 0
+                                                        || (root.page-kind == PageLayout.list && !root.page-empty && root.failed == "");
                                                     seal: root.page-can-star && (root.page-kind != PageLayout.list || root.page-seals);
                                                     liked: root.page-starred;
                                                     shuffle-lit: root.page-shuffle-lit;
-                                                    pausing: root.page-pausing;
+                                                    // Its queue may still play after its last song was taken out.
+                                                    pausing: root.page-pausing && !root.page-empty;
                                                     can-save: root.page-can-save;
                                                     play(shuffle) => { root.play-page(shuffle); }
                                                     star => { root.page-star(); }
@@ -18815,7 +18824,7 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                if root.page-filling: Text {
+                                if root.page-filling && !root.page-unread: Text {
                                     height: 44px;
                                     text: L10n.t("More songs on the way");
                                     color: Theme.dim;
@@ -18830,7 +18839,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 // A playlist or mix that holds nothing says so under its head.
-                                if root.page-kind == PageLayout.list && root.page-songs.length == 0 && !root.loading: EmptyNote {
+                                if root.page-empty: EmptyNote {
                                     padding-top: 48px;
                                     icon: Icons.music-note;
                                     title: L10n.t("No songs yet");

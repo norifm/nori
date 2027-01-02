@@ -7845,6 +7845,10 @@ impl App {
     }
 
     fn play_page(&self, shuffle: bool) {
+        // The keys ask too, past the page's dimmed buttons.
+        if self.ui().get_page_empty() {
+            return;
+        }
         let Some(fetch) = self.page_fetch.clone() else { return };
         self.play_fetched(fetch, &self.page_songs, shuffle);
     }
@@ -21663,6 +21667,36 @@ pub(crate) mod tests {
         assert!(!noted(), "a list with a song says nothing of none");
         play();
         assert_eq!(played.get(), 1, "a list with a song plays");
+
+        // A source may answer before its first songs: still reading, whether or not the page waited on it.
+        ui.set_page_songs(ModelRc::default());
+        ui.set_page_filling(true);
+        for loading in [true, false] {
+            ui.set_loading(loading);
+            settled(&ui);
+            assert!(!noted() && !ui.get_page_empty(), "not empty before it is read");
+            assert!(!shown(&ui, "More songs on the way"), "nothing for more to follow");
+        }
+        play();
+        assert_eq!(played.get(), 2, "Play takes what its source has");
+        ui.set_page_songs(song_rows(&["Glass Harbour"]));
+        settled(&ui);
+        assert!(shown(&ui, "More songs on the way") && !noted());
+
+        // A Filter with no match hides the songs, it does not empty the list.
+        ui.set_page_filling(false);
+        ui.set_page_songs(ModelRc::default());
+        ui.set_find_text("zz".into());
+        settled(&ui);
+        assert!(!noted() && !ui.get_page_empty());
+        ui.set_find_text("".into());
+
+        // Read whole with its last song gone, while the queue it started still plays.
+        ui.set_page_pausing(true);
+        settled(&ui);
+        assert!(noted() && !shown(&ui, "Pause"), "an empty list has nothing to pause");
+        play();
+        assert_eq!(played.get(), 2, "and its Play does nothing");
     }
 
     #[test]
