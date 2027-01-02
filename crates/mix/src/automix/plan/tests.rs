@@ -1355,8 +1355,9 @@ fn weak_grids_are_not_beat_matched() {
     assert_eq!(p.in_start_ms, 120);
 }
 
-/// `n` bars of `bar` ms from `from`, each as `f` makes it from its index.
-fn bars(from: f64, bar: f64, n: usize, f: impl Fn(usize) -> BarProfile) -> Vec<BarProfile> {
+/// `n` bars of `bar` ms from `from`, each as `f` makes it from its index. `dyn`, like the other helpers every test here
+/// calls with a closure of its own: a generic one is compiled and optimized again for each.
+fn bars(from: f64, bar: f64, n: usize, f: &dyn Fn(usize) -> BarProfile) -> Vec<BarProfile> {
     (0..n).map(|i| BarProfile { start_ms: (from + i as f64 * bar).round() as i64, ..f(i) }).collect()
 }
 
@@ -1386,7 +1387,11 @@ fn sung_bars(t: TrackAnalysis) -> TrackAnalysis {
 }
 
 /// `t`'s last 32 bars and first 32 as `f` makes them.
-fn profiled(t: TrackAnalysis, f: impl Fn(usize) -> BarProfile + Copy) -> TrackAnalysis {
+fn profiled(t: TrackAnalysis, f: impl Fn(usize) -> BarProfile) -> TrackAnalysis {
+    profiled_by(t, &f)
+}
+
+fn profiled_by(t: TrackAnalysis, f: &dyn Fn(usize) -> BarProfile) -> TrackAnalysis {
     let bar = 4.0 * 60_000.0 / t.bpm;
     let last = t.beat_offset_ms + ((t.silence_end_ms as f64 - t.beat_offset_ms) / bar).floor() * bar - bar;
     TrackAnalysis { outro_bars: bars(last - 31.0 * bar, bar, 32, f), intro_bars: bars(t.beat_offset_ms, bar, 32, f), ..t }
@@ -1760,10 +1765,10 @@ fn a_quiet_opening_blends_under_a_cold_ending_before_the_band_enters() {
 #[test]
 fn a_break_before_the_pickup_keeps_the_cues_and_catches_the_last_full_bar() {
     let a = TrackAnalysis {
-        outro_bars: bars(220_000.0, 2000.0, 8, |i| BarProfile { level_db: if i < 3 { 0.0 } else { -16.0 }, ..band(i) }),
+        outro_bars: bars(220_000.0, 2000.0, 8, &|i| BarProfile { level_db: if i < 3 { 0.0 } else { -16.0 }, ..band(i) }),
         ..track(120.0)
     };
-    let b = TrackAnalysis { intro_bars: bars(0.0, 2000.0, 8, band), ..track(120.0) };
+    let b = TrackAnalysis { intro_bars: bars(0.0, 2000.0, 8, &band), ..track(120.0) };
     let mut p = blank(TransitionKind::BeatMatched, 220_000, 0, 12_000, String::new());
     p.in_delay_ms = 6000;
     p.in_fade_start_ms = 6000;
@@ -1792,8 +1797,8 @@ fn a_break_before_the_pickup_keeps_the_cues_and_catches_the_last_full_bar() {
 fn a_fading_band_hands_over_early_unless_the_two_singers_need_the_space() {
     let mut a = track(120.0);
     let mut b = track(120.0);
-    a.outro_bars = bars(220_000.0, 2000.0, 8, |i| BarProfile { level_db: -9.0, ..band(i) });
-    b.intro_bars = bars(0.0, 2000.0, 8, band);
+    a.outro_bars = bars(220_000.0, 2000.0, 8, &|i| BarProfile { level_db: -9.0, ..band(i) });
+    b.intro_bars = bars(0.0, 2000.0, 8, &band);
     let mut p = blank(TransitionKind::FilterRide, 220_000, 0, 12_000, String::new());
     p.bass_swap = Some(BassSwap { at_ms: 7000, len_ms: 2000, cut_hz: 200.0 });
     p.held_back = Some(crate::types::HeldBack { part: crate::types::Part::Drums, from_ms: 0, at_ms: 8000, db: -24.0 });
@@ -1968,7 +1973,7 @@ fn save_a_sudden_instrumental_drop_for_after_the_last_refrain() {
     let a = TrackAnalysis { vocal_end_ms: 228_000, exit_ms: 232_000, ..track(120.0) };
     let mut b = TrackAnalysis {
         drop_ms: 16_000,
-        intro_bars: bars(0.0, 2_000.0, 12, |i| if i < 8 { held_back(i) } else { band(i) }),
+        intro_bars: bars(0.0, 2_000.0, 12, &|i| if i < 8 { held_back(i) } else { band(i) }),
         ..track(120.0)
     };
     let mut m = blank(TransitionKind::BeatMatched, 204_000, 0, 36_000, String::new());
@@ -2018,7 +2023,7 @@ fn let_a_long_instrumental_intro_wait_for_the_closing_refrain() {
     };
     let mut b = TrackAnalysis {
         intro_end_ms: 24_000, vocal_start_ms: 42_000, vocal_end_ms: 185_000,
-        intro_bars: bars(0.0, 2_000.0, 12, band), ..track(120.0)
+        intro_bars: bars(0.0, 2_000.0, 12, &band), ..track(120.0)
     };
     let mut m = blank(TransitionKind::BeatMatched, 204_000, 0, 36_000, String::new());
     m.bass_swap = Some(BassSwap { at_ms: 7_500, len_ms: 500, cut_hz: BASS_CUT_HZ });
@@ -3196,7 +3201,7 @@ fn last_kit() -> (TransitionPlan, TrackAnalysis, TrackAnalysis) {
 #[test]
 fn bring_the_first_line_over_the_groove_before_two_quiet_bars() {
     let (mut old, mut a, mut b) = last_kit();
-    a.outro_bars = bars(212_120., 2_000., 12, |i| if (4..6).contains(&i) { held_back(i) } else { band(i) });
+    a.outro_bars = bars(212_120., 2_000., 12, &|i| if (4..6).contains(&i) { held_back(i) } else { band(i) });
     b.silence_start_ms = 0;
     b.vocal_start_ms = 7_000;
     b.intro_end_ms = 8_000;
@@ -3258,7 +3263,7 @@ fn answer_the_sustained_last_note_instead_of_losing_the_refrain() {
     let mid = later.in_eq.unwrap().mid.unwrap();
     assert!(mid.db < 0.0 && mid.window.start_ms < entry && mid.window.end_ms > entry);
 
-    b.intro_bars = bars(100.0, 1_400.0, 9, |i| if i < 8 { held_back(i) } else { band(i) });
+    b.intro_bars = bars(100.0, 1_400.0, 9, &|i| if i < 8 { held_back(i) } else { band(i) });
     let drop = play(&old, &a, &b).unwrap();
     assert_eq!(drop.in_start_ms, b.intro_bars[2].start_ms);
     assert_eq!(drop.in_start_ms + swap_at(&drop), b.intro_bars[8].start_ms);
@@ -3398,7 +3403,7 @@ fn sustained_note() -> (TrackAnalysis, TrackAnalysis) {
 fn let_a_singer_answer_a_held_note_on_the_following_beat() {
     let n = Edge::LEVELS;
     let (mut a, mut b) = sustained_note();
-    b.intro_bars = bars(0.0, 2_000.0, 8, |_| BarProfile { pulse: 0.0, ..band(0) });
+    b.intro_bars = bars(0.0, 2_000.0, 8, &|_| BarProfile { pulse: 0.0, ..band(0) });
     b.vocal_start_ms = 550;
     b.head.as_mut().unwrap().parts[3 * n + 2..3 * n + 8].fill(20);
     let play = |a: &TrackAnalysis, b: &TrackAnalysis| moves::reverb_wash(&unmatched(a, b, &dj())).unwrap().plan;
@@ -5092,6 +5097,10 @@ fn places_and_moments_agree() {
 
 /// Beats from `from` to `to` ms at 120 BPM, each pushed `drift(k)` ms; a bar every four from 120 ms.
 fn beats_at(from: f64, to: f64, drift: impl Fn(i64) -> f64) -> Vec<crate::types::Beat> {
+    beats_by(from, to, &drift)
+}
+
+fn beats_by(from: f64, to: f64, drift: &dyn Fn(i64) -> f64) -> Vec<crate::types::Beat> {
     let beat = 500.0;
     let (k0, k1) = (((from - 120.0) / beat).ceil() as i64, ((to - 120.0) / beat).floor() as i64);
     (k0..=k1).map(|k| crate::types::Beat { at_ms: (120.0 + k as f64 * beat + drift(k)).round() as i64, downbeat: k % 4 == 0, sure: true }).collect()
@@ -7345,7 +7354,7 @@ fn a_short_song_is_not_cued_into_its_ending() {
     for (duration, hit) in [(60_000, 16), (50_000, 10)] {
         let at = (120.0 + f64::from(hit) * bar) as i64;
         let mut b = TrackAnalysis { duration_ms: duration, silence_end_ms: duration, mixramp_end_ms: duration - 1_000, drop_ms: at, intro_end_ms: at, head: listened(0..0), ..track(97.0) };
-        b.intro_bars = bars(120.0, bar, (duration as f64 / bar) as usize, |i| if i < hit as usize { BarProfile { level_db: -9.0, low_db: -20.0, pulse: 0.1, ..band(i) } } else { band(i) });
+        b.intro_bars = bars(120.0, bar, (duration as f64 / bar) as usize, &|i| if i < hit as usize { BarProfile { level_db: -9.0, low_db: -20.0, pulse: 0.1, ..band(i) } } else { band(i) });
         let quiet = (at / Edge::LEVEL_MS) as usize;
         let head = b.head.as_mut().unwrap();
         head.levels[..quiet].fill(40);
@@ -7361,7 +7370,7 @@ fn a_short_song_is_not_cued_into_its_ending() {
 fn silence_after_the_music_is_no_room_for_a_mix() {
     let (duration, end, at) = (70_000, 46_666, 32_120);
     let mut b = TrackAnalysis { duration_ms: duration, silence_end_ms: end, mixramp_end_ms: end - 1_000, drop_ms: at, intro_end_ms: at, ..track(120.0) };
-    b.intro_bars = bars(120.0, 2_000.0, 23, |i| if i < 16 { held_back(i) } else { band(i) });
+    b.intro_bars = bars(120.0, 2_000.0, 23, &|i| if i < 16 { held_back(i) } else { band(i) });
     let a = profiled(track(120.0), band);
     let p = plan(Some(&a), Some(&b), 240_000, duration, &dj());
     let alone = p.in_start_ms as f64 + p.in_song_ms(p.duration_ms as f64);

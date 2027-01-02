@@ -1050,25 +1050,30 @@ pub fn totals(scores: &[SongScore]) -> Totals {
 
 /// `f` over `items` on a few threads, in order.
 fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    on_threads(items, std::thread::available_parallelism().map_or(4, |n| n.get().min(6)), f)
+}
+
+/// `f` over `items` on up to `threads` threads, in order.
+pub(super) fn on_threads<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let done: Vec<_> = items.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    share_out(items.len(), threads, &|k| *done[k].lock().unwrap() = Some(f(&items[k])));
+    done.into_iter().map(|d| d.into_inner().unwrap().unwrap()).collect()
+}
+
+/// Compile the scoped thread loop once for all callbacks.
+fn share_out(n: usize, threads: usize, one: &(dyn Fn(usize) + Sync)) {
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(6));
-    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut mine = Vec::new();
-                    loop {
-                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(item) = items.get(k) else { return mine };
-                        mine.push((k, f(item)));
-                    }
-                })
-            })
-            .collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap()).collect()
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(n) {
+            scope.spawn(|| loop {
+                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if k >= n {
+                    break;
+                }
+                one(k);
+            });
+        }
     });
-    done.sort_by_key(|d| d.0);
-    done.into_iter().map(|d| d.1).collect()
 }
 
 struct Recording {

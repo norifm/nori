@@ -2,7 +2,7 @@
 
 use super::structure::camelot;
 use super::*;
-use super::eval::{grid, precision, Song, Style, DRUMS, FULL, KEYS};
+use super::eval::{grid, on_threads, precision, Song, Style, DRUMS, FULL, KEYS};
 use super::synth::*;
 use super::eval::Rng;
 use crate::pcm::Encoding;
@@ -13,7 +13,7 @@ fn octave_ok(got: f64, want: f64, tol: f64) -> bool {
 
 /// `f` over every case, one thread each, results in case order (rendering and analysis dominate test time).
 fn each<C: Sync, R: Send>(cases: &[C], f: impl Fn(&C) -> R + Sync) -> Vec<R> {
-    std::thread::scope(|s| cases.iter().map(|c| s.spawn(|| f(c))).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect())
+    on_threads(cases, cases.len(), f)
 }
 
 /// However an ending falls on its bars, the last one kept lies in the music: one past its end hid them all from a song

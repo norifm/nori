@@ -193,6 +193,15 @@ fn continuation(pick: usize, near: &[Waiting], s: &AutoMixSettings) -> f64 {
 /// mix well the one whose mix is worth the most (`worth`, None without a reliable score), else the first in turn. A song
 /// that has waited long enough goes first.
 pub fn next(end: &Ends, near: &[Waiting], s: &AutoMixSettings, worth: impl Fn(usize) -> Option<f64>) -> usize {
+    choose(end, near, s, &worth)
+}
+
+/// Each score plans a transition. Share the search and sorting code across all scoring callbacks.
+type Worth<'a> = dyn Fn(usize) -> Option<f64> + 'a;
+/// What the mix after that one is worth, by the entry before it and the two it is between.
+type Following<'a> = dyn Fn(Option<usize>, usize, usize) -> Option<f64> + 'a;
+
+fn choose(end: &Ends, near: &[Waiting], s: &AutoMixSettings, worth: &Worth) -> usize {
     if s.style != MixStyle::Dj || near.first().is_none_or(|w| w.passed >= LOOK) {
         return 0;
     }
@@ -291,10 +300,17 @@ pub fn next_in_run(
     worth: impl Fn(usize) -> Option<f64>, following: impl Fn(Option<usize>, usize, usize) -> Option<f64>,
     accept: impl Fn(usize, Audition) -> bool,
 ) -> usize {
+    choose_in_run(end, near, s, prepared, &worth, &following, &accept)
+}
+
+fn choose_in_run(
+    end: &Ends, near: &[Waiting], s: &AutoMixSettings, prepared: Option<usize>,
+    worth: &Worth, following: &Following, accept: &dyn Fn(usize, Audition) -> bool,
+) -> usize {
     if s.style != MixStyle::Dj || !s.keep_pitch || s.max_tempo_change_pct != MixStyle::Dj.tempo_pct()
         || near.len() < 3 || near.len() > LOOK || near[0].passed >= LOOK || near.iter().any(|w| w.ends.is_none())
     {
-        return next(end, near, s, worth);
+        return choose(end, near, s, worth);
     }
     // A second opinion can revisit the same pair. Cache refusals as well
     // as scores by queue position within this decision.
@@ -307,7 +323,7 @@ pub fn next_in_run(
         memo.set(scores);
         value
     };
-    let mut first = next(end, near, s, probe);
+    let mut first = choose(end, near, s, &probe);
     // Compare the exit again at its new position. Leave the first
     // song in place if its opening was never examined. A continuation
     // bonus is at most a tenth, so require a larger lead to overrule it.
@@ -317,10 +333,10 @@ pub fn next_in_run(
         }
     }
     let mut scores = memo.get();
-    let pick = expand(end, near, s, probe, first, &mut scores).unwrap_or_else(||
-        choose_route(near, s, first, &scores, following, |i, current| accept(i, Audition::Contrast { current })));
+    let pick = expand(end, near, s, &probe, first, &mut scores).unwrap_or_else(||
+        choose_route(near, s, first, &scores, following, &|i, current| accept(i, Audition::Contrast { current })));
     let Some(last) = end.treble else { return pick };
-    if let Some(i) = texture::compare(last, near, pick, probe) {
+    if let Some(i) = texture::compare(last, near, pick, &probe) {
         return if accept(i, Audition::Pickup) { i } else { pick };
     }
     if !s.filter_effects || !s.beat_match || s.gapless { return pick; }
@@ -336,7 +352,7 @@ type Trials = [Option<Option<f64>>; LOOK];
 /// Try up to three more openings. A decisive win needs no tie-break.
 fn expand(
     end: &Ends, near: &[Waiting], s: &AutoMixSettings,
-    worth: impl Fn(usize) -> Option<f64>, pick: usize, scores: &mut Trials,
+    worth: &Worth, pick: usize, scores: &mut Trials,
 ) -> Option<usize> {
     // Reserve one of the three extra auditions for a change of
     // pulse. A musical bridge may be invisible to the tempo shortlist.
@@ -405,8 +421,7 @@ fn expand(
 
 fn choose_route(
     near: &[Waiting], s: &AutoMixSettings, pick: usize, scores: &Trials,
-    following: impl Fn(Option<usize>, usize, usize) -> Option<f64>,
-    contrast: impl Fn(usize, usize) -> bool,
+    following: &Following, contrast: &dyn Fn(usize, usize) -> bool,
 ) -> usize {
     let Some(original) = scores[pick] else { return pick };
     let Some(best) = original else {

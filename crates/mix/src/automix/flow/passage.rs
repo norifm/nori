@@ -2,7 +2,7 @@
 //! may still mix. Use the dynamics and arrangement at the two ends
 //! to choose which alternatives deserve a full plan.
 
-use super::{TRIED, Waiting};
+use super::{TRIED, Waiting, Worth};
 use crate::automix::loudness::{db, edge_power};
 use crate::types::{Edge, TrackAnalysis};
 
@@ -78,7 +78,7 @@ impl Passage {
         0.5 * balance + (self.range - next.range).abs() + 12.0 * (self.bpm / next.bpm).log2().abs()
     }
 
-    pub(super) fn retry(&self, near: &[Waiting], worth: impl Fn(usize) -> Option<f64>) -> usize {
+    pub(super) fn retry(&self, near: &[Waiting], worth: &Worth) -> usize {
         if near.first().and_then(|w| w.ends).is_none() { return 0; }
         let mut choices = [(0, f64::INFINITY); TRIED - 1];
         for (i, w) in near.iter().enumerate().skip(1).filter(|(_, w)| w.free) {
