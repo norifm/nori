@@ -129,6 +129,14 @@ case " $* " in
     esac
     ;;
   *" --crate-type lib "*--emit=*link*" --out-dir "*/debug/*)
+    # When a Wasmtime feature changes these two crates gate the rest of the plugin host.
+    case "${CARGO_PKG_NAME-} $* " in
+      *"opt-level="*|*"debuginfo="*|*"instrument-coverage"*) ;;
+      cranelift-codegen" "*" -C strip=debuginfo "*|wasmtime" "*" -C strip=debuginfo "*)
+        export RUSTC_BOOTSTRAP=1
+        set -- "$@" -Zthreads=0
+        ;;
+    esac
     # Generic dependency symbols take space in both the archives and the
     # linked app. Keep Nori's names and honor explicit debugging options.
     case "${CI-}:${CARGO_PKG_NAME-} $* " in

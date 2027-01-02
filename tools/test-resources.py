@@ -373,6 +373,13 @@ else:
 
             lib = ("--crate-type", "lib", "--emit=dep-info,metadata,link", "--out-dir", "target/debug/deps",
                    "-C", "strip=debuginfo")
+            for crate in ("wasmtime", "cranelift_codegen"):
+                command = compile("rustc", crate, "/usr/bin:/bin", *lib)
+                self.assertIn("-Zthreads=0", command)
+                self.assertIn("symbol-mangling-version=hashed", command)
+                for flag in ("-Cdebuginfo=1", "-Copt-level=2", "-Cinstrument-coverage"):
+                    self.assertNotIn("-Zthreads", compile("rustc", crate, "/usr/bin:/bin", *lib, flag))
+                self.assertNotIn("-Zthreads", compile("rustc", crate, "/usr/bin:/bin", *lib[:4], "target/dist/deps", *lib[5:]))
             self.assertIn("symbol-mangling-version=hashed", compile("rustc", "serde", "/usr/bin:/bin", *lib))
             self.assertNotIn("hashed", compile("rustc", "nori_model", "/usr/bin:/bin", *lib))
             self.assertNotIn("hashed", compile("rustc", "serde", "/usr/bin:/bin", *lib, ci="true"))
