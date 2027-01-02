@@ -92,7 +92,8 @@ impl Audio {
     /// Float PCM.
     pub fn pcm_float(rate: u32, channels: usize, samples: &[f32]) -> Audio {
         let frames = (samples.len() / channels) as u64;
-        Audio::Pcm { rate, channels, cycle: Arc::new(samples.iter().flat_map(|v| v.to_le_bytes()).collect()), frames, float: true }
+        let data: Vec<_> = samples.iter().map(|v| v.to_le_bytes()).collect();
+        Audio::Pcm { rate, channels, cycle: Arc::new(data.into_flattened()), frames, float: true }
     }
 
     /// An MP3 file, decoded without a LAME header (the decoder drops its own delay).

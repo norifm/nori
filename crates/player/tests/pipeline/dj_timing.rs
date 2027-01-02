@@ -878,13 +878,18 @@ impl Played {
     /// travels between them.
     fn tone(&self, hz: f64, from: f64, to: f64) -> f64 {
         let at = |t: f64| ((self.zero + t) * self.rate as f64).round() as usize;
-        let (mut re, mut im) = (0.0, 0.0);
-        for f in at(from)..at(to) {
-            let v = self.heard.get(f * 2).map_or(0.0, |&l| l as f64 + self.heard[f * 2 + 1] as f64);
-            let (sin, cos) = (std::f64::consts::TAU * hz * f as f64 / self.rate as f64).sin_cos();
-            (re, im) = (re + v * cos, im + v * sin);
+        let (start, end) = (at(from), at(to));
+        // Goertzel evaluates one Fourier magnitude without a sin/cos pair per sample.
+        // Frames past the recording are silence: they affect the denominator only.
+        let (sin, cos) = (std::f64::consts::TAU * hz / self.rate as f64).sin_cos();
+        let (mut last, mut prev) = (0.0, 0.0);
+        let frames = self.heard.as_chunks::<2>().0;
+        for &[l, r] in &frames[start.min(frames.len())..end.min(frames.len())] {
+            let v = f64::from(l) + f64::from(r);
+            (last, prev) = (v + 2.0 * cos * last - prev, last);
         }
-        20.0 * ((re.hypot(im) * 2.0 / (at(to) - at(from)) as f64 / 8_000.0).max(1e-5)).log10()
+        let magnitude = (last - cos * prev).hypot(sin * prev);
+        20.0 * (magnitude * 2.0 / (end - start) as f64 / 8_000.0).max(1e-5).log10()
     }
 }
 
@@ -1001,10 +1006,14 @@ fn beats(rate: u32, secs: f64, channel: usize, from: f64) -> Vec<i16> {
     marked(rate, secs, channel, from, &marks)
 }
 
-/// What is played of one channel of a case's mix between two moments of it.
-fn between(p: &Played, channel: usize, from: f64, to: f64) -> Vec<i16> {
+/// Both channels of the mix between two moments, in playback order.
+fn stereo(p: &Played, from: f64, to: f64) -> &[i16] {
     let at = |t: f64| ((p.zero + t) * p.rate as f64).round() as usize;
-    (at(from)..at(to)).map(|f| p.heard[f * 2 + channel]).collect()
+    &p.heard[2 * at(from)..2 * at(to)]
+}
+
+fn between(p: &Played, channel: usize, from: f64, to: f64) -> Vec<i16> {
+    stereo(p, from, to).as_chunks::<2>().0.iter().map(|frame| frame[channel]).collect()
 }
 
 /// A roll plays one beat over and over. With that beat still in the file it goes round to its drop as it would have,
@@ -1212,11 +1221,11 @@ fn bass_lands(p: &Played, until: f64) -> f64 {
 /// Whether `cut` has a hole, a click or a peak the whole mix has not, from `from` s on.
 fn rough(whole: &Played, cut: &Played, from: f64, to: f64) -> bool {
     let of = |p: &Played| {
-        let x = [between(p, 0, from, to), between(p, 1, from, to)];
-        let peak = x.iter().flatten().map(|v| v.unsigned_abs() as i32).max().unwrap();
-        let step = x.iter().flat_map(|x| x.windows(2)).map(|w| (w[1] as i32 - w[0] as i32).abs()).max().unwrap();
+        let x = stereo(p, from, to);
+        let peak = x.iter().map(|v| v.unsigned_abs() as i32).max().unwrap();
+        let step = x.iter().zip(&x[2..]).map(|(&a, &b)| (i32::from(a) - i32::from(b)).abs()).max().unwrap();
         // 25 ms holds a whole wave of either bass.
-        let quiet = x[0].chunks(1_102).zip(x[1].chunks(1_102)).any(|(a, b)| a.iter().chain(b).all(|v| v.abs() < 1_000));
+        let quiet = x.chunks(2 * 1_102).any(|chunk| chunk.iter().all(|v| v.unsigned_abs() < 1_000));
         (peak, step, quiet)
     };
     let ((peak, step, quiet), (most, steepest, hole)) = (of(whole), of(cut));
@@ -1238,8 +1247,8 @@ fn a_bass_handoff_the_file_still_reaches_keeps_its_beat() {
         ends.map(|end| {
             let cut = play_until(end);
             let lands = bass_lands(&cut, len);
-            let upto = |p: &Played, channel| between(p, channel, 0.0, hit - 0.03);
-            let off = (0..2).flat_map(|ch| upto(&whole, ch).into_iter().zip(upto(&cut, ch))).map(|(a, b)| (a as i32 - b as i32).abs()).max().unwrap();
+            let until = hit - 0.03;
+            let off = stereo(&whole, 0.0, until).iter().zip(stereo(&cut, 0.0, until)).map(|(&a, &b)| (i32::from(a) - i32::from(b)).abs()).max().unwrap();
             let ok = (lands - planned).abs() < 0.03 && (fading || off < 100) && !rough(&whole, &cut, hit - 2.0, len);
             (ok, format!("{} {}, on {hit:.3}, file over at {end:.3}: bass there at {lands:.2}, planned {planned:.2}, {off} off before it", if ok { "  " } else { "!!" }, c.name))
         }).collect::<Vec<_>>()
