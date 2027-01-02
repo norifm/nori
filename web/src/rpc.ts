@@ -384,11 +384,7 @@ async function replace(b: Build, answered: boolean) {
     crashedMeanwhile = false;
     if (!restart) restarted(true);
   }
-  if (player) {
-    playerReady();
-    // Here, not before: this worker stays, where a call on the core's would hold up the move or be cut.
-    send("sync_index", []).catch(indexStopped);
-  }
+  if (player) playerReady();
 }
 
 /** Starts a worker over `b` with the folders handed and the profile signed in last, and asks it the calls

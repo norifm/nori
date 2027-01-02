@@ -28,6 +28,9 @@ class Library {
   /** Edits made here and session changes invalidate the contents of every page. */
   edits = $state(0);
 
+  /** Filter choices also depend on the offline index. */
+  indexed = $state(0);
+
   /** Favorites changed, here or elsewhere. */
   marks = $state(0);
 
@@ -50,6 +53,11 @@ class Library {
   /** The profile changed under the pages (a jam joined or left, another profile opened). */
   changed() {
     this.edits++;
+  }
+
+  indexChanged() {
+    this.indexed++;
+    this.changed();
   }
 
   /** Another profile is open: the pages read themselves again, showing nothing of the last one's meanwhile.
@@ -75,15 +83,17 @@ document.addEventListener("visibilitychange", () => !document.hidden && void syn
 rpc.onPlayerUp(() => !document.hidden && void syncImports());
 
 /** Fills the open profile's offline index when it is empty or behind its server; the pages read again then.
- * The player's worker does it itself as it starts, and a folder's files are read once they are handed. */
+ * Start on the worker that stays. A scan on the first worker would delay the handoff or be cut short. */
 export async function syncIndex() {
   if (!rpc.player) return;
   try {
-    if (!(await ask("local_waits")) && (await ask("sync_index"))) library.changed();
+    if (!(await ask("local_waits")) && (await ask("sync_index"))) library.indexChanged();
   } catch (e) {
     rpc.indexStopped(e);
   }
 }
+
+rpc.onPlayerUp(syncIndex);
 
 /** Marks changed here, on another device or when favorites were loaded again. */
 onSaid((s) => {
