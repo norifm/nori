@@ -14305,7 +14305,7 @@ pub(crate) mod tests {
             crate::eq::fill(ui, &nori_core::settings::StoredPrefs { eq_enabled: true, ..Default::default() });
             ui.set_view(View::Equalizer);
             rig.settle();
-            let output = || ElementHandle::find_by_accessible_label(ui, "Output").next().expect("Output shows").absolute_position().y;
+            let output = || ElementHandle::find_by_accessible_label(ui, "OUTPUT").next().expect("Output shows").absolute_position().y;
             let before = output();
             ui.set_eq_chosen(2);
             rig.settle();
