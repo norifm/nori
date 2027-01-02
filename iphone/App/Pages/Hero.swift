@@ -250,13 +250,14 @@ struct Hero: View {
             .onLongPressGesture(minimumDuration: 0.4) { if CollectionMenu.offered(item) { Haptics.tap(); sheet(.collection(item)) } }
             HStack(spacing: 4) {
                 GlyphButton(glyph: Iconoir.shuffle, label: Say.shuffle, side: 48, lit: bits & 1 != 0) { page.press(shuffle: true) }
+                    .disabled(page.vacant).opacity(page.vacant ? 0.4 : 1)
                 let pausing = bits & 4 != 0
-                Pill(title: pausing ? Say.pause : Say.play, glyph: pausing ? Iconoir.pauseSolid : Iconoir.playSolid, wide: true) { page.press(shuffle: false) }
+                Pill(title: pausing ? Say.pause : Say.play, glyph: pausing ? Iconoir.pauseSolid : Iconoir.playSolid, wide: true) { page.press(shuffle: false) }.disabled(page.vacant)
                 own
             }
             .padding(.horizontal, Space.tight)
             .padding(.top, 12)
-            .disabled(page.sections.isEmpty)
+            .animation(Theme.shared.settle(), value: page.vacant)
             HStack(spacing: 0) {
                 caption.contentTransition(.opacity).animation(Theme.shared.fade, value: page.line)
                 actions.transition(.opacity).animation(Theme.shared.fade, value: page.answered)

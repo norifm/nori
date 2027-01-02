@@ -77,6 +77,8 @@ final class PageModel {
     private(set) var dyed: Look?
     /// What the library waits for: 0 nothing, 1 another device's files, 2 the jam's host.
     private(set) var waits: Int32 = 0
+    /// Read, with nothing in it to play. One whose songs are on their way is not.
+    var vacant: Bool { answered && sections.isEmpty && head["filling"] as? Bool != true }
 
     /// How much of the rows shows: they fade in where they stand once read, unless that was too quick to have waited for.
     private(set) var arrival: Double = 1
@@ -511,12 +513,17 @@ final class PageModel {
 
     /// Play's and Shuffle's state against the queue now (`nori_ios_hero`).
     var heroBits: Int32 {
+        // Emptied while its songs play on from the queue, it has nothing to pause or start.
+        if vacant { return 0 }
         let now = Nori.shared.now
         return nori_ios_hero(kind, arg, now.playing ? 1 : 0, now.buffering ? 1 : 0)
     }
 
     func press(shuffle: Bool) {
+        guard !vacant else { return }
+        // What plays from it is paused while it is still being read, too.
         if (heroBits >> (shuffle ? 4 : 6)) & 3 == 1 { return nori_ios_toggle() }
+        guard !sections.isEmpty else { return }
         if ofArtist { nori_ios_play_collection(kind, arg, shuffle ? 1 : 0) } else { nori_ios_play_list(list, 0, shuffle ? 1 : 0) }
         Haptics.tap()
     }
