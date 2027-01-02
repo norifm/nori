@@ -7360,6 +7360,7 @@ component PlayerControls inherits Rectangle {
                 shown: root.volume-shown;
                 full: root.volume-w - 2px;
                 if !root.guest: IconButton {
+                    property <float> before-mute: 1;
                     accessible-label: L10n.t("Volume");
                     x: 0;
                     y: (parent.height - self.height) / 2;
@@ -7368,7 +7369,14 @@ component PlayerControls inherits Rectangle {
                     glyph: root.volume <= 0 ? Icons.sound-off : (root.volume < 0.5 ? Icons.sound-low : Icons.sound-high);
                     quiet: true;
                     size: 34px;
-                    clicked => { root.set-volume(root.volume > 0 ? 0 : 1); }
+                    clicked => {
+                        if (root.volume > 0) {
+                            self.before-mute = root.volume;
+                            root.set-volume(0);
+                        } else {
+                            root.set-volume(self.before-mute);
+                        }
+                    }
                 }
                 Bar {
                     x: root.guest ? 0px : 36px;
