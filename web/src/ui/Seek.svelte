@@ -13,15 +13,15 @@
   // as the core's `wait_ms` has it for the other clients. Nothing runs while the song holds or the page is
   // hidden, or behind the full player. With no song it stands empty at 0:00; a radio station, which has no
   // length, says that it is live in its place.
-  import { untrack } from "svelte";
+  import { untrack, type Snippet } from "svelte";
   import { wheel } from "./wheel";
   import { player } from "../state/player.svelte";
   import { remote } from "../state/remote.svelte";
   import { W } from "../words";
 
   /** `inline`: the times at the ends of the bar, in a row; `covered`: the full player is over it, so it
-   * stands still; `mixing`: words between the times while the song mixes into the next. */
-  let { inline = false, covered = false, mixing = "" }: { inline?: boolean; covered?: boolean; mixing?: string } = $props();
+   * stands still; `middle`: what stands between the times. */
+  let { inline = false, covered = false, middle }: { inline?: boolean; covered?: boolean; middle?: Snippet } = $props();
 
   let run = $state<HTMLDivElement>();
   let width = $state(0);
@@ -114,7 +114,7 @@
   </div>
   {#if inline}<span class="time">{length ? "-" : ""}{W.time(length - shownMs)}</span>{/if}
   {#if !inline}
-    <div class="times"><span>{W.time(shownMs)}</span>{#if mixing}<span class="mixing">{mixing}</span>{/if}<span>-{W.time(length - shownMs)}</span></div>
+    <div class="times"><span>{W.time(shownMs)}</span><span>{@render middle?.()}</span><span class="remaining">-{W.time(length - shownMs)}</span></div>
   {/if}
 </div>
 {/if}
@@ -194,6 +194,8 @@
     left: 0;
     right: 0;
     top: -9px;
+    /* Keep the whole seek target above the control between the times. */
+    z-index: 1;
     width: 100%;
     height: 22px;
     margin: 0;
@@ -213,14 +215,15 @@
   .time:last-child {
     text-align: right;
   }
+  /* The middle keeps its place and the row its height, with something there or nothing. */
   .times {
-    display: flex;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    height: 26px;
     padding-top: 6px;
   }
-  .mixing {
-    font-weight: 600;
-    letter-spacing: 1.4px;
-    text-transform: uppercase;
+  .remaining {
+    text-align: right;
   }
 </style>

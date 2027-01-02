@@ -2848,6 +2848,54 @@ fn full_player(f: &mut Frame, area: Rect, app: &mut App, art: Option<&mut Art>) 
 /// plays, volume.
 const SONG_BELOW: u16 = 9;
 
+/// Two fader-adjusted envelopes on the same clock. A fallback plan without
+/// measured peaks still has the two fader curves.
+fn mix_graph(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
+    let Some(view) = &app.player_mix.view else { return };
+    let width = area.width as usize;
+    let height = (area.height - 3) / 2;
+    let duration = i64::from(view.duration_ms).max(1);
+    let at = |ms: i64| (ms.clamp(0, duration) * (width - 1) as i64 / duration) as u16;
+    let cursor = app.player_mix.position_ms.map(|ms| at(ms - view.start_ms));
+    let graph = Rect { y: area.y + 1, height: height * 2 + 1, ..area };
+    let ruler = row_of(graph, height);
+    text(f, ruler, &"─".repeat(width), t.dim());
+    for cue in &view.cues {
+        text(f, Rect { x: ruler.x + at(cue.at_ms.into()), width: 1, ..ruler }, "◆", t.current());
+    }
+    let colors = if app.dark { [0xffff98af, 0xff79d8ec] } else { [0xffae3155, 0xff157790] };
+    for (i, lane) in [&view.outgoing, &view.incoming].into_iter().enumerate() {
+        let color = crate::art::argb(colors[i]);
+        let label = if i == 0 { area.y } else { graph.bottom() };
+        let bpm = if lane.bpm > 0 { format!("{} BPM", lane.bpm) } else { String::new() };
+        let line = spread(vec![Span::styled(&lane.song.title, bold().fg(color))], Span::styled(bpm, t.dim()), width);
+        put(f, Paragraph::new(line), Rect { y: label, height: 1, ..area });
+        let data = if lane.wave.is_empty() { &lane.volume } else { &lane.wave };
+        if data.is_empty() { continue; }
+        for x in 0..width {
+            let from = x * data.len() / width;
+            let to = ((x + 1) * data.len() / width).max(from + 1);
+            let peak = data[from..to].iter().copied().max().unwrap_or(0);
+            let level = u16::from(peak) * height * 8 / 255;
+            for y in 0..height {
+                let step = level.saturating_sub(y * 8).min(8);
+                if step == 0 { break; }
+                let row = if i == 0 { ruler.y - 1 - y } else { ruler.y + height - y };
+                let symbol = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][step as usize];
+                f.buffer_mut()[(area.x + x as u16, row)].set_symbol(symbol).set_fg(color);
+            }
+        }
+    }
+    if let Some(x) = cursor {
+        for y in graph.y..graph.bottom() {
+            f.buffer_mut()[(graph.x + x, y)].set_symbol("┃").set_style(bold().fg(t.ink));
+        }
+    }
+    if app.offers(|c| c.seek) {
+        app.hits.push((graph, Hit::MixGraph(graph)));
+    }
+}
+
 /// The song in the full player's left column: returns the rows it took.
 fn song_column(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, art: Option<&mut Art>) -> u16 {
     let Some(song) = app.song.clone() else {
@@ -2857,11 +2905,19 @@ fn song_column(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, art: Option<
     let info: Vec<String> = app.slots.info_of(&song.id).iter().flat_map(|g| g.lines.iter().map(|l| crate::text::info_line(&g.name, l))).collect();
     let status = app.slots.status.clone();
     let below = SONG_BELOW + (info.len() + status.len()) as u16;
-    let cover_rows = if app.images && art.is_some() { area.height.saturating_sub(below).min(area.width / 2).min(22) } else { 0 };
+    let room = area.height.saturating_sub(below).min(area.width / 2).min(22);
+    let has_cover = app.images && art.is_some() && room >= 6;
     let mut y = area.y;
-    if cover_rows >= 6 {
-        cover(f, Rect { x: area.x, y, width: cover_rows * 2, height: cover_rows }, art, song.cover_art.as_deref());
-        y += cover_rows + 1;
+    // Without a cover, use the space below the controls so a second click still closes the graph.
+    let graph_rows = if has_cover { room } else { area.height.saturating_sub(below + 2).min(22) };
+    let mix = graph_rows >= 5 && app.player_mix.source.is_some();
+    let graph = mix && app.player_mix.view.is_some();
+    if has_cover && graph {
+        mix_graph(f, Rect { height: room, ..area }, app, t);
+        y += room + 1;
+    } else if has_cover {
+        cover(f, Rect { x: area.x, y, width: room * 2, height: room }, art, song.cover_art.as_deref());
+        y += room + 1;
     }
     let w = area.width;
     let row = |y: u16| Rect { y, height: 1, ..area };
@@ -2892,6 +2948,16 @@ fn song_column(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, art: Option<
     let track_w = w.saturating_sub(2 * (time + 1)).min(60);
     let x = area.x;
     seek_line(f, app, t, [Rect { x, width: time, ..row(y) }, Rect { x: x + time + 1, width: track_w, ..row(y) }, Rect { x: x + time + 2 + track_w, width: time, ..row(y) }]);
+    if mix {
+        let label = if app.now.mixing { tr("Mixing") } else { tr("Mix") };
+        let label = format!("∿ {label}  W");
+        let width = label.width() as u16;
+        if width <= w {
+            let at = Rect { x: x + (w - width) / 2, width, ..row(y + 1) };
+            text(f, at, &label, if app.now.mixing || app.player_mix.open { t.current() } else { t.dim() });
+            app.hits.push((at, Hit::Button(Button::Mix)));
+        }
+    }
     y += 2;
     let buttons = offered_buttons(app);
     let step = 6;
@@ -2909,6 +2975,10 @@ fn song_column(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, art: Option<
     }
     volume_line(f, Rect { width: 16.min(w), ..row(y) }, app, t);
     y += 2;
+    if graph && !has_cover {
+        mix_graph(f, Rect { y, height: graph_rows, ..area }, app, t);
+        y += graph_rows + 1;
+    }
     // The mix being heard or planned, where there is room.
     let lines = mix_lines(app, w as usize, t);
     let room = (area.y + area.height).saturating_sub(y);

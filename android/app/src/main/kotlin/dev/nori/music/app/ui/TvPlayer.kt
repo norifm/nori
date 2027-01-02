@@ -35,7 +35,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,23 +80,21 @@ import kotlinx.coroutines.flow.map
  * only brings them back.
  */
 @Composable
-internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
-    val state by vm.state.collectAsStateWithLifecycle()
+internal fun TvPlayer(
+    vm: PlayerViewModel, actions: ActionsViewModel, state: dev.nori.music.playback.PlayerState,
+    panel: Panel, choose: (Panel) -> Unit, onMix: (() -> Unit)?, mixPanel: @Composable () -> Unit,
+) {
     val seal by vm.seal.collectAsStateWithLifecycle()
     val sheet = LocalPlayerSheet.current
     val playerMenu = LocalPlayerMenu.current
-    var panel by rememberSaveable { mutableStateOf(Panel.ART) }
-    val choose: (Panel) -> Unit = { panel = if (panel == it) Panel.ART else it }
-    // A radio station or live stream has no lyrics.
     val radio = state.radio
-    LaunchedEffect(radio) { if (radio && panel == Panel.LYRICS) panel = Panel.ART }
     LaunchedEffect(sheet.panelAsked) {
         val asked = sheet.panelAsked ?: return@LaunchedEffect
         sheet.panelAsked = null
-        panel = asked
+        if (asked != panel) choose(asked)
     }
     // Back from the lyrics or the queue goes to the picture, and from there puts the player away.
-    BackHandler(enabled = panel != Panel.ART && sheet.isOpen) { panel = Panel.ART }
+    BackHandler(enabled = panel != Panel.ART && sheet.isOpen) { choose(Panel.ART) }
 
     val song = state.current
     val coverUrl = vm.cover(song?.coverArt, CoverSize.FULL)
@@ -112,7 +109,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
     var idle by remember { mutableStateOf(false) }
     LaunchedEffect(pressed, state.playing, panel, sheet.isOpen) {
         idle = false
-        if (!state.playing || panel == Panel.QUEUE || !sheet.isOpen) return@LaunchedEffect
+        if (!state.playing || panel == Panel.QUEUE || panel == Panel.MIX || !sheet.isOpen) return@LaunchedEffect
         delay(TV_IDLE_MS)
         idle = true
     }
@@ -136,8 +133,8 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
         sheet.play.take()
         woken = false
     }
-    // A panel put away (Back, its button, the queue's own way back) brings the controls and gives the remote to the
-    // button that opened it. Back is not a key the player sees on Android 13 and later, so this follows the panel.
+    // Back is not a key the player sees on Android 13 and later, so restore focus on panel changes.
+    // The Mix button can disappear with its plan. Return to Play in that case.
     val lyricsButton = remember { FocusRequester() }
     val queueButton = remember { FocusRequester() }
     var shownPanel by remember { mutableStateOf(panel) }
@@ -147,7 +144,11 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
         if (panel != Panel.ART || was == Panel.ART) return@LaunchedEffect
         snapshotFlow { shown > 0f }.first { it }
         withFrameNanos { }
-        (if (was == Panel.QUEUE) queueButton else lyricsButton).take()
+        when (was) {
+            Panel.QUEUE -> queueButton
+            Panel.MIX -> sheet.play
+            else -> lyricsButton
+        }.take()
     }
 
     TintedTheme(tint?.palette) {
@@ -179,7 +180,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
         ) {
             if (backdrop != null) Cover(backdrop, 0.dp, Modifier.fillMaxSize(), radius = 0.dp, plate = false)
             // On artwork the song stays at the bottom. Keep the gradient behind it as the controls sink.
-            val keepSong = panel == Panel.ART
+            val keepSong = panel == Panel.ART || panel == Panel.MIX
             val under by animateFloatAsState(if (panel == Panel.ART) 0f else 1f, tween(if (AppMotion.reduce) 0 else CONTROLS_FADE_MS), label = "tv dim")
             Box(
                 Modifier.fillMaxSize().drawBehind {
@@ -195,8 +196,11 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
             )
             Column(Modifier.fillMaxSize().padding(top = 36.dp, bottom = 28.dp)) {
                 Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = TV_EDGE)) {
+                    this@Column.AnimatedVisibility(panel == Panel.MIX, enter = AppMotion.appear(), exit = AppMotion.vanish()) {
+                        Box(Modifier.fillMaxSize().background(page)) { mixPanel() }
+                    }
                     this@Column.AnimatedVisibility(panel == Panel.LYRICS, enter = AppMotion.appear(), exit = AppMotion.vanish()) {
-                        Box(Modifier.fillMaxSize().widthIn(max = 900.dp)) { LyricsView(vm, actions, state.advancing) { panel = Panel.ART } }
+                        Box(Modifier.fillMaxSize().widthIn(max = 900.dp)) { LyricsView(vm, actions, state.advancing) { choose(Panel.ART) } }
                     }
                 }
                 // The song moves down with the collapsing controls. Lyrics get the full height at rest.
@@ -218,7 +222,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                             say.playerLive, { look.color(CoverLook.ACCENT) },
                             Modifier.padding(horizontal = PLAYER_GUTTER, vertical = 12.dp),
                             style = MaterialTheme.typography.labelLarge,
-                        ) else SeekBar(vm, state.advancing, state.durationMs, seekable = state.offersSeek)
+                        ) else SeekBar(vm, state.advancing, state.durationMs, seekable = state.offersSeek, mixOpen = panel == Panel.MIX, onMix = onMix)
                     }
                     CompositionLocalProvider(LocalRippleConfiguration provides FocusDrawnApart) {
                         // Out by a glyph's inset in its target, so the first and last glyphs end where the bar does.
@@ -260,7 +264,7 @@ internal fun TvPlayer(vm: PlayerViewModel, actions: ActionsViewModel) {
                         .clip(shape).background(MaterialTheme.colorScheme.surface).border(hairlineBorder(), shape)
                         .padding(top = 12.dp)
                         .focusRequester(inside).focusProperties { onExit = { if (panel == Panel.QUEUE) cancelFocusChange() } }.focusGroup(),
-                ) { Queue(vm, actions, TV_SHEET_PAD) { panel = Panel.ART } }
+                ) { Queue(vm, actions, TV_SHEET_PAD) { choose(Panel.ART) } }
             }
         }
     }

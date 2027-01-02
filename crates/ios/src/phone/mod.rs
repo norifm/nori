@@ -9,6 +9,7 @@ mod account;
 mod backup;
 mod jam;
 mod loops;
+pub(crate) mod mix;
 pub(crate) mod player;
 mod plugins;
 mod report;

@@ -142,37 +142,68 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 
-enum class Panel { ART, QUEUE, LYRICS }
+enum class Panel { ART, QUEUE, LYRICS, MIX }
 
 /**
- * Now playing, the way a full-screen player should feel: the page is a wash of the artwork's own
- * colours, the artwork is a large rounded card that shrinks when the music stops, and the controls
- * sit in one column under it. Lyrics and the queue take the artwork's place rather than opening a
- * second screen, so the transport never moves.
- *
- * The only thing that ticks is the seek bar, and only while this screen is resumed and playing.
+ * Lyrics, the queue and the mix graph take the artwork's place so the transport stays in reach.
+ * Only the visible seek bar and an open graph follow the playback clock.
  */
 @OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 @Composable
 fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
-    // A TV's is its own, laid out for a remote across the room.
-    if (LocalTv.current) { TvPlayer(vm, actions); return }
     val state by vm.state.collectAsStateWithLifecycle()
-    val seal by vm.seal.collectAsStateWithLifecycle()
     val sheet = LocalPlayerSheet.current
-    val menu = LocalSongMenu.current
-    val playerMenu = LocalPlayerMenu.current
-    // The artist and album lines under the title lead somewhere; going there puts the player away, which
-    // Nav does for every route while the sheet is up.
-    val nav = LocalNav.current
     var panel by rememberSaveable { mutableStateOf(Panel.ART) }
     // A panel's button opens it, and pressed again goes back to the artwork.
     // Each change's arriving panel goes under every panel before it (see the panels' AnimatedContent).
     var changes by remember { mutableIntStateOf(0) }
-    val choose: (Panel) -> Unit = { panel = if (panel == it) Panel.ART else it; changes++ }
+    var openingMix by remember { mutableStateOf(false) }
+    val choose: (Panel) -> Unit = {
+        openingMix = false
+        panel = if (panel == it) Panel.ART else it
+        changes++
+    }
     // A radio station or live stream has no lyrics: an open lyrics panel gives way to the artwork.
     val radio = state.radio
     LaunchedEffect(radio) { if (radio && panel == Panel.LYRICS) choose(Panel.ART) }
+    val autoMix by vm.autoMix.collectAsStateWithLifecycle()
+    val mixHere = autoMix && !radio && state.playingOn == null && !state.jamGuest && state.onAir == null
+    var mix by remember { mutableStateOf<ActionsViewModel.SongMix?>(null) }
+    val toggleMix: () -> Unit = {
+        if (panel == Panel.MIX) choose(Panel.ART) else openingMix = !openingMix
+    }
+    // Read the pair on demand. Leave the cover in place until the first graph is ready.
+    if (openingMix || panel == Panel.MIX) {
+        FollowPlayerMix(actions, state, mixHere && LocalPlayerShown.current) { next ->
+            if (next != null) {
+                mix = next
+                if (openingMix) choose(Panel.MIX)
+            } else if (panel == Panel.MIX) choose(Panel.ART) else openingMix = false
+        }
+    }
+    if (panel == Panel.MIX) {
+        // Register after SheetBack even when both the player and its panel are restored together.
+        var ready by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { ready = true }
+        if (ready) androidx.activity.compose.BackHandler(sheet.restsOpen) { choose(Panel.ART) }
+    }
+    val onMix = toggleMix.takeIf { mixHere }
+    val mixPanel: @Composable () -> Unit = {
+        // Hold the graph through the panel's exit animation, then release its waveforms.
+        androidx.compose.runtime.DisposableEffect(Unit) { onDispose { if (panel != Panel.MIX) mix = null } }
+        mix?.let {
+            androidx.compose.runtime.CompositionLocalProvider(LocalInSheet provides true) { MixSheet(it, actions, state, close = null) }
+        }
+    }
+    if (LocalTv.current) {
+        TvPlayer(vm, actions, state, panel, choose, onMix, mixPanel)
+        return
+    }
+    val seal by vm.seal.collectAsStateWithLifecycle()
+    val menu = LocalSongMenu.current
+    val playerMenu = LocalPlayerMenu.current
+    // Following an artist or album link puts the player away.
+    val nav = LocalNav.current
     // The sleeve as drawn, null until it is laid out: what the page behind it is lined up with and what the cover
     // flies to and from. Written on layout, read in the draw phase; it only moves when the window does.
     var sleeve by remember { mutableStateOf<Rect?>(null) }
@@ -601,7 +632,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                         // held back from the frame the panel changed, it went out on that frame while
                         // the flight, which is started by an effect, had not begun - one frame with no
                         // cover on screen at all.
-                        // Back from the queue, which covers nothing (rows over the page), the sleeve comes up
+                        // Back from the queue or the mix, which cover nothing (rows over the page), the sleeve comes up
                         // under it as the rows fade: at full strength at once it would be a cut under a fade.
                         // After the layout above, so that its layer is the whole sleeve: the sleeve draws on past what it
                         // takes (under the title), and a layer cut to what it takes showed the cover with a hard edge
@@ -609,7 +640,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                         .graphicsLayer {
                             alpha = when {
                                 (page == panel && panel != showing) || flying -> 0f
-                                page == panel && leaving == Panel.QUEUE -> arrived.read()
+                                page == panel && (leaving == Panel.QUEUE || leaving == Panel.MIX) -> arrived.read()
                                 else -> 1f
                             }
                         },
@@ -646,7 +677,11 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                                 else Modifier.windowInsetsPadding(sideRoom(androidx.compose.foundation.layout.WindowInsetsSides.Start)).padding(end = LocalUnderControls.current),
                             ),
                     ) {
-                        if (page == Panel.QUEUE) Queue(vm, actions) { choose(Panel.ART) } else LyricsView(vm, actions, state.advancing) { choose(Panel.ART) }
+                        when (page) {
+                            Panel.QUEUE -> Queue(vm, actions) { choose(Panel.ART) }
+                            Panel.MIX -> mixPanel()
+                            else -> LyricsView(vm, actions, state.advancing) { choose(Panel.ART) }
+                        }
                     }
                 }
 
@@ -749,7 +784,7 @@ fun PlayerScreen(vm: PlayerViewModel, actions: ActionsViewModel) {
                         say.playerLive, { live.color(CoverLook.ACCENT) },
                         Modifier.fillMaxWidth().padding(horizontal = PLAYER_GUTTER, vertical = 12.dp),
                         style = MaterialTheme.typography.labelLarge.copy(textAlign = androidx.compose.ui.text.style.TextAlign.Center),
-                    ) else SeekBar(vm, state.advancing, state.durationMs, seekable = state.offersSeek)
+                    ) else SeekBar(vm, state.advancing, state.durationMs, seekable = state.offersSeek, mixOpen = page == Panel.MIX, onMix = onMix)
                 }
 
                 // One row of bare glyphs: Lyrics, rewind, play, fast-forward, Up next. Shuffle and repeat live in
@@ -2764,6 +2799,7 @@ internal fun PanelButton(icon: ImageVector, label: String, on: Boolean, enabled:
 internal fun SeekBar(
     vm: PlayerViewModel, playing: Boolean, durationMs: Long, seekable: Boolean,
     waveform: ByteArray? = null, onScrub: (() -> Unit)? = null,
+    mixOpen: Boolean = false, onMix: (() -> Unit)? = null,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val look = LocalLook.current
@@ -3002,7 +3038,14 @@ internal fun SeekBar(
                 },
         )
         val mixing = if (waveform == null) vm.mixing.collectAsStateWithLifecycle() else null
-        SeekTimes(times, fadingFrom, fade, dragging, drag, held, if (eink) einkShown else null, durationMs, state.error, if (state.bridging) say.bridging else if (state.waiting) say.waitingForServer else null, state.sleep !is dev.nori.music.ffi.queue.Sleep.Off && state.sleep !is dev.nori.music.ffi.queue.Sleep.At, (state.sleep as? dev.nori.music.ffi.queue.Sleep.At)?.atMs ?: 0L, mixing, drawing.glyphs!!, slot, { drawing.left = it.placeInWindow() }, { drawing.right = it.placeInWindow(); drawing.rightWidth = it.size.width })
+        SeekTimes(
+            times, fadingFrom, fade, dragging, drag, held, if (eink) einkShown else null, durationMs, state.error,
+            if (state.bridging) say.bridging else if (state.waiting) say.waitingForServer else null,
+            state.sleep !is dev.nori.music.ffi.queue.Sleep.Off && state.sleep !is dev.nori.music.ffi.queue.Sleep.At,
+            (state.sleep as? dev.nori.music.ffi.queue.Sleep.At)?.atMs ?: 0L,
+            mixing, mixes.value.out < 1f, mixOpen, onMix, drawing.glyphs!!, slot,
+            { drawing.left = it.placeInWindow() }, { drawing.right = it.placeInWindow(); drawing.rightWidth = it.size.width },
+        )
     }
 }
 
@@ -3017,6 +3060,7 @@ private fun SeekTimes(
     times: androidx.compose.runtime.LongState, fadingFrom: androidx.compose.runtime.LongState, fade: androidx.compose.runtime.FloatState,
     dragging: androidx.compose.runtime.State<Boolean>, drag: androidx.compose.runtime.FloatState, held: androidx.compose.runtime.State<Long?>,
     eink: androidx.compose.runtime.LongState?, durationMs: Long, error: dev.nori.music.ffi.model.PlaybackError?, waiting: String?, sleepAtEndOfTrack: Boolean, sleepAt: Long, mixing: androidx.compose.runtime.State<Boolean>?,
+    mixPlanned: Boolean, mixOpen: Boolean, onMix: (() -> Unit)?,
     glyphs: TimeGlyphs, island: IslandSlot, onLeft: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit, onRight: (androidx.compose.ui.layout.LayoutCoordinates) -> Unit,
 ) {
     val look = LocalLook.current
@@ -3066,7 +3110,10 @@ private fun SeekTimes(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             // An error, a wait or the sleep timer has the slot to itself.
-            if (mixing != null) MixingLabel(mixing, free = centre.isEmpty(), quiet)
+            if (mixing != null) {
+                if (onMix == null) MixingLabel(mixing, free = centre.isEmpty(), quiet)
+                else if (centre.isEmpty()) MixButton(mixing, mixPlanned, mixOpen, onMix)
+            }
         }
         if (still) LookTime({ if (durationMs > 0) duration(longest) else "" }, duration(longest), quiet, style, end = true)
         else Box {
@@ -3101,6 +3148,42 @@ private fun MixingLabel(mixing: androidx.compose.runtime.State<Boolean>, free: B
         style = MaterialTheme.typography.labelSmall.copy(letterSpacing = androidx.compose.ui.unit.TextUnit(1.4f, androidx.compose.ui.unit.TextUnitType.Sp), fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
         maxLines = 1,
     )
+}
+
+private enum class MixWord { NONE, PLANNED, MIXING }
+
+/** Keep the row as tall as the times. Compose expands the touch target to the system minimum. */
+@Composable
+private fun MixButton(mixing: androidx.compose.runtime.State<Boolean>, planned: Boolean, open: Boolean, tap: () -> Unit) {
+    val look = LocalLook.current
+    val word = when {
+        mixing.value -> MixWord.MIXING
+        // Keep the close action available while a seek briefly clears the plan.
+        planned || open -> MixWord.PLANNED
+        else -> MixWord.NONE
+    }
+    androidx.compose.animation.AnimatedContent(
+        word, transitionSpec = { AppMotion.appear() togetherWith AppMotion.vanish() using null },
+        contentAlignment = Alignment.Center, label = "mix",
+    ) { shown ->
+        if (shown == MixWord.NONE) return@AnimatedContent
+        val ink = androidx.compose.ui.graphics.ColorProducer {
+            look.color(if (shown == MixWord.MIXING) CoverLook.ACCENT else if (open) CoverLook.ON else CoverLook.ON_VARIANT)
+        }
+        Row(
+            Modifier.testTag("mix-button").clip(PillShape).remoteFocus()
+                .clickable(onClickLabel = if (open) say.close else say.seeMix, role = androidx.compose.ui.semantics.Role.Button, onClick = tap)
+                .semantics { toggleableState = androidx.compose.ui.state.ToggleableState(open) }
+                .padding(horizontal = 8.dp),
+            Arrangement.spacedBy(5.dp), Alignment.CenterVertically,
+        ) {
+            LookIcon(Iconoir.SineWave, null, Modifier.size(13.dp), ink)
+            LookText(
+                if (shown == MixWord.MIXING) say.mixing else say.mixPlanned, ink,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), maxLines = 1,
+            )
+        }
+    }
 }
 
 /** How long "MIXING" takes to come and go. */

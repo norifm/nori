@@ -6,6 +6,9 @@ import SwiftUI
 struct SeekBar: View {
     let now: Now
     let shown: Bool
+    let mix: Now.Mix?
+    let mixOpen: Bool
+    let toggleMix: () -> Void
     @Environment(\.look) private var look
 
     private var total: Int { (now.song?.seconds ?? 0) * 1000 }
@@ -28,7 +31,15 @@ struct SeekBar: View {
                     bar(.init(words: LF("Sleep · %lld min", max(1, Int(ceil(sleeps.timeIntervalSince(at.date) / 60 - 0.01))))))
                 }
             } else {
-                bar(problem.map { .init(words: $0, wrong: true) } ?? (waits ?? (now.sleepEnds ? L("Sleep · end of track") : nil)).map { .init(words: $0) } ?? .init(words: now.mixing ? Say.mixing.uppercased() : "", spaced: true))
+                let status = problem.map { SeekView.Middle(words: $0, wrong: true) }
+                    ?? (waits ?? (now.sleepEnds ? L("Sleep · end of track") : nil)).map { SeekView.Middle(words: $0) }
+                let button = status == nil && (mix != nil || mixOpen)
+                bar(status ?? .init(words: now.mixing && !button ? Say.mixing.uppercased() : "", spaced: true))
+                if button {
+                    // Reserve the area below the line for Mix. Keep its touch target above the transport.
+                    MixButton(live: mix?.live == true, open: mixOpen, action: toggleMix)
+                        .padding(.horizontal, 60).offset(y: 23)
+                }
             }
         }
     }

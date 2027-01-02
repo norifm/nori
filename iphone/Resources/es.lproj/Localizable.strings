@@ -93,6 +93,7 @@
 "A rule needs true or false." = "Una regla necesita verdadero o falso.";
 "A rule uses an operator that does not apply to its field." = "Una regla usa un operador que no sirve para su campo.";
 "A rule uses an unknown field." = "Una regla usa un campo desconocido.";
+"A section repeats to keep the beat." = "Una sección se repite para mantener el ritmo.";
 "A week" = "Una semana";
 "A year" = "Un año";
 "AGPL-3.0 license · Copyright (c) 2026 norifm" = "Licencia AGPL-3.0 · Copyright (c) 2026 norifm";
@@ -204,8 +205,10 @@
 "Backup saved." = "Copia guardada.";
 "Balance" = "Balance";
 "Band pass" = "Paso de banda";
+"Bass" = "Graves";
 "Bass boost" = "Más graves";
 "Bass cut" = "Menos graves";
+"Bass swap" = "Cambio de graves";
 "Beat and key analysis on this device with RustFFT%1$@ · tempo changes by Signalsmith Stretch, ported to Rust" = "Análisis de ritmo y tonalidad en el dispositivo con RustFFT%1$@ · cambios de tempo con Signalsmith Stretch, portado a Rust";
 "Beta updates" = "Actualizaciones beta";
 "BetterLyrics" = "BetterLyrics";
@@ -214,10 +217,12 @@
 "Bit depth" = "Profundidad de bits";
 "Bit rate" = "Bitrate";
 "Bitrate limit on the second address" = "Límite de bitrate en la segunda dirección";
+"Blend in" = "Entrada";
 "Blends the left and right channels slightly." = "Mezcla ligeramente los canales izquierdo y derecho.";
 "Blocked by the music service." = "Bloqueado por el servicio.";
 "Both channels summed, for one-earbud listening" = "Ambos canales sumados, para escuchar con un solo auricular";
 "Both sides" = "Ambos canales";
+"Brake" = "Frenado";
 "Buffering" = "Búfer";
 "Built in" = "Integrado";
 "Burn-in protection" = "Protección contra quemado";
@@ -399,6 +404,7 @@
 "EQ and effects bypassed" = "Ecualizador y efectos omitidos";
 "Each device keeps its own equalizer settings" = "Cada dispositivo guarda su propio ecualizador";
 "Earlier" = "Antes";
+"Echo" = "Eco";
 "Edit" = "Editar";
 "Edit picture" = "Editar imagen";
 "Edit playlist" = "Editar playlist";
@@ -447,6 +453,7 @@
 "Folder order" = "Orden de la carpeta";
 "Folders" = "Carpetas";
 "Follow lyrics" = "Seguir letra";
+"Follow mix" = "Seguir mezcla";
 "Follow the seasons" = "Seguir las estaciones";
 "Fonts and data" = "Fuentes y datos";
 "For you" = "Para ti";
@@ -461,6 +468,7 @@
 "From a file" = "Desde un archivo";
 "From and to, like 1990 1999" = "Desde y hasta, como 1990 1999";
 "Full" = "Completo";
+"Full mix" = "Mezcla completa";
 "Full screen. Hides the clock and battery bar at the top" = "Pantalla completa. Oculta el reloj y la batería de arriba";
 "Gain" = "Ganancia";
 "Genre" = "Género";
@@ -492,6 +500,7 @@
 "Guests on your network can stream from this device." = "Los invitados de tu red pueden escuchar música desde este dispositivo.";
 "Guide with screenshots" = "Guía con capturas";
 "HTTP headers" = "Cabeceras HTTP";
+"Handoff" = "Relevo";
 "Has %1$lld of %2$lld" = "Tiene %1$lld de %2$lld";
 "Headphone presets" = "Presets de auriculares";
 "Headphone sound" = "Sonido en auriculares";
@@ -626,6 +635,7 @@
 "Look things up online" = "Buscar información en línea";
 "Looking up" = "Mirando arriba";
 "Looking…" = "Buscando…";
+"Loop" = "Bucle";
 "Loops, tempo bends and drops, like a DJ" = "Loops, cambios de tempo y drops, como un DJ";
 "Loud" = "Alto";
 "Louder, gain, amplify, limiter" = "Más alto, ganancia, amplificar, limitador";
@@ -665,6 +675,7 @@
 "Merging device groups…" = "Uniendo grupos de dispositivos…";
 "Midnight" = "Medianoche";
 "Missing lyrics and the AutoEQ headphone list. Third-party lookups" = "Letras que faltan y la lista de auriculares de AutoEQ. Consultas a terceros";
+"Mix" = "Mix";
 "Mixing" = "Mezclando";
 "Mondays" = "los lunes";
 "Mono" = "Mono";
@@ -930,6 +941,7 @@
 "Prepares songs" = "Prepara canciones";
 "Presets" = "Presets";
 "Prevents clipping. Adds 5 ms of delay." = "Evita la saturación. Añade 5 ms de retardo.";
+"Preview" = "Vista previa";
 "Previous" = "Anterior";
 "Previous queue" = "Cola anterior";
 "Previous song" = "Canción anterior";
@@ -1008,9 +1020,12 @@
 "Resume" = "Reanudar";
 "Retry" = "Reintentar";
 "Retry all" = "Reintentar todo";
+"Reverb" = "Reverberación";
 "Rewind" = "Rebobinar";
 "Right only" = "Solo derecho";
 "Right-click the request that appears and choose Copy › Copy as cURL. In Firefox: Copy Value › Copy as cURL." = "Haz clic derecho en la petición que aparece y elige Copiar › Copiar como cURL. En Firefox: Copiar valor › Copiar como cURL.";
+"Roll" = "Redoble";
+"Roll & filter" = "Redoble y filtro";
 "Rules" = "Reglas";
 "Run a plugin's command" = "Ejecutar un comando de un plugin";
 "Runs a command one of your nori plugins offers." = "Ejecuta un comando que ofrece uno de tus plugins de nori.";
@@ -1046,6 +1061,7 @@
 "Season" = "Estación";
 "Second address" = "Segunda dirección";
 "Security" = "Seguridad";
+"See mix" = "Ver mezcla";
 "See what plays and the queue" = "Ver lo que suena y la cola";
 "See your own Home, your library and your likes. Music plays without it too." = "Ve tu Inicio, tu biblioteca y tus me gusta. La música suena también sin ello.";
 "Seen %lld days ago" = "Visto hace %lld días";
@@ -1212,6 +1228,9 @@
 "The audio output could not play." = "La salida de audio no pudo reproducir.";
 "The backup is damaged." = "La copia está dañada.";
 "The backup's password" = "Contraseña de la copia";
+"The bass moves to the next song." = "Los graves pasan a la siguiente canción.";
+"The beat repeats as the filter sweeps." = "El ritmo se repite mientras cambia el filtro.";
+"The beat repeats in shorter slices." = "El ritmo se repite en fragmentos cada vez más cortos.";
 "The client certificate could not be saved." = "No se pudo guardar el certificado de cliente.";
 "The cover of what’s playing, with play and pause." = "La portada de lo que suena, con reproducir y pausa.";
 "The definition contains an unrecognized key." = "La definición contiene una clave desconocida.";
@@ -1219,6 +1238,7 @@
 "The download timed out." = "La descarga tardó demasiado.";
 "The equalizer off on this device" = "Ecualizador desactivado en este dispositivo";
 "The file can’t be read." = "No se puede leer el archivo.";
+"The filter changes the tone." = "El filtro cambia el timbre.";
 "The host left. The Jam ends in 5 minutes." = "El anfitrión se fue. El Jam acaba en 5 minutos.";
 "The host turned off listening along" = "El anfitrión desactivó escuchar juntos";
 "The host’s server doesn’t share its library with guests yet. Search still works." = "El servidor del anfitrión aún no comparte su biblioteca con invitados. La búsqueda sí funciona.";
@@ -1227,7 +1247,11 @@
 "The limit can't be negative." = "El límite no puede ser negativo.";
 "The line being sung, as it’s sung." = "La línea que se canta, mientras se canta.";
 "The network request failed." = "Falló la petición de red.";
+"The next song fades in." = "La siguiente canción entra poco a poco.";
+"The next song takes over." = "La siguiente canción toma el relevo.";
 "The offline index stopped" = "El índice sin conexión se detuvo";
+"The outgoing song echoes away." = "La canción que termina se desvanece en un eco.";
+"The outgoing song slows to a stop." = "La canción que termina se frena hasta detenerse.";
 "The password doesn’t open this certificate." = "La contraseña no abre este certificado.";
 "The picture couldn’t be saved" = "No se pudo guardar la imagen";
 "The playlist cannot be sorted by that field." = "La playlist no se puede ordenar por ese campo.";
@@ -1262,6 +1286,7 @@
 "The song on the Lock Screen and in the Dynamic Island" = "La canción en la pantalla de bloqueo y en la Dynamic Island";
 "The song playing and those after it." = "La canción que suena y las siguientes.";
 "The sound curve has no usable filters." = "La curva de sonido no tiene filtros útiles.";
+"The sound trails off into reverb." = "El sonido se desvanece con reverberación.";
 "The support service didn't answer" = "El servicio de apoyo no respondió";
 "The sync server is busy." = "El servidor de sincronización está ocupado.";
 "The sync server is down." = "El servidor de sincronización no funciona.";
@@ -1469,6 +1494,7 @@
 "Your server's lyrics always come first. Among these, the best match wins; the order breaks ties." = "Las letras de tu servidor siempre van primero. Entre estas gana la mejor coincidencia; el orden decide los empates.";
 "You’re not on Wi-Fi. The songs will download over mobile data now." = "No estás con Wi-Fi. Las canciones se descargarán ahora con datos móviles.";
 "You’re not on Wi-Fi: they download over mobile data." = "No estás con Wi-Fi: se descargan con datos móviles.";
+"Zoom in" = "Ampliar";
 "about %lld h" = "unas %lld h";
 "about %lld h %lld min" = "unas %lld h %lld min";
 "about %lld min" = "unos %lld min";

@@ -102,7 +102,7 @@ class Ui {
   open = $state.raw<Menu | null>(null);
   /** The sheet or dialog taking the keys, even before its element opens. */
   get modal() {
-    return !!(this.prompt || this.confirming || this.joining || this.picking || this.editingPlaylist || this.lyricsInfo || this.sharing || this.jam);
+    return !!(this.prompt || this.confirming || this.joining || this.picking || this.editingPlaylist || this.lyricsInfo || this.sharing || this.jam || this.#mix);
   }
 
   /** Asks for a line of text. One renaming a device (`naming`) may be left blank for its `own` name, and may offer to `unpair` it. */
@@ -127,14 +127,27 @@ class Ui {
   set full(on: boolean) {
     if (on === this.#full) return;
     this.#full = on;
+    this.#mix = false;
     if (on) history.pushState({ full: true }, "");
-    else if (history.state?.full) history.back();
+    else if (history.state?.full) history.go(history.state.mix ? -2 : -1);
+  }
+  /** The transition's dialog over the full player (MixSheet.svelte): a step after the player's own, so Back
+   * closes only it. */
+  #mix = $state(false);
+  get mix() {
+    return this.#mix;
+  }
+  set mix(on: boolean) {
+    if (on === this.#mix || !this.#full) return;
+    this.#mix = on;
+    if (on) history.pushState({ full: true, mix: true }, "");
+    else if (history.state?.mix) history.back();
   }
   /** Closes the full player for a page opened from it; whether the player's step in the history is the one
    * shown, for the page to take its place. */
   leaving(): boolean {
     const step = this.#full && !!history.state?.full;
-    this.#full = false;
+    this.#full = this.#mix = false;
     return step;
   }
   pane = $state<Pane | null>(null);
@@ -159,9 +172,12 @@ class Ui {
   constructor() {
     matchMedia("(min-width: 720px)").addEventListener("change", (e) => (this.wide = e.matches));
     matchMedia("(min-width: 1000px)").addEventListener("change", (e) => (this.docks = e.matches));
-    addEventListener("popstate", () => (this.#full = !!history.state?.full));
+    addEventListener("popstate", () => {
+      this.#full = !!history.state?.full;
+      this.#mix = !!history.state?.mix;
+    });
     // Reloaded on the full player's step: nothing is open over the page it was taken on.
-    if (history.state?.full) history.back();
+    if (history.state?.full) history.go(history.state.mix ? -2 : -1);
   }
 
   /** A line of news for a few seconds (`ms`). */

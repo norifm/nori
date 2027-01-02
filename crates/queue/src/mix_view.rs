@@ -7,13 +7,13 @@ use nori_mix::automix::plan::KEY_MIN_CONFIDENCE;
 use nori_mix::automix::structure::{camelot_name, key_notation, transposed_key};
 use nori_audio::types::{Edge, Sweep, TrackAnalysis, TransitionPlan};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum MixMove {
     Blend, Roll, Filter, RollFilter, BassSwap, Handoff, Echo, Reverb, Brake, Loop,
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MixCue {
     pub at_ms: i32,
@@ -25,7 +25,7 @@ pub struct MixCue {
 
 /// A deck's actual read position through loops, rolls and tempo changes.
 /// Silence before a delayed start or after a brake has no source time.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MixReading {
     pub song_ms: Option<i32>,
@@ -35,7 +35,7 @@ pub struct MixReading {
 
 /// Keep the bridge compact. Android flattens the current song and both decks
 /// into a single call, which exceeds the DEX argument limit with three Songs.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MixSong {
     pub id: String,
@@ -51,7 +51,7 @@ impl From<Song> for MixSong {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MixKey {
     pub note: String,
@@ -62,7 +62,7 @@ pub struct MixKey {
 
 /// Compact facts for the song comparison. Times are in the original recording,
 /// independent of the transition clock and any loops or tempo changes.
-#[derive(Clone, Debug, Default)]
+#[derive(serde::Serialize, Clone, Debug, Default)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MixAnalysis {
     pub key: Option<MixKey>,
@@ -107,7 +107,7 @@ fn analysis(track: &TrackAnalysis, shift: Option<i32>) -> Option<MixAnalysis> {
 /// Equally spaced samples including both endpoints. The two envelopes are
 /// the whole sound and the part above the bass, after the planned fader.
 /// Control curves use 0..255, except that zero on a filter means inactive.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MixLane {
     pub song: MixSong,
@@ -126,7 +126,7 @@ pub struct MixLane {
     pub solo: Vec<u8>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MixView {
     pub outgoing: MixLane,
@@ -141,7 +141,7 @@ pub struct MixView {
 }
 
 /// A position in the local queue, resolved from the pair still on screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MixSeek {
     pub index: u32,
@@ -150,7 +150,7 @@ pub struct MixSeek {
 
 /// The default page when opening See mix or moving into a new transition.
 /// Within one phase the listener can inspect either page.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum MixPage {
     Analysis,
@@ -159,7 +159,7 @@ pub enum MixPage {
 }
 
 /// The song under the playback cursor can change halfway through the same transition.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct MixScreen {
     pub song: MixSong,
@@ -621,6 +621,10 @@ mod tests {
         assert_eq!(next.mix.unwrap().to_seq, next.seq);
         assert!(session.mix_screen(3, Some(a.clone()), false, Some(0)).is_none());
         let preview = session.mix_screen(0, Some(a.clone()), true, None).unwrap().mix.unwrap();
+        let times = || session.planner.mix_times(preview.from_seq, preview.to_seq);
+        assert_eq!(times(), Some((preview.start_ms, i64::from(preview.duration_ms))));
+        let other = session.playlist(|list| list.seqs()[3]);
+        assert_eq!(session.planner.mix_times(preview.from_seq, other), None);
         let waiting = session.mix_screen(0, None, true, None).unwrap();
         assert_eq!(waiting.page, MixPage::Preview, "a plan arriving while open is shown immediately");
         let target = |x| session.mix_seek(preview.from_seq, preview.to_seq, x).unwrap();

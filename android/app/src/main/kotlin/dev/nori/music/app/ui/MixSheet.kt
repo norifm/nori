@@ -62,10 +62,35 @@ private fun mixTime(ms: Int): String {
     return "${tenths / 600}:${(tenths / 10 % 60).toString().padStart(2, '0')}.${tenths % 10}"
 }
 
+// A seek or skip can briefly clear the plan before the next pair arrives.
+private const val MIX_GONE_MS = 1_000L
+
+@Composable
+internal fun FollowPlayerMix(
+    actions: ActionsViewModel, state: dev.nori.music.playback.PlayerState, available: Boolean,
+    show: (ActionsViewModel.SongMix?) -> Unit,
+) {
+    val mixing by actions.mixing.collectAsStateWithLifecycle()
+    val marks by actions.mixMarks.collectAsStateWithLifecycle()
+    val seeking by actions.pendingSeek.collectAsStateWithLifecycle()
+    val update by rememberUpdatedState(show)
+    LaunchedEffect(available, state.index, state.origin, state.queue, state.order, state.repeat, mixing, marks, seeking == null) {
+        if (!available) {
+            update(null)
+            return@LaunchedEffect
+        }
+        if (seeking != null) return@LaunchedEffect
+        val next = actions.mixView(null)?.takeIf { it.screen.mix != null }
+        if (next == null) kotlinx.coroutines.delay(MIX_GONE_MS)
+        update(next)
+    }
+}
+
+/** The mix and its analysis. Without [close] it stands in the full player, which already shows the song and its seek bar. */
 @Composable
 internal fun MixSheet(
     shown: ActionsViewModel.SongMix, actions: ActionsViewModel, state: dev.nori.music.playback.PlayerState,
-    close: () -> Unit,
+    close: (() -> Unit)?,
 ) {
     val screen = shown.screen
     val view = screen.mix
@@ -79,17 +104,17 @@ internal fun MixSheet(
     val zoomed = rememberKept(view?.fromSeq, view?.toSeq, view?.durationMs, live) { false }
     val player: dev.nori.music.app.vm.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     var inspect by rememberKept<Int?>(view?.fromSeq, view?.toSeq, view?.durationMs, live) { null }
-    Column(Modifier.windowInsetsPadding(gestureBarRoom)) {
+    Column(if (close == null) Modifier else Modifier.windowInsetsPadding(gestureBarRoom)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter), verticalAlignment = Alignment.CenterVertically) {
             Text(if (comparing) say.mixAnalysis else say.automix, Modifier.weight(1f),
                 style = titled(MaterialTheme.typography.titleLarge), fontWeight = FontWeight.SemiBold)
             if (view != null && (comparing || hasFacts)) TextAction(if (comparing) say.seeMix else say.mixAnalysis, { comparing = !comparing })
-            IconButton(onClick = close) { Icon(Iconoir.Xmark, say.close, Modifier.size(22.dp)) }
+            if (close != null) IconButton(onClick = close) { Icon(Iconoir.Xmark, say.close, Modifier.size(22.dp)) }
         }
         LaunchedEffect(comparing, live, view?.fromSeq ?: screen.seq, view?.toSeq) { scroll.scrollTo(0) }
         Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(scroll, overscrollEffect = null)) {
             val here = state.index == shown.index && state.playingOn == null && !state.jamGuest && state.onAir == null
-            if (view == null || comparing) {
+            if (close != null && (view == null || comparing)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.tight),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.row)) {
                     Cover(actions.cover(screen.song.coverArt, CoverSize.ROW), 44.dp, mark = screen.song.source)

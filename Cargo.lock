@@ -5881,6 +5881,7 @@ dependencies = [
  "nori-time",
  "parking_lot 0.13.0",
  "rusqlite",
+ "serde",
  "uniffi",
 ]
 

@@ -173,6 +173,15 @@ impl Picture {
         Some(pixels)
     }
 
+    /// Shows the mix itself, with no Details under it. Not when it comes too late: the plan went, the player
+    /// was left, or another dialog opened.
+    pub fn open(self, ui: &AppWindow) {
+        if self.screen.mix.is_none() || !ui.get_full_player() || ui.get_dialog_open() { return; }
+        self.show(ui);
+        ui.set_mix_open(true);
+        ui.set_details_open(true);
+    }
+
     pub fn show(self, ui: &AppWindow) {
         let track = |song: &nori_core::mix_view::MixSong, bpm, key: Option<&MixKey>, readings| MixTrack {
             title: song.title.as_str().into(),

@@ -270,10 +270,6 @@ pub fn top_kind(kind: nori_core::search::SearchKind) -> &'static str {
     }
 }
 
-pub fn mixing() -> &'static str {
-    tr("MIXING")
-}
-
 /// What to say about a device's AutoEQ curve, and the button's word.
 pub fn curve_notice(n: &CurveNotice) -> (String, &'static str) {
     match n {

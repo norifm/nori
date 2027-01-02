@@ -58,6 +58,7 @@ pub enum Action {
     Panel(Panel),
     /// Full-window player.
     Full,
+    Mix,
     /// Radio from the playing song.
     Radio,
     Back,
@@ -205,6 +206,7 @@ pub const BINDINGS: &[Binding] = &[
     b!(Global, "C", Action::Panel(Panel::Devices), "Devices, audio output and Jams", [(Char('C'), S), (Char('C'), N)]),
     b!(Global, "b", Action::Noise, "The headphones playing: on to their next noise control mode", [(Char('b'), N)]),
     b!(Global, "o", Action::Join, "Join a Jam: paste the invite link (pasting it anywhere does too)", [(Char('o'), N)]),
+    b!(Global, "W", Action::Mix, "See mix", [(Char('W'), S), (Char('W'), N)]),
     b!(Global, "F / N", Action::Full, "The player over the whole window", [(Char('F'), S), (Char('F'), N), (Char('N'), S), (Char('N'), N)]),
     b!(Global, "esc / h / ⌫", Action::Back, "Back: out of the full player, out of a page", [(Esc, N), (Char('h'), N), (Backspace, N)]),
     b!(Global, "t", Action::Radio, "Instant mix from the playing song, where the server has it", [(Char('t'), N)]),

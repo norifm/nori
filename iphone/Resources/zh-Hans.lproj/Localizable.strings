@@ -93,6 +93,7 @@
 "A rule needs true or false." = "有规则需要 true 或 false。";
 "A rule uses an operator that does not apply to its field." = "有规则使用了不适用于其字段的运算符。";
 "A rule uses an unknown field." = "有规则使用了未知字段。";
+"A section repeats to keep the beat." = "循环播放片段以保持节奏。";
 "A week" = "一周";
 "A year" = "一年";
 "AGPL-3.0 license · Copyright (c) 2026 norifm" = "AGPL-3.0 许可证 · Copyright (c) 2026 norifm";
@@ -204,8 +205,10 @@
 "Backup saved." = "备份已保存。";
 "Balance" = "声道平衡";
 "Band pass" = "带通";
+"Bass" = "低音";
 "Bass boost" = "低音增强";
 "Bass cut" = "低音削减";
+"Bass swap" = "低音切换";
 "Beat and key analysis on this device with RustFFT%1$@ · tempo changes by Signalsmith Stretch, ported to Rust" = "在设备上用 RustFFT%1$@ 分析节拍和调性 · 变速由移植到 Rust 的 Signalsmith Stretch 完成";
 "Beta updates" = "Beta 更新";
 "BetterLyrics" = "BetterLyrics";
@@ -214,10 +217,12 @@
 "Bit depth" = "位深度";
 "Bit rate" = "码率";
 "Bitrate limit on the second address" = "备用地址的码率上限";
+"Blend in" = "淡入";
 "Blends the left and right channels slightly." = "轻微混合左右声道。";
 "Blocked by the music service." = "被音乐服务阻止。";
 "Both channels summed, for one-earbud listening" = "合并双声道，适合单耳收听";
 "Both sides" = "双声道";
+"Brake" = "减速";
 "Buffering" = "缓冲";
 "Built in" = "内置";
 "Burn-in protection" = "防烧屏";
@@ -399,6 +404,7 @@
 "EQ and effects bypassed" = "已绕过均衡器和音效";
 "Each device keeps its own equalizer settings" = "每个设备保留自己的均衡器设置";
 "Earlier" = "提前";
+"Echo" = "回声";
 "Edit" = "编辑";
 "Edit picture" = "编辑图片";
 "Edit playlist" = "编辑歌单";
@@ -447,6 +453,7 @@
 "Folder order" = "文件夹顺序";
 "Folders" = "文件夹";
 "Follow lyrics" = "跟随歌词";
+"Follow mix" = "跟随混音";
 "Follow the seasons" = "跟随季节";
 "Fonts and data" = "字体和数据";
 "For you" = "为你推荐";
@@ -461,6 +468,7 @@
 "From a file" = "从文件";
 "From and to, like 1990 1999" = "起止值，如 1990 1999";
 "Full" = "完整";
+"Full mix" = "完整混音";
 "Full screen. Hides the clock and battery bar at the top" = "全屏。隐藏顶部的时钟和电量栏";
 "Gain" = "增益";
 "Genre" = "流派";
@@ -492,6 +500,7 @@
 "Guests on your network can stream from this device." = "同一网络中的来宾可以从此设备串流音乐。";
 "Guide with screenshots" = "图文指南";
 "HTTP headers" = "HTTP 标头";
+"Handoff" = "交接";
 "Has %1$lld of %2$lld" = "已有 %1$lld/%2$lld";
 "Headphone presets" = "耳机预设";
 "Headphone sound" = "耳机音效";
@@ -626,6 +635,7 @@
 "Look things up online" = "在线查询信息";
 "Looking up" = "抬头看";
 "Looking…" = "正在查找…";
+"Loop" = "循环";
 "Loops, tempo bends and drops, like a DJ" = "循环、变速和 Drop，像 DJ 一样";
 "Loud" = "响";
 "Louder, gain, amplify, limiter" = "更响、增益、放大、限幅器";
@@ -665,6 +675,7 @@
 "Merging device groups…" = "正在合并设备组…";
 "Midnight" = "午夜";
 "Missing lyrics and the AutoEQ headphone list. Third-party lookups" = "缺失的歌词和 AutoEQ 耳机列表。第三方查询";
+"Mix" = "混音";
 "Mixing" = "混音中";
 "Mondays" = "周一";
 "Mono" = "单声道";
@@ -930,6 +941,7 @@
 "Prepares songs" = "准备歌曲";
 "Presets" = "预设";
 "Prevents clipping. Adds 5 ms of delay." = "防止削波。增加 5 ms 延迟。";
+"Preview" = "预览";
 "Previous" = "上一首";
 "Previous queue" = "上一个播放队列";
 "Previous song" = "上一首";
@@ -1008,9 +1020,12 @@
 "Resume" = "继续";
 "Retry" = "重试";
 "Retry all" = "全部重试";
+"Reverb" = "混响";
 "Rewind" = "回顾";
 "Right only" = "仅右声道";
 "Right-click the request that appears and choose Copy › Copy as cURL. In Firefox: Copy Value › Copy as cURL." = "右键点击出现的请求，选择“复制 › 以 cURL 格式复制”。Firefox 中：“复制值 › 复制为 cURL”。";
+"Roll" = "滚奏";
+"Roll & filter" = "滚奏和滤波";
 "Rules" = "规则";
 "Run a plugin's command" = "运行插件的命令";
 "Runs a command one of your nori plugins offers." = "运行你的某个 nori 插件提供的命令。";
@@ -1046,6 +1061,7 @@
 "Season" = "季节";
 "Second address" = "备用地址";
 "Security" = "安全";
+"See mix" = "查看混音";
 "See what plays and the queue" = "查看正在播放的内容和播放队列";
 "See your own Home, your library and your likes. Music plays without it too." = "查看你的首页、音乐库和喜欢的内容。不登录也能播放音乐。";
 "Seen %lld days ago" = "%lld 天前在线";
@@ -1212,6 +1228,9 @@
 "The audio output could not play." = "音频输出无法播放。";
 "The backup is damaged." = "备份已损坏。";
 "The backup's password" = "备份的密码";
+"The bass moves to the next song." = "低音切换到下一首歌曲。";
+"The beat repeats as the filter sweeps." = "节拍重复，滤波器同时扫频。";
+"The beat repeats in shorter slices." = "节拍以越来越短的片段重复。";
 "The client certificate could not be saved." = "无法保存客户端证书。";
 "The cover of what’s playing, with play and pause." = "正在播放内容的封面，带播放和暂停。";
 "The definition contains an unrecognized key." = "定义中有无法识别的键。";
@@ -1219,6 +1238,7 @@
 "The download timed out." = "下载超时。";
 "The equalizer off on this device" = "此设备关闭均衡器";
 "The file can’t be read." = "无法读取文件。";
+"The filter changes the tone." = "滤波器改变音色。";
 "The host left. The Jam ends in 5 minutes." = "主持人已离开，Jam 将在 5 分钟后结束。";
 "The host turned off listening along" = "主持人已关闭同步收听";
 "The host’s server doesn’t share its library with guests yet. Search still works." = "主持人的服务器尚未向访客共享音乐库。搜索仍可使用。";
@@ -1227,7 +1247,11 @@
 "The limit can't be negative." = "上限不能为负数。";
 "The line being sung, as it’s sung." = "正在演唱的歌词，随唱随显。";
 "The network request failed." = "网络请求失败。";
+"The next song fades in." = "下一首歌曲逐渐淡入。";
+"The next song takes over." = "下一首歌曲接替当前歌曲。";
 "The offline index stopped" = "离线索引已停止";
+"The outgoing song echoes away." = "当前歌曲在回声中渐弱。";
+"The outgoing song slows to a stop." = "当前歌曲逐渐减速直至停止。";
 "The password doesn’t open this certificate." = "密码无法打开此证书。";
 "The picture couldn’t be saved" = "无法保存图片";
 "The playlist cannot be sorted by that field." = "歌单无法按该字段排序。";
@@ -1262,6 +1286,7 @@
 "The song on the Lock Screen and in the Dynamic Island" = "在锁定屏幕和灵动岛显示歌曲";
 "The song playing and those after it." = "正在播放的歌曲及后续歌曲。";
 "The sound curve has no usable filters." = "音效曲线没有可用的滤波器。";
+"The sound trails off into reverb." = "声音在混响中逐渐消失。";
 "The support service didn't answer" = "支持服务未响应";
 "The sync server is busy." = "同步服务器繁忙。";
 "The sync server is down." = "同步服务器暂不可用。";
@@ -1469,6 +1494,7 @@
 "Your server's lyrics always come first. Among these, the best match wins; the order breaks ties." = "你的服务器歌词始终优先。以下来源中最佳匹配胜出，匹配相同时按顺序决定。";
 "You’re not on Wi-Fi. The songs will download over mobile data now." = "当前未连接 Wi-Fi。歌曲将使用移动数据下载。";
 "You’re not on Wi-Fi: they download over mobile data." = "当前未连接 Wi-Fi：将使用移动数据下载。";
+"Zoom in" = "放大";
 "about %lld h" = "约 %lld 小时";
 "about %lld h %lld min" = "约 %lld 小时 %lld 分钟";
 "about %lld min" = "约 %lld 分钟";

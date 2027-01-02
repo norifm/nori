@@ -50,6 +50,15 @@ SeekPace *nori_ios_pace(int32_t reduced, float density);
 void nori_ios_pace_step(SeekPace *pace, int32_t how, int64_t position_ms, int64_t duration_ms, float dt_s, float width_px, float rate, float bar, NoriPaceStep *out);
 void nori_ios_pace_free(SeekPace *pace);
 
+/// The AutoMix transition, owned: {page, mix} from the core's MixScreen, NULL when gone.
+/// Reads cached measurements off the main thread.
+NoriValue *nori_ios_mix_screen(void);
+/// While a transition is heard: 1, the list index of the song it leaves and that song's place.
+int32_t nori_ios_mix_clock(int32_t *from, int64_t *ms);
+/// Seeks to `position` (0..1) of the picture between two queue entries. The list index it went to, -1 once they
+/// no longer mix here.
+int32_t nori_ios_mix_seek(uint64_t from_seq, uint64_t to_seq, float position);
+
 #define NORI_REPORT_PLUGINS 33  // flag 1: what they put on Home changed too
 #define NORI_REPORT_PLUGIN_NOTICE 34
 #define NORI_REPORT_SIGN_IN 35

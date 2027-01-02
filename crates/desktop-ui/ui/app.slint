@@ -33,7 +33,10 @@ import "../../../android/app/src/main/res/font/literata.ttf";
 export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, favorites, support, genres, history, downloads, stats, decades, folders, radio, licences, home-rows, import }
 // A panel beside the player: the inspector on the right, or Now Playing's beside the artwork.
 export enum Panel { none, queue, lyrics, devices }
-enum BackStep { none, page, setup, welcome, collapse-plugins, player, cancel-login, provider-again }
+enum BackStep { none, page, setup, welcome, collapse-plugins, player, mix, cancel-login, provider-again }
+// What stands between Now Playing's times: nothing, the way into a planned mix, the mix heard now, or the mix
+// another device plays, which has no picture here.
+export enum MixStatus { none, planned, live, remote }
 // How the page view lays out what it shows: an album's, an artist's, or a list's (a playlist or a mix).
 export enum PageLayout { album, artist, list }
 // Where a song menu's line is drawn (menus.rs's `SongMenuPlace`): the rows most reached for, the album and
@@ -3033,6 +3036,61 @@ component MixPanel inherits VerticalLayout {
                 clicked => { root.inspection = cue.at; root.detail = true; }
             }
         }
+    }
+}
+
+// The mix between Now Playing's times: a wave and a word, quiet while planned, the wave in the accent while heard.
+// It opens the mix's dialog.
+component MixChip inherits Rectangle {
+    in property <MixStatus> status;
+    callback clicked;
+    property <bool> shown: root.status != MixStatus.none;
+    // Kept as it fades out, so the word does not change on its way.
+    property <bool> live;
+    function read() {
+        if root.shown { root.live = root.status == MixStatus.live; }
+    }
+    init => { root.read(); }
+    changed status => { root.read(); }
+    width: row.preferred-width;
+    height: 20px;
+    border-radius: self.height / 2;
+    background: Theme.wash(root.shown && touch.has-hover, touch.pressed, transparent);
+    opacity: root.shown ? 1 : 0;
+    visible: self.opacity > 0;
+    animate opacity { duration: Motion.reduced ? 0ms : 360ms; enabled: !Motion.reduced; }
+    accessible-role: button;
+    accessible-enabled: root.shown;
+    accessible-label: root.live ? L10n.t("Mixing") : L10n.t("Mix");
+    accessible-action-default => { if root.shown { root.clicked(); } }
+    row := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 4px;
+        Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.sine-wave;
+            colour: root.live ? Theme.accent : Theme.dim;
+            width: 14px;
+            height: 14px;
+        }
+        Text {
+            text: root.accessible-label;
+            color: root.live ? Theme.accent : Theme.dim;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    // Reaches into the empty room below; above it the seek bar keeps its own.
+    touch := TouchArea {
+        x: -8px;
+        y: 0;
+        width: parent.width + 16px;
+        height: 30px;
+        enabled: root.shown;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 }
 
@@ -14110,7 +14168,7 @@ export component AppWindow inherits Window {
     in property <string> now-art;
     in property <bool> playing;
     in property <bool> mixing;
-    in property <string> mixing-label;
+    in property <MixStatus> mix-status;
     in property <bool> buffering;
     in property <int> position-ms;
     in property <int> display-position-ms: root.position-ms;
@@ -14579,6 +14637,8 @@ export component AppWindow inherits Window {
     in-out property <bool> details-open;
     in property <[Detail]> details;
     in-out property <bool> mix-open;
+    // The word between Now Playing's times was pressed: app.rs opens the mix once its picture is drawn.
+    callback mix-asked();
     in-out property <bool> mix-ready;
     in property <MixTrack> mix-current;
     in property <[MixFact]> mix-facts;
@@ -15043,6 +15103,8 @@ export component AppWindow inherits Window {
     }
     // The swipe affordance and the action use the same destination.
     pure function back-target() -> BackStep {
+        // A mouse's Back reaches here over a dialog too, and the player under the mix stays.
+        if root.details-open && root.mix-open { return BackStep.mix; }
         if root.pages-shown { return BackStep.page; }
         if root.setup-open && root.view != View.login {
             return root.setup-at > 0 ? BackStep.setup : BackStep.none;
@@ -15067,6 +15129,7 @@ export component AppWindow inherits Window {
         else if target == BackStep.welcome { root.welcome-back(); }
         else if target == BackStep.collapse-plugins { root.welcome-expanded = false; }
         else if target == BackStep.player { root.full-player = false; }
+        else if target == BackStep.mix { root.details-open = false; }
         else if target == BackStep.cancel-login { root.cancel-login(); }
         else if target == BackStep.provider-again { root.setting-action("provider-again"); }
     }
@@ -20442,28 +20505,36 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if !root.live: HorizontalLayout {
-                    padding-top: 4px;
-                    Text {
+                if !root.live: Rectangle {
+                    height: gone.y + gone.preferred-height;
+                    gone := Text {
+                        x: 0;
+                        y: 4px;
                         text: root.clock(root.display-position-ms);
                         color: Theme.dim;
                         font-size: 10px;
                     }
                     Text {
-                        text: root.mixing-label;
-                        color: Theme.dim;
-                        font-size: 10px;
-                        font-weight: 600;
-                        letter-spacing: 1.4px;
-                        horizontal-alignment: center;
-                        opacity: root.mixing ? 1 : 0;
-                        animate opacity { duration: Motion.reduced ? 0ms : 360ms; enabled: !Motion.reduced; }
-                    }
-                    Text {
+                        x: parent.width - self.width;
+                        y: gone.y;
                         text: "-" + root.clock(root.duration-ms - root.display-position-ms);
                         color: Theme.dim;
                         font-size: 10px;
-                        horizontal-alignment: right;
+                    }
+                    property <bool> busy: root.buffering || (root.note-error && root.note != "");
+                    if !self.busy && root.mix-status == MixStatus.remote: Text {
+                        y: gone.y;
+                        text: L10n.t("Mixing");
+                        color: Theme.dim;
+                        horizontal-alignment: center;
+                        font-size: 10px;
+                        font-weight: 600;
+                    }
+                    if !self.busy && root.mix-status != MixStatus.remote: MixChip {
+                        x: (parent.width - self.width) / 2;
+                        y: gone.y + (gone.height - self.height) / 2;
+                        status: root.mix-status;
+                        clicked => { root.mix-asked(); }
                     }
                 }
                 Rectangle {
