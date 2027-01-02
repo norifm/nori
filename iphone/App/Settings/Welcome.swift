@@ -40,7 +40,7 @@ struct Welcome: View {
                 switch step {
                 case .form(let kind): LoginPage(kind: kind) { added(kind) }
                 case .signIns: signIns.toolbar(.hidden, for: .navigationBar)
-                case .pair: PairPage(link: pairing)
+                case .pair: PairPage(link: pairing, closes: true)
                 }
             }
         }
@@ -198,7 +198,10 @@ struct Welcome: View {
     /// Several sources picked: each with Connect, or a check once its profile is in; Continue once one is.
     private var signIns: some View {
         ActionPage {
-            head(L("Sign in"))
+            head(L("Sign in")).frame(maxWidth: .infinity, alignment: .leading).overlay(alignment: .bottomTrailing) {
+                // Once one is in there is no way back, only on.
+                if state.added.isEmpty { GlyphButton(glyph: Iconoir.xmark, label: Say.cancel, size: 22, side: 48) { path = [] }.padding(.trailing, Space.tight).padding(.bottom, 10) }
+            }
             Group {
                 ForEach(state.picked, id: \.self) { k in
                     let done = state.added.contains(k)
