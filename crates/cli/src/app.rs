@@ -909,6 +909,7 @@ pub fn list_view(view: SongsView) -> View {
 /// over the one shown.
 pub struct Scoped {
     pub view: SongsView,
+    refresh_on_return: bool,
     pub lists: Lists,
     pub find: Filter,
 }
@@ -916,7 +917,7 @@ pub struct Scoped {
 impl Scoped {
     /// Locked to `scope` (`browse::genre_scope`, `decade_scope`), on the view pages were left in, nothing read.
     pub fn saved(scope: LibraryFilter, prefs: &HashMap<String, String>) -> Self {
-        Scoped { view: nori_core::browse::songs_view_saved(prefs.clone()), lists: Lists { scope: Some(scope), ..Lists::default() }, find: Filter::default() }
+        Scoped { view: nori_core::browse::songs_view_saved(prefs.clone()), refresh_on_return: false, lists: Lists { scope: Some(scope), ..Lists::default() }, find: Filter::default() }
     }
 }
 
@@ -4226,7 +4227,11 @@ impl App {
     /// The owner may have returned under the player or a detail page.
     /// Read the list marked idle by library_changed only when it is visible.
     fn reveal_library(&mut self) {
-        if self.pages.is_empty() && std::mem::take(&mut self.library.refresh_on_return) {
+        if let Some(Page::Genre { scoped, .. } | Page::Decade { scoped, .. }) = self.pages.last_mut() {
+            if std::mem::take(&mut scoped.refresh_on_return) {
+                self.cmds.extend(self.page().and_then(Page::req).map(Cmd::Load));
+            }
+        } else if self.pages.is_empty() && std::mem::take(&mut self.library.refresh_on_return) {
             self.read_view(self.view);
         }
     }
@@ -4336,11 +4341,11 @@ impl App {
                 self.curve_arrival = Some(arrival);
                 self.say(text, false);
             }
-            Msg::Indexed(text) => {
+            Msg::Indexed => {
+                self.cmds.push(Cmd::Load(Req::Sync));
                 if self.view == View::Downloads {
                     self.cmds.push(Cmd::Load(Req::Downloads));
                 }
-                self.say(text, false);
                 self.library_changed();
                 if self.settings.facts_asked {
                     self.cmds.push(Cmd::Load(Req::Facts));
@@ -4947,11 +4952,15 @@ impl App {
                         (Page::DownloadedPlaylist { detail, .. }, Ok(Data::Playlist(d, _))) => *detail = Load::Ready(d),
                         (Page::Mix { detail, .. }, Ok(Data::Mix(d))) => *detail = Load::Ready(d),
                         (Page::Mix { detail, .. }, Err(e)) => *detail = Load::Failed(e),
-                        (Page::Genre { songs, .. }, Ok(Data::Genre(v))) | (Page::Decade { songs, .. }, Ok(Data::Decade(v))) => {
+                        (Page::Genre { songs, scoped: list, .. }, Ok(Data::Genre(v))) | (Page::Decade { songs, scoped: list, .. }, Ok(Data::Decade(v))) => {
+                            // A partial index may have offered Songs in place of the saved tab.
+                            if let Some(previous) = songs.ready().and_then(|p| p.summary.as_ref()) {
+                                list.view = nori_core::browse::songs_view_shown(list.view, previous);
+                            }
                             *songs = Load::Ready(v);
                             scoped = Some(at);
                         }
-                        (Page::Genre { songs, .. } | Page::Decade { songs, .. }, Err(e)) => *songs = Load::Failed(e),
+                        (Page::Genre { songs, .. } | Page::Decade { songs, .. }, Err(e)) => songs.fail(e),
                         (Page::Folder { detail, .. }, Ok(Data::Folder(d))) => *detail = Load::Ready(d),
                         (Page::Folder { detail, .. }, Err(e)) => *detail = Load::Failed(e),
                         (Page::Album { detail, .. } | Page::DownloadedAlbum { detail, .. }, Err(e)) => *detail = Load::Failed(e),
@@ -6916,7 +6925,13 @@ impl App {
     pub(crate) fn library_changed(&mut self) {
         // The list open is read again in place, keeping its cursor and filter; the others when next shown.
         let open = (self.pages.is_empty() && !self.full).then_some(self.view);
-        self.library.refresh_on_return = open.is_none() && self.view.needs_library(false);
+        self.library.refresh_on_return = open.is_none() && (self.view.needs_library(false) || self.view == View::Search);
+        // A scope's summary determines which of its lists to read, even when it had only songs.
+        for page in &mut self.pages {
+            if let Page::Genre { scoped, .. } | Page::Decade { scoped, .. } = page {
+                scoped.refresh_on_return = true;
+            }
+        }
         let shown = |view| open == Some(view);
         self.home.shelves.invalidate_unless(shown(View::Home));
         let l = &mut self.library;
@@ -6927,8 +6942,12 @@ impl App {
         l.folders.invalidate_unless(shown(View::Folders));
         l.stations.invalidate_unless(shown(View::Radio));
         l.favorites.invalidate_unless(shown(View::Favorites));
-        if let Some(view) = open {
+        if open == Some(View::Search) {
+            self.cmds.push(Cmd::Load(Req::Browse));
+        } else if let Some(view) = open {
             self.read_list(view);
+        } else if !self.full {
+            self.reveal_library();
         }
     }
 
@@ -7709,7 +7728,9 @@ impl App {
         if again {
             lists.invalidate_except(Some(view));
         }
-        lists.loading(view);
+        if !matches!(lists.state(view), ListState::Ready(_)) {
+            lists.loading(view);
+        }
         self.cmds.extend(lists.first(view, &orders).map(Cmd::Load));
         self.cmds.extend(lists.facets_req(view).map(Cmd::Load));
     }

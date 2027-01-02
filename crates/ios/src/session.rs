@@ -248,7 +248,7 @@ fn pack(said: Said) -> Option<Packed> {
         Said::Rules => plain(crate::phone::REPORT_RULES),
         Said::Pictured => plain(crate::phone::REPORT_PICTURED),
         Said::Working => plain(crate::phone::REPORT_WORKING),
-        Said::Syncing => plain(crate::phone::REPORT_SYNCING),
+        Said::Syncing { changed } => Report { flag: i32::from(changed), ..plain(crate::phone::REPORT_SYNCING) },
         Said::NetworkBack | Said::Update(_) => return None,
         Said::AnalysisOffer(o) => Report {
             index: o.songs as i32, ms: o.minutes.into(),
@@ -1018,6 +1018,14 @@ mod tests {
         Report, ReportFn, REPORT_ERROR, REPORT_POSITION, REPORT_SONG, REPORT_STATE, REPORT_VOLUME,
         STATE_PAUSED, STATE_PLAYING,
     };
+
+    #[test]
+    fn sync_reports_distinguish_an_index_change_from_progress() {
+        for changed in [false, true] {
+            let report = super::pack(super::Said::Syncing { changed }).unwrap();
+            assert_eq!((report.kind, report.flag), (crate::phone::REPORT_SYNCING, i32::from(changed)));
+        }
+    }
 
     #[test]
     fn playback_reports_distinguish_output_and_audio_failures() {

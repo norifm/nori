@@ -210,6 +210,8 @@ pub struct Core {
     starring: Mutex<Vec<library::PendingStar>>,
     playlist_edits: Mutex<Vec<sources::Pending>>,
     cache_revision: AtomicU64,
+    /// Index batches that wrote rows, including edits that leave the library totals unchanged.
+    index_revision: AtomicU64,
     /// Serializes committing a library batch with turning it off or clearing downloads.
     library_commit: Mutex<()>,
     /// Retires a pending download confirmation when the plugin changes account or channel.
@@ -277,7 +279,7 @@ pub struct Core {
 
 crosses_threads!(Core {
     id, db, server, downloads, kept_sync, favorites_moved, cached, aired, output, pending_outputs, board, drawing, stars, listed,
-    artists_starred, here, playlists_here, ratings, remote, starring, playlist_edits, cache_revision, library_commit,
+    artists_starred, here, playlists_here, ratings, remote, starring, playlist_edits, cache_revision, index_revision, library_commit,
     account_revision, draws_renewed_ms, kept, asking, home, shelves_answered, session, account, lan_jam, visitor, rules,
     rules_shown, provider, sources, recent, first_songs, import_files, album_lists, mixed, unread_lists,
     artist_twins, imports_updating, kinds, saved_queue, previous, queue_account, server_said, lyrics_here, words,
@@ -414,6 +416,7 @@ impl Core {
             starring: Mutex::default(),
             playlist_edits: Mutex::default(),
             cache_revision: AtomicU64::new(0),
+            index_revision: AtomicU64::new(0),
             library_commit: Mutex::default(),
             account_revision: AtomicU64::new(0),
             #[cfg(not(target_arch = "wasm32"))]
@@ -548,9 +551,25 @@ impl Core {
         Ok(())
     }
 
+    /// Compare across a sync of this profile. A merged library also reads its visible members.
+    pub fn index_version(&self) -> u64 {
+        let version = |core: &Core| core.index_revision.load(std::sync::atomic::Ordering::Relaxed);
+        self.others().iter().fold(version(self), |v, (_, c)| v.wrapping_add(version(&c.core)))
+    }
+
+    /// Count only writes to the index. Even an unchanged scan saves its bookkeeping.
+    fn index_write<T>(&self, c: &mut Connection, write: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+        let before = c.total_changes();
+        let result = write(c)?;
+        if c.total_changes() != before {
+            self.index_revision.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(result)
+    }
+
     /// Drops the index rows other than `kept`: what a whole sync did not find.
     pub(crate) fn prune_index(&self, kept: &std::collections::HashSet<i64>) -> Result<()> {
-        Ok(db::prune(&mut self.db.lock(), kept)?)
+        Ok(self.index_write(&mut self.db.lock(), |c| db::prune(c, kept))?)
     }
 
     /// The value this source keeps under `key`; None when there is none or it cannot be read.

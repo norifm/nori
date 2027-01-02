@@ -90,7 +90,8 @@ pub enum Said {
     Rules,
     /// A sync of the library started or ended: the client follows [`Handle::syncing`] and
     /// [`Handle::sync_progress`] until it ends, then reads the index's counts again.
-    Syncing,
+    /// Only a successful sync that wrote index rows sets `changed`, even when no note was requested.
+    Syncing { changed: bool },
 }
 
 /// What an update check found that is worth saying: a newer release always, the rest only when the
@@ -1177,7 +1178,7 @@ impl Handle {
             }
         }
         self.syncs.fetch_add(1, Ordering::AcqRel);
-        (self.out)(Said::Syncing);
+        (self.out)(Said::Syncing { changed: false });
         let counted = Counted(self.clone());
         crate::spawn("nori-sync", move || {
             let me = counted.0.clone();
@@ -1185,6 +1186,7 @@ impl Handle {
             if said {
                 out(Said::Note(Note::Indexing));
             }
+            let before = me.core.index_version();
             let synced = if automatic { block_on(me.client.sync_automatic(me.offline)) } else { block_on(me.client.sync_library()) };
             if synced.is_ok() && !me.offline && me.rules().indexed && me.core.auto_download_library() {
                 if let Ok(queued) = block_on(me.client.sync_library_downloads()) {
@@ -1192,7 +1194,7 @@ impl Handle {
                 }
             }
             drop(counted);
-            out(Said::Syncing);
+            out(Said::Syncing { changed: synced.is_ok() && me.core.index_version() != before });
             match synced {
                 Ok(total) if said => out(Said::Note(Note::Indexed(total))),
                 Ok(_) => {}
@@ -3833,7 +3835,7 @@ mod tests {
         });
         let (told, said) = mpsc::channel();
         let out: Out = Arc::new(move |s| {
-            if matches!(s, Said::Syncing) {
+            if matches!(s, Said::Syncing { changed: false }) {
                 let _ = told.send(());
             }
         });
@@ -4419,8 +4421,8 @@ mod tests {
         let (told, syncs) = mpsc::channel();
         let told = parking_lot::Mutex::new(told);
         let out: Out = Arc::new(move |said| {
-            if matches!(said, Said::Syncing) {
-                let _ = told.lock().send(());
+            if let Said::Syncing { changed } = said {
+                let _ = told.lock().send(changed);
             }
         });
         let asked = Arc::new(parking_lot::Mutex::new(None));
@@ -4435,10 +4437,8 @@ mod tests {
         *asked.lock() = Some(db_path(dir));
         assert!(s.profile_saved("own"));
         let indexed = || {
-            // A sync says it starts and that it ended.
-            for _ in 0..2 {
-                syncs.recv_timeout(nori_testdir::STUCK).expect("the library is read");
-            }
+            assert!(!syncs.recv_timeout(nori_testdir::STUCK).expect("the sync started"));
+            assert!(syncs.recv_timeout(nori_testdir::STUCK).expect("the index changed"));
             s.core.index_size().unwrap().songs
         };
         assert_eq!(indexed(), 3);
@@ -4448,6 +4448,10 @@ mod tests {
         assert_eq!(indexed(), 1);
         s.setting("musicFolders", "").unwrap();
         assert_eq!(indexed(), 3);
+
+        s.sync();
+        assert!(!syncs.recv_timeout(nori_testdir::STUCK).expect("the sync started"));
+        assert!(!syncs.recv_timeout(nori_testdir::STUCK).expect("the same rows were read again"));
         s.close();
     }
 

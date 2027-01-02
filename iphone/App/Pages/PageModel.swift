@@ -128,15 +128,25 @@ final class PageModel {
 
     private static let followsPlaylists: Set<Int32> = [NORI_PAGE_PLAYLISTS, NORI_PAGE_PLAYLIST, NORI_PAGE_LIBRARY, NORI_PAGE_SMARTS, NORI_PAGE_HOME, NORI_PAGE_HOME_ROW]
     @ObservationIgnored private var readPlaylists = 0
+    @ObservationIgnored private var readIndex = 0
+    @ObservationIgnored private var refilling: [PageAnswer] = []
+
+    private var indexChanged: Bool {
+        guard readIndex != Nori.shared.changes.index else { return false }
+        return PageModel.library.contains(kind) || kind == NORI_PAGE_GENRE || kind == NORI_PAGE_DECADE || (kind == NORI_PAGE_SEARCH && arg.isEmpty)
+    }
 
     /// A page behind the current one can miss both a pending edit and its confirmation or rollback.
     func appeared() {
-        if !answered || (PageModel.followsPlaylists.contains(kind) && readPlaylists != Nori.shared.changes.playlists) { reload() }
+        if !answered || indexChanged || (PageModel.followsPlaylists.contains(kind) && readPlaylists != Nori.shared.changes.playlists) { reload() }
     }
 
     func reload() {
         guard Nori.shared.stage == .open else { return }
+        let keepRows = indexChanged && extended && (kind == NORI_PAGE_ALBUMS || kind == NORI_PAGE_SONGS)
+        refilling = []
         readPlaylists = Nori.shared.changes.playlists
+        readIndex = Nori.shared.changes.index
         letGo()
         // What its sources narrow Home by is theirs to answer.
         if kind == NORI_PAGE_HOME, Setting.offline { homeFilter = nil }
@@ -149,7 +159,32 @@ final class PageModel {
         token = Nori.shared.token()
         offline = Setting.offline
         if !answered { asked = Date() }
+        if keepRows {
+            let count = sections.reduce(0) { $0 + $1.items.count }
+            more = false
+            return Nori.shared.read(kind, arg, token: token) { [weak self] in self?.refill($0, through: count) }
+        }
         Nori.shared.read(kind, order.isEmpty ? arg : "\(arg)\n\(order)", token: token, homeFilter: homeFilter) { [weak self] in self?.took($0) }
+    }
+
+    /// Keep the old list and its playback handle until the replacement reaches the same scroll range.
+    private func refill(_ answer: PageAnswer, through count: Int) {
+        guard answer.error == nil, let from = answer.raw["from"] as? Int else {
+            refilling = []
+            if token != listed { Nori.shared.forget(token); token = listed }
+            return took(answer)
+        }
+        if from > 0, refilling.isEmpty { return appended(answer) }
+        // A stored album page can be answered again by the server.
+        if let last = refilling.last, last.raw["from"] as? Int == from { refilling.removeLast() }
+        refilling.append(answer)
+        let end = from + answer.sections.reduce(0) { $0 + $1.items.count }
+        if end > from, end < count, answer.raw["more"] as? Bool == true {
+            return Nori.shared.readMore(kind, arg, token: token) { [weak self] in self?.refill($0, through: count) }
+        }
+        took(refilling[0])
+        for page in refilling.dropFirst() { appended(page) }
+        refilling = []
     }
 
     /// The read whose rows show: it stays until another's take their place, as a tap plays from it.
@@ -229,6 +264,7 @@ final class PageModel {
         if token != 0 { Nori.shared.forget(token) }
         if listed != 0, listed != token { Nori.shared.forget(listed) }
         (token, listed, list, more, answered) = (0, 0, 0, false, false)
+        (extended, refilling) = (false, [])
         (sections, raw, head, failure) = ([], [:], [:], nil)
         (moving, stale, unsent) = (false, false, [])
     }
@@ -237,7 +273,7 @@ final class PageModel {
     func changed(_ was: Changes, _ now: Changes) {
         if was.profile != now.profile { clear() }
         if kind == NORI_PAGE_HOME, was.opened != now.opened { homeFilter = nil }
-        if was.opened != now.opened { return reload() }
+        if was.opened != now.opened || indexChanged { return reload() }
         if kind == NORI_PAGE_HOME, was.shelves != now.shelves { return reload() }
         if kind == NORI_PAGE_DOWNLOADS, was.settings != now.settings { return reload() }
         if was.downloads != now.downloads {

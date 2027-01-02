@@ -27,10 +27,12 @@ export function filterChoices(albums: boolean, scope: () => LibraryFilter | unde
 
   // The choices are the profile's: with another opened, the last one's are no one's.
   let of = library.opened;
+  let indexed = library.indexed;
   function drop() {
-    if (library.opened === of) return;
+    if (library.opened === of && library.indexed === indexed) return;
+    if (library.opened !== of) selected.metaFilter = {};
     of = library.opened;
-    selected.metaFilter = {};
+    indexed = library.indexed;
     facets = null;
     reading = undefined;
   }
@@ -54,7 +56,7 @@ export function filterChoices(albums: boolean, scope: () => LibraryFilter | unde
 
   // The next press reads them again; a dialog that shows them does now.
   $effect.pre(() => {
-    if (library.opened === of) return;
+    if (library.opened === of && library.indexed === indexed) return;
     untrack(() => {
       drop();
       if (phase === "open") void read();
@@ -80,9 +82,9 @@ export function filterChoices(albums: boolean, scope: () => LibraryFilter | unde
       const late = new Promise<void>((r) => setTimeout(r, WAIT_MS));
       let asked;
       do {
-        asked = library.opened;
+        asked = library.opened + library.indexed;
         await Promise.race([read(), late]);
-      } while (asked !== library.opened && !gone);
+      } while (asked !== library.opened + library.indexed && !gone);
       phase = "open";
     },
     close() {

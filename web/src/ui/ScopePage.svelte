@@ -14,7 +14,7 @@
   import { reading } from "../state/library.svelte";
   import { dropParts } from "../state/route.svelte";
   import { player } from "../state/player.svelte";
-  import type { LibraryFilter, ScopeRead, SongsView } from "../state/types";
+  import type { LibraryFilter, SongsView } from "../state/types";
   import { ui } from "../state/ui.svelte";
   import { W } from "../words";
   import Albums from "../pages/Albums.svelte";
@@ -42,23 +42,29 @@
     (v) => (opening = unpack(v)),
     () => {},
   );
-  const scope = $derived(page.data?.scope ?? opening?.scope);
-  /** The views the page's summary offers and the one shown (`of`: that summary), as the core says; asked
-   * again with each read, as the view left may have changed meanwhile. */
-  let views = $state.raw<{ of: ScopeRead["summary"] } & Views>();
+  // Keep the list's input stable when only the counts change. It already follows library edits.
+  const scope = $derived(same(opening?.scope, page.data?.scope) ? opening?.scope : page.data?.scope ?? opening?.scope);
+  /** Keep this page's tabs and list mounted while the core checks the new summary. */
+  let views = $state.raw<{ of: string } & Views>();
   $effect(() => {
     const of = summary;
     if (!of) return;
-    return latest(ask("songs_view", pack(of)), (v) => (views = { of, ...unpack<Views>(v) }));
+    const pageId = id;
+    return latest(ask("songs_view", pack(of)), (v) => {
+      const next = unpack<Views>(v);
+      // The saved tab may have been unavailable when this page opened.
+      if (views?.of === pageId && next.views.includes(views.shown)) next.shown = views.shown;
+      views = { of: pageId, ...next };
+    });
   });
   async function pick(view: SongsView) {
     const of = summary;
     if (!of) return;
     const next = unpack<Views>(await ask("songs_view", pack(of), view));
     if (next.shown !== views?.shown) dropParts("filter", "find", "picked");
-    views = { of, ...next };
+    views = { of: id, ...next };
   }
-  const now = $derived(same(views?.of, summary) ? views : undefined);
+  const now = $derived(summary && views?.of === id ? views : undefined);
   const alone = $derived(!!page.data && (!summary || now?.views.length === 0));
   /** The view shown: the one its summary picks, and until then the one it was left on. */
   const shown = $derived(now?.shown ?? opening?.shown);

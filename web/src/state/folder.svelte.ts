@@ -95,8 +95,7 @@ class Folder {
     this.name = picked.name;
     this.handle = picked.handle ?? this.handle;
     library.changed();
-    await ask("sync_index").catch(indexStopped);
-    library.changed();
+    if (await ask("sync_index").catch(indexStopped)) library.indexChanged();
     if (turn === this.turn) await this.opened();
   }
 }

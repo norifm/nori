@@ -224,12 +224,48 @@ async function makeGroup(name, ids) {
 
 await page.goto(url, { waitUntil: "load" });
 await page.waitForFunction(() => window.nori?.coreMs !== undefined, { timeout: 30000 });
+// Hold the player's startup scan until the page has drawn what Home left in the index.
+const checkIndex = !only || only.includes("index");
+if (checkIndex) await page.evaluate(() => {
+  const post = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (m, ...rest) {
+    if (m?.call !== "sync_index") return post.call(this, m, ...rest);
+    Worker.prototype.postMessage = post;
+    window.fillIndex = () => new Promise((resolve) => {
+      const finished = ({ data }) => {
+        if (data.id !== m.id) return;
+        this.removeEventListener("message", finished);
+        resolve(data.value);
+      };
+      this.addEventListener("message", finished);
+      post.call(this, m, ...rest);
+    });
+  };
+});
 await signIn(page);
 // A server just started answers its first shelf a moment later.
 await page.waitForFunction(() => window.nori.albums > 0, { timeout: 10000 }).catch(() => {});
 const start = await facts();
 report.start = { coreMs: start.coreMs, loginMs: start.loginMs, homeAlbums: start.albums };
 expect(start.albums > 0, "the home page shows albums");
+
+if (checkIndex) {
+  await page.waitForFunction(() => !!window.fillIndex, { timeout: 60000 });
+  await hash("#/genre/Test", "genre");
+  const { summary: partial } = await read({ kind: "genre", name: "Test" });
+  if (partial.albums || partial.artists) await page.waitForSelector(".views button.on", { timeout: 10000 });
+  const counts = () => page.$$eval(".views button", (tabs) => Object.fromEntries(tabs.map((b) => [b.dataset.view, Number(b.querySelector("small").textContent)])));
+  const before = await counts();
+  const selected = await page.$(".views button.on");
+  const filled = await page.evaluate(() => window.fillIndex());
+  const { summary } = await read({ kind: "genre", name: "Test" });
+  const caughtUp = await page.waitForFunction((wanted) => ["albums", "artists", "songs"].every((key) =>
+    Number(document.querySelector(`.views [data-view="${key}"] small`)?.textContent) === wanted[key]), { timeout: 10000 }, summary).then(() => true, () => false);
+  report.index = { before, after: await counts(), summary };
+  expect(filled && caughtUp && (partial.artists !== summary.artists || partial.songs !== summary.songs), "the open genre follows the first index without another visit");
+  if (selected) expect(await selected.evaluate((b) => b.isConnected && b.classList.contains("on")), "the selected list stays mounted while counts change");
+  await hash("#/home", "home");
+}
 
 const albums = await albumList(page);
 const album = (name, artist) => fixture(albums, name, artist).id;

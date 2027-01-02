@@ -47,6 +47,7 @@ struct Changes: Equatable {
     var opened = 0
     var favorites = 0
     var playlists = 0
+    var index = 0
     var downloads = 0
     var devices = 0
     var sync = 0
@@ -676,7 +677,9 @@ final class Nori {
         case NORI_REPORT_WORKING:
             working = true
             changes.downloads += 1
-        case NORI_REPORT_SYNCING: changes.settings += 1
+        case NORI_REPORT_SYNCING:
+            changes.settings += 1
+            if flag != 0 { changes.index += 1 }
         default: break
         }
     }

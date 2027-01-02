@@ -219,12 +219,14 @@ impl PluginProvider {
         let folders = client.folders_named();
         let mut c = core.db.lock();
         let tx = c.transaction()?;
+        let before = tx.total_changes();
         // A replacement core can open the same profile while the old walk is waiting.
         if account != core.account_revision.load(Ordering::Acquire) || db::kv_get(&tx, SCOPE)?.as_ref() != Some(&scope)
             || db::kv_get(&tx, "server")? != Some(format!("plugin:{}", self.id)) || db::kv_get(&tx, SYNCED_STATE)? != previous
             || !db::replace_index(&tx, rows)? {
             return Err(invalid());
         }
+        let changed = tx.total_changes() != before;
         db::kv_put(&tx, SYNCED_STATE, &state)?;
         db::kv_put(&tx, SYNCED_FOLDERS, &folders)?;
         db::kv_put(&tx, SYNCED_ALBUMS, "1")?;
@@ -233,6 +235,9 @@ impl PluginProvider {
         db::kv_put(&tx, SYNCED_AT, &now)?;
         db::kv_put(&tx, STATE_CHECKED, &now)?;
         tx.commit()?;
+        if changed {
+            core.index_revision.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(total)
     }
 }
