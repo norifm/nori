@@ -140,8 +140,10 @@ fn shown(p: &mut Player, ms: i64) -> Vec<Option<i64>> {
 fn the_old_song_plays_on_without_its_singer_once_that_is_at_hand() {
     let mut p = parting(Some(true));
     p.play_from(0);
-    p.seek(20_000);
-    assert_eq!(shown(&mut p, 200_000), [None, Some(160_000)], "shown once it is settled");
+    p.run_for(1_000);
+    assert_eq!(p.mix_out(0).map(|m| m.start_ms), Some(160_000), "settled without a seek");
+    assert_eq!(p.tracks.asked_apart, ["a"], "only the ending affects the choice");
+    assert_eq!(shown(&mut p, 200_000), [Some(160_000)], "the marker stays put");
     assert_eq!(p.tracks.asked_apart[..2], ["a", "b"], "the ending first: the opening hangs on it");
     assert_eq!(p.app.partings.iter().find(|x| x.1 != Parting::Open), Some(&(p.app.seqs[0], Parting::Ready)));
     assert!(p.app.logged(PARTED) && p.app.logged(WITHOUT), "{:?}", p.app.log);
@@ -166,10 +168,23 @@ fn an_ending_not_at_hand_in_time_leaves_the_mix_as_it_was() {
     let mut p = parting(Some(true));
     p.play_from(0);
     p.seek(20_000);
-    p.run_for(1_000);
+    // The playback reader is open, but the separate read of the ending fails.
     p.tracks.broken.push("a".into());
-    p.run_for(25_000);
+    p.run_for(1_000);
     assert_eq!(p.mix_out(0).map(|m| m.start_ms), Some(174_000), "{:?} {:?}", p.app.partings, p.tracks.asked_apart);
+}
+
+/// A big song's loader rests with part of it still to come: the ending is had once the rest is here, not only near the mix.
+#[test]
+fn an_ending_whose_bytes_come_later_is_had_well_before_the_mix() {
+    let mut p = parting(None);
+    p.play_from(0);
+    p.run_for(3_000);
+    assert_eq!(p.mix_out(0), None);
+    p.tracks.apart = Some(true);
+    p.run_for(15_000);
+    assert_eq!(p.mix_out(0).map(|m| m.start_ms), Some(160_000), "two minutes and more ahead");
+    assert_eq!(p.tracks.asked_apart, ["a"]);
 }
 
 #[test]
