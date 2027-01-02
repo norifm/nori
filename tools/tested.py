@@ -156,6 +156,15 @@ def run(metadata, binaries, keys, record, options=(), again=False):
     report.unlink(missing_ok=True)
     # Without stopping at the first failure: one run then shows them all, and the programs that passed stay passed.
     code = subprocess.run(["cargo", "nextest", "run", *given, "--no-fail-fast", *options]).returncode
+    if code == 0 and os.getenv("NORI_TESTED") and report.is_file():
+        # Tests overlap. Sum their durations to show which programs kept the runners busy.
+        totals = []
+        for suite in ET.parse(report).iter("testsuite"):
+            cases = [(float(case.get("time", 0)), case.get("name")) for case in suite.findall("testcase")]
+            if cases:
+                totals.append((sum(t for t, _ in cases), suite.get("name"), max(cases)))
+        for total, name, (seconds, slowest) in sorted(totals, reverse=True)[:5]:
+            print(f"{name} summed {total:.2f} test-seconds, longest {slowest} ({seconds:.2f}s)", flush=True)
     good = pending if code == 0 else passed(report, given) & pending if report.exists() else set()
     # Read it again: another checkout may have added to it.
     saved = load(record)

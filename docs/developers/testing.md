@@ -136,8 +136,8 @@ Focused runs use the library and integration caches in parallel. They keep works
 skip the engine integration target and limit binary and integration builds to selected targets.
 
 For a full run or a change that reaches `nori-engine`, one runner takes the engine's integration tests,
-another the binaries and the other integration tests, and a third the library tests. Check all three
-results for the total.
+another the binaries and the other integration tests, and a third the library tests. On full runs,
+the engine runner also takes the AutoMix library tests (`nori-mix`). Check all three results for the total.
 The second runner also runs the doctests and builds the examples. When the change selects
 specific crates, it only links their binary and integration tests. Each runner caches the targets
 it builds. Only the engine runner keeps incremental compiler data for the engine library and

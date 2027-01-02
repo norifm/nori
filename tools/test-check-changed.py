@@ -308,6 +308,20 @@ class Programs(unittest.TestCase):
         self.write(".gitignore", "target/\n")
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
 
+    @unittest.skipUnless(shutil.which("bash"), "CI target selection needs bash")
+    def test_full_shards_run_the_mix_library_only_with_the_engine(self):
+        self.write("other/Cargo.toml", "[package]\nname = 'nori-mix'\nedition = '2021'\n[features]\nsynth = []\n")
+        self.write("other/src/lib.rs", '#[cfg(all(test, not(feature = "synth")))] compile_error!("missing synth");\n#[test] fn mix() {}')
+        self.write("user/tests/engine.rs", "#[test] fn plays() {}")
+        self.prepare_ci()
+        for shard, expected in [("1", {"nori-mix", "user::engine"}), ("3", {"user", "low"})]:
+            env = dict(os.environ, RUSTC_WRAPPER="", RUNNER_TEMP=str(self.root), NORI_TEST_SHARD=shard,
+                       NORI_FOCUSED="", NORI_TESTED=str(self.root / f"passed-{shard}.json"))
+            result = subprocess.run(["bash", Path(".github/actions/nextest.sh").resolve(), "--workspace",
+                                     "--offline"], env=env, cwd=self.root, check=True, capture_output=True, text=True)
+            self.assertEqual(set(tested.load(env["NORI_TESTED"])), expected)
+            self.assertEqual("nori-mix summed" in result.stdout, shard == "1")
+
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "CI target selection needs bash and jq")
     def test_focused_shards_keep_the_selected_programs_and_leave_unrelated_tests_unbuilt(self):
         self.write("user/src/main.rs", "fn main() {}\n#[test] fn args() {}")

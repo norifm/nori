@@ -4,11 +4,24 @@
 set -euo pipefail
 metadata="$RUNNER_TEMP/cargo-metadata.json"
 cargo metadata --locked --format-version=1 --all-features --no-deps > "$metadata"
+run_tests() {
+  if [[ -n "${NORI_TESTED:-}" ]]; then
+    python3 tools/tested.py "$NORI_TESTED" "$metadata" "$@"
+  else
+    cargo nextest run --cargo-metadata "$metadata" "$@"
+  fi
+}
+
 # Keep the workspace's features but compile only this shard's targets. Reuse
 # nextest's metadata so a failed listing can't silently drop integration tests.
 targets=()
 case "${NORI_TEST_SHARD:-}" in
   1)
+    # On a full run the engine job finishes well ahead of the library job.
+    # Give it the AutoMix unit tests with the same four features as the workspace.
+    if [[ -z ${NORI_FOCUSED:-} ]]; then
+      run_tests --locked -p nori-mix --all-features --lib
+    fi
     # A small engine edit otherwise recompiles the entire integration binary.
     # CARGO_INCREMENTAL overrides even package settings, so scope this to the
     # engine library and its tests. Keep all their dependencies nonincremental.
@@ -31,11 +44,10 @@ case "${NORI_TEST_SHARD:-}" in
     if [[ ${#targets[@]} == 0 ]]; then echo "Missing integration test targets" >&2; exit 1; fi
     ;;
   # --lib overrides test = false on the wasm-only library.
-  3) targets=(--lib --exclude nori-web) ;;
+  3)
+    targets=(--lib --exclude nori-web)
+    # Focused runs can omit the engine job entirely.
+    if [[ -z ${NORI_FOCUSED:-} ]]; then targets+=(--exclude nori-mix); fi
+    ;;
 esac
-set -- "$@" "${targets[@]}"
-# With a record of the programs that passed, only the others run.
-if [[ -n "${NORI_TESTED:-}" ]]; then
-  exec python3 tools/tested.py "$NORI_TESTED" "$metadata" "$@"
-fi
-exec cargo nextest run --cargo-metadata "$metadata" "$@"
+run_tests "$@" "${targets[@]}"
