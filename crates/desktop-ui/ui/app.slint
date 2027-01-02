@@ -9277,6 +9277,10 @@ component SeasonTiles inherits VerticalLayout {
     HorizontalLayout {
         spacing: 10px;
         for o[i] in root.options: VerticalLayout {
+            // Equal shares of the row, whatever the names' lengths.
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
             spacing: 6px;
             Rectangle {
                 height: root.tile-height;
