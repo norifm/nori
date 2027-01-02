@@ -68,7 +68,7 @@ class LinuxDesktop(unittest.TestCase):
                 self.assertIsNone(warm_target.warm(self.new, command.split()))
             command = "cargo nextest run --profile ci -p nori-player".split()
             self.assertEqual(warm_target.warm(self.new, command), self.source)
-            self.assertEqual([p.name for p in (self.new / "target").iterdir()], ["debug"])
+            self.assertEqual({p.name for p in (self.new / "target").iterdir()}, {"debug", "CACHEDIR.TAG"})
 
     def test_cross_build_clones_only_the_matching_host_and_target(self):
         command = "cargo build --target aarch64-apple-ios-sim --profile dev -p nori-ios".split()
@@ -146,6 +146,14 @@ class WarmTarget(unittest.TestCase):
     def test_unchanged_sources_are_reused(self):
         self.first_build(set())
         self.assertEqual(self.app(), "one two")
+        run("cargo", "clean", "--profile", "dev", "--target-dir", str(self.second / "target"), cwd=self.second)
+        self.assertFalse((self.second / "target/debug/app").exists())
+
+    def test_existing_directory_is_not_marked_as_disposable(self):
+        self.write(self.second, "target/research.md", "notes")
+        self.warm()
+        self.assertFalse((self.second / "target/CACHEDIR.TAG").exists())
+        self.assertEqual((self.second / "target/research.md").read_text(), "notes")
 
     def test_edit_reuses_unchanged_objects_from_the_other_checkout(self):
         # Use the real wrapper, without talking to the user's sccache server. Multiple modules
@@ -278,7 +286,7 @@ class WarmTarget(unittest.TestCase):
         else:
             (profile / "build/app/0123456789abcdef/fingerprint").mkdir(parents=True)
         self.assertIsNone(warm_target.warm(self.second))
-        self.assertFalse(list(self.second.glob("target/*")))
+        self.assertEqual([p.name for p in self.second.glob("target/*")], ["CACHEDIR.TAG"])
 
     def test_a_missing_compiler_listing_rebuilds_its_unit(self):
         if not self.split:
@@ -356,7 +364,7 @@ class WarmTarget(unittest.TestCase):
                 else:
                     source.symlink_to(outside)
                 self.assertIsNone(warm_target.warm(self.second))
-                self.assertFalse(list(self.second.glob("target/*")))
+                self.assertEqual([p.name for p in self.second.glob("target/*")], ["CACHEDIR.TAG"])
                 self.assertEqual(outside.stat().st_mtime, 1)
         self.build()
         self.assertEqual(self.app(), "one edited")

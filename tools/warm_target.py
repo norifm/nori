@@ -271,8 +271,17 @@ def warm(root, command=()):
             if desktop and ours and same_lock:
                 total = sum(size(p) for p in builds)
                 allow_copy = total <= 3 * 1024**3 and shutil.disk_usage(root).free >= total + 4 * 1024**3
+            # Cargo tags a target directory only when it creates it. cargo clean
+            # needs the tag, but an existing directory may contain unrelated files.
+            try:
+                target.mkdir()
+            except FileExistsError:
+                pass
+            else:
+                with (target / "CACHEDIR.TAG").open("x", encoding="ascii") as tag:
+                    tag.write("Signature: 8a477f597d28d172789f06886806bc55\n")
             fresh = target / f".warming-{os.getpid()}"
-            fresh.mkdir(parents=True)
+            fresh.mkdir()
             try:
                 for profile in builds:
                     copy = fresh / profile.relative_to(other / "target")
