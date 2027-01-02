@@ -210,6 +210,7 @@ fn planned(
         } else {
             finish_wash(p, a, b, out_ms, s);
         }
+        if s.filter_effects { handoff::ease_riff(p, a, b); }
     }
     selection
 }
