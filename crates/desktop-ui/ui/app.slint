@@ -20774,195 +20774,224 @@ export component AppWindow inherits Window {
                 drag => { root.drag-window(); }
                 zoom => { root.zoom-window(); }
             }
-            VerticalLayout {
-                alignment: center;
+            // One size for every question, so Back, the dots, Skip, the title and Continue stay where they are
+            // from one to the next. Only what stands between the title and Continue changes, scrolling where a
+            // small window is too short for it.
+            property <length> bar: 52px;
+            // Continue, and the line under it that the pairing page's Start takes.
+            property <length> foot: 98px;
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                // Under the title strip, where the window's own controls are.
+                y: max(44px, (parent.height - self.height) / 2);
+                width: setup.column;
+                height: min(590px, parent.height - 44px - 8px);
+                // Back while there is a question before, the run as dots (the one shown in the accent), Skip.
                 HorizontalLayout {
-                    alignment: center;
-                    VerticalLayout {
-                        width: setup.column;
-                        // Back while there is a question before, the run as dots (the one shown in the accent), Skip.
-                        HorizontalLayout {
-                            height: 52px;
-                            Rectangle {
-                                width: 96px;
-                                if root.setup-at > 0: IconButton {
-                                    accessible-label: L10n.t("Back");
-                                    x: 0;
-                                    glyph: Icons.nav-arrow-left;
-                                    clicked => { root.setup-back(); }
-                                }
-                            }
-                            HorizontalLayout {
-                                horizontal-stretch: 1;
-                                alignment: center;
-                                spacing: 6px;
-                                for i in root.setup-count: Rectangle {
-                                    y: (parent.height - self.height) / 2;
-                                    width: i == root.setup-at ? 18px : 6px;
-                                    height: 6px;
-                                    border-radius: 3px;
-                                    background: i == root.setup-at ? Theme.accent : Theme.text.with-alpha(0.22);
-                                }
-                            }
-                            Rectangle {
-                                width: 96px;
-                                if !root.setup-look && !root.setup-pair: TextButton {
-                                    x: parent.width - self.width;
-                                    text: root.first-run-words.skip;
-                                    clicked => { root.setup-next(); }
-                                }
-                            }
+                    y: 0;
+                    width: parent.width;
+                    height: setup.bar;
+                    Rectangle {
+                        width: 96px;
+                        if root.setup-at > 0: IconButton {
+                            accessible-label: L10n.t("Back");
+                            x: 0;
+                            glyph: Icons.nav-arrow-left;
+                            clicked => { root.setup-back(); }
                         }
-                        // A new page each time the one shown changes, sliding in a little from the way it came.
-                        for shown in [root.setup-at]: Rectangle {
-                            height: page.preferred-height;
-                            Fade {
-                                push: true;
-                                way: root.setup-way;
-                                page := VerticalLayout {
-                                    spacing: 12px;
-                                    VerticalLayout {
-                                        padding-left: 16px;
-                                        padding-right: 16px;
-                                        padding-top: 20px;
-                                        padding-bottom: 12px;
-                                        spacing: 6px;
-                                        Text {
-                                            text: root.setup-title;
-                                            color: Theme.text;
-                                            font-family: Type.title;
-                                            font-size: 31px;
-                                            font-weight: 700;
-                                            letter-spacing: -0.3px;
-                                            wrap: word-wrap;
-                                        }
-                                    }
-                                    // What the answer picked does, then the answers.
-                                    if root.setup-covers.length > 0: Rectangle {
-                                        border-radius: 18px;
-                                        background: Theme.panel;
-                                        border-width: 1px;
-                                        border-color: Theme.hairline;
-                                        VerticalLayout {
-                                            padding-top: 22px;
-                                            padding-bottom: 14px;
-                                            padding-left: 18px;
-                                            padding-right: 18px;
-                                            ListeningPreview {
-                                                covers: root.setup-covers;
-                                                spacing: root.setup-spacing;
-                                                fade: root.setup-fade;
-                                                beat: root.setup-beat;
-                                                head: setup.head;
-                                            }
-                                        }
-                                    }
-                                    if root.setup-answers.length > 0: VerticalLayout {
-                                        padding-top: 2px;
-                                        Rectangle {
+                    }
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 6px;
+                        for i in root.setup-count: Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            width: i == root.setup-at ? 18px : 6px;
+                            height: 6px;
+                            border-radius: 3px;
+                            background: i == root.setup-at ? Theme.accent : Theme.text.with-alpha(0.22);
+                        }
+                    }
+                    Rectangle {
+                        width: 96px;
+                        if !root.setup-look && !root.setup-pair: TextButton {
+                            x: parent.width - self.width;
+                            text: root.first-run-words.skip;
+                            clicked => { root.setup-next(); }
+                        }
+                    }
+                }
+                // A new page each time the one shown changes, sliding in a little from the way it came.
+                for shown in [root.setup-at]: Rectangle {
+                    y: setup.bar;
+                    height: parent.height - setup.bar - setup.foot;
+                    Fade {
+                        push: true;
+                        way: root.setup-way;
+                        VerticalLayout {
+                            VerticalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                padding-top: 20px;
+                                padding-bottom: 24px;
+                                Text {
+                                    text: root.setup-title;
+                                    color: Theme.text;
+                                    font-family: Type.title;
+                                    font-size: 31px;
+                                    font-weight: 700;
+                                    letter-spacing: -0.3px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            Rectangle {
+                                vertical-stretch: 1;
+                                step-flick := Flickable {
+                                    content-width: self.width;
+                                    content-height: page.preferred-height;
+                                    page := VerticalLayout {
+                                        width: parent.width;
+                                        spacing: 12px;
+                                        // What the answer picked does, then the answers.
+                                        if root.setup-covers.length > 0: Rectangle {
                                             border-radius: 18px;
                                             background: Theme.panel;
                                             border-width: 1px;
                                             border-color: Theme.hairline;
-                                            clip: true;
                                             VerticalLayout {
-                                                for a[i] in root.setup-answers: Rectangle {
-                                                    min-height: 64px;
-                                                    background: Theme.wash(row.has-hover, row.pressed, transparent);
-                                                    HorizontalLayout {
-                                                        padding-left: 16px;
-                                                        padding-right: 16px;
-                                                        padding-top: 10px;
-                                                        padding-bottom: 10px;
-                                                        spacing: 8px;
-                                                        VerticalLayout {
-                                                            alignment: center;
-                                                            horizontal-stretch: 1;
-                                                            spacing: 2px;
-                                                            Text {
-                                                                text: a.name;
-                                                                color: Theme.text;
-                                                                font-size: 15px;
+                                                padding-top: 22px;
+                                                padding-bottom: 14px;
+                                                padding-left: 18px;
+                                                padding-right: 18px;
+                                                ListeningPreview {
+                                                    covers: root.setup-covers;
+                                                    spacing: root.setup-spacing;
+                                                    fade: root.setup-fade;
+                                                    beat: root.setup-beat;
+                                                    head: setup.head;
+                                                }
+                                            }
+                                        }
+                                        if root.setup-answers.length > 0: VerticalLayout {
+                                            padding-top: 2px;
+                                            Rectangle {
+                                                border-radius: 18px;
+                                                background: Theme.panel;
+                                                border-width: 1px;
+                                                border-color: Theme.hairline;
+                                                clip: true;
+                                                VerticalLayout {
+                                                    for a[i] in root.setup-answers: Rectangle {
+                                                        min-height: 64px;
+                                                        background: Theme.wash(row.has-hover, row.pressed, transparent);
+                                                        HorizontalLayout {
+                                                            padding-left: 16px;
+                                                            padding-right: 16px;
+                                                            padding-top: 10px;
+                                                            padding-bottom: 10px;
+                                                            spacing: 8px;
+                                                            VerticalLayout {
+                                                                alignment: center;
+                                                                horizontal-stretch: 1;
+                                                                spacing: 2px;
+                                                                Text {
+                                                                    text: a.name;
+                                                                    color: Theme.text;
+                                                                    font-size: 15px;
+                                                                }
+                                                                Text {
+                                                                    text: a.line;
+                                                                    color: Theme.dim;
+                                                                    font-size: 13px;
+                                                                    wrap: word-wrap;
+                                                                }
                                                             }
-                                                            Text {
-                                                                text: a.line;
-                                                                color: Theme.dim;
-                                                                font-size: 13px;
-                                                                wrap: word-wrap;
+                                                            if i == root.setup-chosen: VerticalLayout {
+                                                                alignment: center;
+                                                                Icon {
+                                                                    glyph: Icons.check;
+                                                                    colour: Theme.accent;
+                                                                    width: 20px;
+                                                                    height: 20px;
+                                                                }
                                                             }
                                                         }
-                                                        if i == root.setup-chosen: VerticalLayout {
-                                                            alignment: center;
-                                                            Icon {
-                                                                glyph: Icons.check;
-                                                                colour: Theme.accent;
-                                                                width: 20px;
-                                                                height: 20px;
-                                                            }
+                                                        if i > 0: Rectangle {
+                                                            x: 16px;
+                                                            y: 0;
+                                                            width: parent.width - 32px;
+                                                            height: 1px;
+                                                            background: Theme.hairline;
                                                         }
-                                                    }
-                                                    if i > 0: Rectangle {
-                                                        x: 16px;
-                                                        y: 0;
-                                                        width: parent.width - 32px;
-                                                        height: 1px;
-                                                        background: Theme.hairline;
-                                                    }
-                                                    row := TouchArea {
-                                                        mouse-cursor: pointer;
-                                                        clicked => {
-                                                            if i != root.setup-chosen {
-                                                                root.setup-answer(i);
-                                                                setup.playing = !Motion.reduced;
+                                                        row := TouchArea {
+                                                            mouse-cursor: pointer;
+                                                            clicked => {
+                                                                if i != root.setup-chosen {
+                                                                    root.setup-answer(i);
+                                                                    setup.playing = !Motion.reduced;
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
                                             }
                                         }
-                                    }
-                                    // Without the page's spacing between them: rows on a plate share it.
-                                    if root.setup-rows.length > 0: VerticalLayout {
-                                        for r in root.setup-rows: SettingLine {
-                                            item: r;
-                                            toggled(name, on) => { root.setting-toggled(name, on); }
-                                            chosen(name, i) => { root.setting-chosen(name, i); }
+                                        // Without the page's spacing between them: rows on a plate share it.
+                                        if root.setup-rows.length > 0: VerticalLayout {
+                                            for r in root.setup-rows: SettingLine {
+                                                item: r;
+                                                toggled(name, on) => { root.setting-toggled(name, on); }
+                                                chosen(name, i) => { root.setting-chosen(name, i); }
+                                            }
                                         }
-                                    }
-                                    // The pairing page's sync server rows, one plate as Settings draws them.
-                                    if root.setup-pair: VerticalLayout {
-                                        spacing: 0;
-                                        for r in root.setup-pair-rows: SettingLine {
-                                            item: r;
-                                            toggled(name, on) => { root.setting-toggled(name, on); }
-                                            chosen(name, i) => { root.setting-chosen(name, i); }
-                                            action(name) => { root.setting-action(name); }
-                                            typed(name, text) => { root.setting-typed(name, text); }
-                                        }
-                                    }
-                                    // On once an answer is picked; the last page's starts listening. On the pairing
-                                    // page it pairs, with the sync server on, and Start under it ends the run.
-                                    WidePill {
-                                        across: setup.column;
-                                        text: root.setup-pair ? PairSheet.words.title : root.setup-at == root.setup-count - 1 ? root.first-run-words.start : root.first-run-words.next;
-                                        on: root.setup-pair ? root.setup-sync-on : root.setup-look || root.setup-online || root.setup-chosen >= 0;
-                                        clicked => {
-                                            if root.setup-pair {
-                                                root.setup-pair-device();
-                                            } else {
-                                                root.setup-next();
+                                        // The pairing page's sync server rows, one plate as Settings draws them.
+                                        if root.setup-pair: VerticalLayout {
+                                            spacing: 0;
+                                            for r in root.setup-pair-rows: SettingLine {
+                                                item: r;
+                                                toggled(name, on) => { root.setting-toggled(name, on); }
+                                                chosen(name, i) => { root.setting-chosen(name, i); }
+                                                action(name) => { root.setting-action(name); }
+                                                typed(name, text) => { root.setting-typed(name, text); }
                                             }
                                         }
                                     }
-                                    if root.setup-pair: HorizontalLayout {
-                                        alignment: center;
-                                        TextButton {
-                                            text: root.first-run-words.start;
-                                            clicked => { root.setup-next(); }
-                                        }
-                                    }
+                                }
+                                // What goes on under Continue fades into the page.
+                                Rectangle {
+                                    y: parent.height - self.height;
+                                    height: 28px;
+                                    opacity: clamp((step-flick.content-height + step-flick.content-y - step-flick.height) / 28px, 0, 1);
+                                    background: @linear-gradient(0deg, Theme.ground 0%, Theme.ground.transparentize(1) 100%);
                                 }
                             }
+                        }
+                    }
+                }
+                // On once an answer is picked; the last page's starts listening. On the pairing
+                // page it pairs, with the sync server on, and Start under it ends the run.
+                VerticalLayout {
+                    y: parent.height - setup.foot;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    spacing: 12px;
+                    WidePill {
+                        across: setup.column;
+                        text: root.setup-pair ? PairSheet.words.title : root.setup-at == root.setup-count - 1 ? root.first-run-words.start : root.first-run-words.next;
+                        on: root.setup-pair ? root.setup-sync-on : root.setup-look || root.setup-online || root.setup-chosen >= 0;
+                        clicked => {
+                            if root.setup-pair {
+                                root.setup-pair-device();
+                            } else {
+                                root.setup-next();
+                            }
+                        }
+                    }
+                    if root.setup-pair: HorizontalLayout {
+                        alignment: center;
+                        TextButton {
+                            text: root.first-run-words.start;
+                            clicked => { root.setup-next(); }
                         }
                     }
                 }
