@@ -15,6 +15,8 @@ struct ItemWords: View {
             if let most { Text(text).type(size, weight, most: most) } else { Text(text).type(size, weight) }
         }
         .lineLimit(1)
+        // A blank line only keeps its room: read out, it would leave a comma after the name.
+        .accessibilityHidden(text.allSatisfy(\.isWhitespace))
     }
 }
 
