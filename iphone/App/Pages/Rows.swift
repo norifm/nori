@@ -169,7 +169,7 @@ struct TopResult: View {
                 .mask(LinearGradient(stops: [.init(color: .black, location: 0.55), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing))
             VStack(alignment: .leading, spacing: 0) {
                 Text(kind.uppercased()).type(11.5, .semibold, most: 15).kerning(0.7).opacity(0.65)
-                Text(item.title).type(21, .semibold, .title, most: 26).tracking(-0.3).lineLimit(2).padding(.top, 6)
+                Text(item.title).type(21, .semibold, .title, most: 26, leading: 1.14).tracking(-0.3).lineLimit(2).padding(.top, 6)
                 ItemWords(text: line, external: item.external, size: 13).opacity(0.7).padding(.top, 2)
                 Spacer(minLength: 4)
                 Button(action: play) {
@@ -350,7 +350,7 @@ struct MixCard: View {
                 .mask(LinearGradient(stops: [.init(color: .black, location: 0.52), .init(color: .black.opacity(0.84), location: 0.65), .init(color: .black.opacity(0.16), location: 0.87), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
                 Spacer(minLength: 0)
             }
-            Text(Say.mix(item.count)).type(18, .semibold, .title, most: 24).tracking(-0.3).foregroundStyle(look.text).lineLimit(2).minimumScaleFactor(0.8).padding(Space.row)
+            Text(Say.mix(item.count)).type(18, .semibold, .title, most: 24, leading: 1.17).tracking(-0.3).foregroundStyle(look.text).lineLimit(2).minimumScaleFactor(0.8).padding(Space.row)
         }
         .frame(width: width, height: width + 30)
         .clipShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))

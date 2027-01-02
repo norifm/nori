@@ -240,7 +240,7 @@ struct ThanksOverlay: View {
                             .scaleEffect(x: pressed ? 1.05 : 1, y: pressed ? 0.95 : 1)
                             .scaleEffect(dropped ? size : 1.6).offset(y: dropped ? 0 : -32).opacity(dropped ? 1 : 0)
                             .rotationEffect(.degrees(turn)).offset(carried)
-                        Text(Say.supportThanks).type(31, .bold, .title, most: 44).tracking(-0.3).foregroundStyle(look.text).opacity(words).offset(y: (1 - words) * 10)
+                        Text(Say.supportThanks).type(31, .bold, .title, most: 44, leading: 1.16).tracking(-0.3).foregroundStyle(look.text).opacity(words).offset(y: (1 - words) * 10)
                     }
                     .offset(y: Thanks.side / 8)
                 }

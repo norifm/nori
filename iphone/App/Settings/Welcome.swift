@@ -145,7 +145,7 @@ struct Welcome: View {
         let title = needsLibrary.map { LF("%@ needs a library", $0.called) } ?? L("Where's your music?")
         let narrow = needsLibrary == nil && title.contains(" "), size: CGFloat = 38
         let measure = min(Fonts.title(size).pointSize, 58) * 8
-        return Text(title).type(size, .bold, .title, most: 58).tracking(-0.3).foregroundStyle(look.text)
+        return Text(title).type(size, .bold, .title, most: 58, leading: 1.12).tracking(-0.3).foregroundStyle(look.text)
             .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in
                 let available = min(width, Self.column) - Space.gutter * 2
                 return narrow && width < 600 ? min(available, measure) : available
@@ -214,7 +214,7 @@ struct Welcome: View {
     }
 
     private func head(_ words: String) -> some View {
-        Text(words).type(38, .bold, .title, most: 58).tracking(-0.3).foregroundStyle(look.text).padding(.horizontal, Space.gutter).padding(.top, 72).padding(.bottom, 10).accessibilityAddTraits(.isHeader)
+        Text(words).type(38, .bold, .title, most: 58, leading: 1.16).tracking(-0.3).foregroundStyle(look.text).padding(.horizontal, Space.gutter).padding(.top, 72).padding(.bottom, 10).accessibilityAddTraits(.isHeader)
     }
 
     private func added(_ kind: String) {
@@ -328,7 +328,7 @@ struct SetupPages: View {
             .frame(height: 52).padding(.horizontal, 4)
             if let step = steps[safe: at] {
                 ActionPage {
-                    Text(Say.phoneSetupStep(step.name)).type(31, .bold, .title, most: 48).tracking(-0.3).foregroundStyle(look.text).padding(.horizontal, Space.gutter).padding(.top, 20).padding(.bottom, 22).accessibilityAddTraits(.isHeader)
+                    Text(Say.phoneSetupStep(step.name)).type(31, .bold, .title, most: 48, leading: 1.16).tracking(-0.3).foregroundStyle(look.text).padding(.horizontal, Space.gutter).padding(.top, 20).padding(.bottom, 22).accessibilityAddTraits(.isHeader)
                     page(step)
                 } foot: {
                     if step.name == "Pair" {

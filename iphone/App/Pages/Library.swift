@@ -188,7 +188,7 @@ struct SupportCard: View {
         } words: {
             // At their own height: the stack would cut the title short to share its room evenly.
             SwiftUI.Group {
-                Text(L("Signed, and thanks for sticking with us")).type(19, .semibold, .title, most: 25).tracking(-0.3).padding(.trailing, 34)
+                Text(L("Signed, and thanks for sticking with us")).type(19, .semibold, .title, most: 25, leading: 1.21).tracking(-0.3).padding(.trailing, 34)
                 Text(L("You keep coming back every week, and that already means a lot. Chipping in is up to you.")).type(13, most: 18).foregroundStyle(look.text.opacity(0.78)).padding(.top, 4)
             }
             .fixedSize(horizontal: false, vertical: true)
