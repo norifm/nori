@@ -7257,7 +7257,7 @@ impl App {
             title: c.playlist.name.as_str().into(),
             sub: match &c.refused {
                 Some(why) => self.refusal_line(why),
-                None => words::playlist_holds(c.holds, asked, c.playlist.song_count),
+                None => words::playlist_holds(c.holds, asked, c.playlist.known_song_count()),
             }
             .into(),
             art: c.playlist.cover_art.clone().unwrap_or_default().into(),
@@ -13173,14 +13173,9 @@ fn playlist_row(p: &nori_core::Playlist, notes: bool, shared: bool) -> Card {
     card
 }
 
-/// How many songs `p` has, where that is known: a provider's 0 is one it has not counted.
-fn playlist_count(p: &nori_core::Playlist) -> Option<u32> {
-    p.song_count.filter(|n| *n > 0 || !nori_core::is_provider_id(&p.id))
-}
-
 /// A playlist's card: its song count, or its own line (a provider's, who made it) when not counted.
 fn playlist_card(p: &nori_core::Playlist) -> Card {
-    let sub = match playlist_count(p) {
+    let sub = match p.known_song_count() {
         Some(n) => words::songs(n as usize),
         None => p.comment.clone().unwrap_or_default(),
     };
@@ -13191,7 +13186,7 @@ fn playlist_card(p: &nori_core::Playlist) -> Card {
 fn shared_playlist_card(p: &nori_core::Playlist) -> Card {
     let mut card = playlist_card(p);
     if let Some(owner) = p.owner.as_deref().map(str::trim).filter(|o| !o.is_empty()) {
-        card.sub = match playlist_count(p) {
+        card.sub = match p.known_song_count() {
             Some(n) => format!("{owner} · {}", words::songs(n as usize)).into(),
             None => owner.into(),
         };

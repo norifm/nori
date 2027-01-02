@@ -729,8 +729,7 @@ fn artist_json(a: &Artist) -> Value {
 /// A playlist row; `s` is its own line (a provider's, who made it), for one not counted until opened: `n` is null
 /// then, also where a provider says 0 for it.
 pub(crate) fn playlist_json(p: &Playlist) -> Value {
-    let count = p.song_count.filter(|n| *n > 0 || !nori_core::is_provider_id(&p.id));
-    let mut v = json!({ "k": "playlist", "id": p.id, "ref": ItemRef::sent(&p.id, &p.source, p.mixed), "t": p.name, "n": count, "d": p.duration, "c": cover(&p.cover_art), "src": p.source });
+    let mut v = json!({ "k": "playlist", "id": p.id, "ref": ItemRef::sent(&p.id, &p.source, p.mixed), "t": p.name, "n": p.known_song_count(), "d": p.duration, "c": cover(&p.cover_art), "src": p.source });
     if let Some(line) = &p.comment {
         v["s"] = json!(line);
     }
