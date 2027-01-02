@@ -174,7 +174,7 @@
                       <div class="art"><Cover src={c.cover} radius="0" fallback={t.kind === "artists" ? PLACEHOLDER.artist : t.kind === "playlists" ? PLACEHOLDER.playlist : PLACEHOLDER.song} mark={c.mark} /></div>
                       <div class="words">
                         <span class="label">{W.topKind[t.kind]}</span>
-                        <span class="title">{#if c.remote && !c.line}<Icon name="cloud-download" inline />{/if}{c.name}</span>
+                        <span class="title descends">{#if c.remote && !c.line}<Icon name="cloud-download" inline />{/if}{c.name}</span>
                         <span class="line clip">{#if c.remote && c.line}<Icon name="cloud-download" inline />{/if}{c.line}</span>
                         <button
                           class="play"
@@ -359,8 +359,9 @@
     color: color-mix(in srgb, var(--ink) 65%, transparent);
   }
   .top .title {
-    margin-top: 4px;
-    font: 600 26px/30px var(--display);
+    --descent: 0.035em;
+    margin-top: 3px;
+    font: 600 26px/1.25 var(--display);
     letter-spacing: -0.3px;
     display: -webkit-box;
     -webkit-line-clamp: 2;
@@ -400,7 +401,6 @@
     }
     .top .title {
       font-size: 21px;
-      line-height: 24px;
     }
     .songs-col {
       margin-top: 8px;

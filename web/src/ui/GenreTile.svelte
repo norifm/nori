@@ -10,7 +10,7 @@
 
 <a class="genre" href={href("genre", genre.name)} data-key-item>
   <span class="art"><Cover src={genre.cover} {mosaic} radius="0" /></span>
-  <span class="words"><span class="name clip">{genre.name}</span><span class="sub clip">{W.songCount(genre.songCount)}</span></span>
+  <span class="words"><span class="name clip descends">{genre.name}</span><span class="sub clip">{W.songCount(genre.songCount)}</span></span>
 </a>
 
 <style>

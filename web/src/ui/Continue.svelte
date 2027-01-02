@@ -68,7 +68,7 @@
     <div class="art"><Cover src={song.cover} radius="0px" /></div>
     <div class="words">
       <span class="label">{W.continueLabel}</span>
-      <span class="title">{song.title}</span>
+      <span class="title clip descends">{song.title}</span>
       <span class="place clip">{W.offerPlace(song.artist, o.index + 1, o.songs.length)}</span>
       <button class="resume"><Icon name="play-solid" />{W.resume}</button>
     </div>
@@ -132,11 +132,6 @@
     margin-top: 6px;
     font: 600 21px/24px var(--display);
     letter-spacing: -0.3px;
-    display: -webkit-box;
-    -webkit-line-clamp: 1;
-    line-clamp: 1;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
   }
   .place {
     margin-top: 2px;
