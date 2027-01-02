@@ -681,7 +681,7 @@ fn worded(s: Said) -> Option<Msg> {
         Said::Overridden => Msg::Overridden,
         Said::Imported => Msg::Imported,
         Said::Rules => Msg::Rules,
-        Said::Syncing => Msg::Reload(Req::Sync),
+        Said::Syncing { .. } => Msg::Reload(Req::Sync),
         // The terminal draws no account pictures.
         Said::Pictured => return None,
         Said::NetworkBack => Msg::NetworkBack,

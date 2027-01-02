@@ -37,6 +37,10 @@ pub(crate) fn capture(others: &[(String, Arc<Client>)]) -> Option<Capture<'_>> {
 
 impl Core {
     pub(crate) fn index_page(&self, c: &mut rusqlite::Connection, artists: &[crate::Artist], albums: &[crate::Album], songs: &[Song]) -> rusqlite::Result<Vec<i64>> {
+        self.index_write(c, |c| self.import_page(c, artists, albums, songs))
+    }
+
+    fn import_page(&self, c: &mut rusqlite::Connection, artists: &[crate::Artist], albums: &[crate::Album], songs: &[Song]) -> rusqlite::Result<Vec<i64>> {
         if songs.is_empty() {
             return db::index(c, artists, albums, songs);
         }

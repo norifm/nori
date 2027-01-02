@@ -530,7 +530,7 @@ fn index(core: &Core, files: &dyn Files, pictures: &[String], playlists: &[Devic
     }
     drop(lib);
     let mut c = core.db.lock();
-    db::prune(&mut c, &kept)?;
+    core.index_write(&mut c, |c| db::prune(c, &kept))?;
     // What was sealed or let go while the parts were written.
     c.execute("UPDATE items SET starred=1-starred WHERE server=sid() AND starred<>EXISTS(SELECT 1 FROM local_sealed s WHERE s.server=items.server AND s.kind=items.kind AND s.id=items.id)", [])?;
     // A seal goes with its item for good only once no file it may be of can come back.

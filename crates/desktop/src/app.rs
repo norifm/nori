@@ -9804,7 +9804,7 @@ impl App {
                 self.settings_shown();
             }
             Msg::Session(Said::Rules) => self.account_changed(),
-            Msg::Session(Said::Syncing) => self.sync_said(),
+            Msg::Session(Said::Syncing { .. }) => self.sync_said(),
             Msg::Session(Said::Pictured) => {
                 self.profiles_shown();
                 self.settings_shown();

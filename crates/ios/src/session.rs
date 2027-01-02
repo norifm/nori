@@ -248,7 +248,7 @@ fn pack(said: Said) -> Option<Packed> {
         Said::Rules => plain(crate::phone::REPORT_RULES),
         Said::Pictured => plain(crate::phone::REPORT_PICTURED),
         Said::Working => plain(crate::phone::REPORT_WORKING),
-        Said::Syncing => plain(crate::phone::REPORT_SYNCING),
+        Said::Syncing { .. } => plain(crate::phone::REPORT_SYNCING),
         Said::NetworkBack | Said::Update(_) => return None,
         Said::AnalysisOffer(o) => Report {
             index: o.songs as i32, ms: o.minutes.into(),

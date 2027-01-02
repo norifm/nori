@@ -1131,11 +1131,14 @@ mod tests {
         let c = opened(&dir, files.clone());
         block(c.sync_library()).unwrap();
         assert_eq!(files.1.swap(0, Ordering::Relaxed), 5, "every music file once");
+        let version = c.core.index_version();
         block(c.sync_library()).unwrap();
+        assert_eq!(c.core.index_version(), version, "no rows changed");
         assert_eq!(files.1.load(Ordering::Relaxed), 0);
         put(&dir, "Hits/01.flac", &flac(660.0, &["TITLE=Up Again", "ARTIST=Cy", "ALBUM=Hits"], None));
         block(c.sync_library()).unwrap();
         assert_eq!(files.1.load(Ordering::Relaxed), 1);
+        assert_ne!(c.core.index_version(), version, "an edit without another song");
         assert_eq!(song(&c, "Up Again").cover_art, None, "it holds no picture now");
     }
 
