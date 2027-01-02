@@ -612,7 +612,7 @@ private fun DownloadRow(
     Column(modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().remoteRow(links).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-                .padding(start = Space.gutter, end = 6.dp, top = 9.dp, bottom = 9.dp),
+                .padding(start = Space.gutter, end = Space.gutter - 10.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Cover(coverUrl, 46.dp, radius = Radius.cover)

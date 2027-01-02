@@ -1167,7 +1167,8 @@ private fun Radio(actions: ActionsViewModel, vm: RadioViewModel = viewModel()) {
                             if (on != null) Box(Modifier.size(48.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover)).background(Color.Black.copy(alpha = 0.55f)), Alignment.Center) { PlayingBars(Color.White, Modifier.size(18.dp)) }
                         }
                     },
-                    action = { MoreButton(listOf(say.delete to { deleting = s })) },
+                    // The same ⋯ as a song row's, in a wider target.
+                    action = { MoreButton(listOf(say.delete to { deleting = s }), iconSize = 20.dp, quiet = true) }, actionInset = (GLYPH_TARGET - 20.dp) / 2,
                 )
             }
         }

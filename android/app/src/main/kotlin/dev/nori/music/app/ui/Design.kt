@@ -1475,6 +1475,8 @@ fun NavRow(
     /** A mark leading the subtitle (a pinned item's pin), as the cloud leads a provider's line. */
     subtitleLead: (@Composable () -> Unit)? = null,
     action: (@Composable RowScope.() -> Unit)? = null,
+    /** The touch room [action] leaves past its glyph or word, which ends on the gutter as a song row's ⋯ does. */
+    actionInset: Dp = 10.dp,
     onLongClick: (() -> Unit)? = null,
     /** What it names is playing: its title in the accent, as a playing song's. */
     lit: Boolean = false,
@@ -1484,7 +1486,7 @@ fun NavRow(
     Column(modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().remoteRow(links).then(if (onClick != null) Modifier.secondaryClick(onLongClick).combinedClickable(onClick = onClick, onLongClick = onLongClick) else Modifier)
-                .padding(start = Space.gutter, end = if (action != null) 4.dp else Space.gutter, top = 11.dp, bottom = 11.dp),
+                .padding(start = Space.gutter, end = if (action != null) Space.gutter - actionInset else Space.gutter, top = 11.dp, bottom = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (leading != null) { leading(); Spacer(Modifier.size(12.dp)) }
@@ -1628,10 +1630,10 @@ fun FavoriteButton(starred: Boolean, modifier: Modifier = Modifier, onClick: () 
 
 /** The ⋯ that holds whatever did not fit beside a page's Play button. */
 @Composable
-fun MoreButton(items: List<Pair<String, () -> Unit>>, modifier: Modifier = Modifier) {
+fun MoreButton(items: List<Pair<String, () -> Unit>>, modifier: Modifier = Modifier, iconSize: Dp = 24.dp, quiet: Boolean = false) {
     var open by rememberKept { false }
     Box(modifier) {
-        GlyphButton(Iconoir.MoreHoriz, say.more) { open = true }
+        GlyphButton(Iconoir.MoreHoriz, say.more, iconSize = iconSize, quiet = quiet) { open = true }
         NoriPopover(open, { open = false }) {
             items.forEach { (label, action) -> PopoverItem(label) { action(); open = false } }
         }
