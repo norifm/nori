@@ -308,13 +308,16 @@ class Programs(unittest.TestCase):
         self.write(".gitignore", "target/\n")
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
 
-    @unittest.skipUnless(shutil.which("bash"), "CI target selection needs bash")
-    def test_full_shards_run_the_mix_library_only_with_the_engine(self):
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "CI target selection needs bash and jq")
+    def test_full_shards_run_mix_and_pipeline_only_with_the_engine(self):
         self.write("other/Cargo.toml", "[package]\nname = 'nori-mix'\nedition = '2021'\n[features]\nsynth = []\n")
         self.write("other/src/lib.rs", '#[cfg(all(test, not(feature = "synth")))] compile_error!("missing synth");\n#[test] fn mix() {}')
         self.write("user/tests/engine.rs", "#[test] fn plays() {}")
+        self.write("user/tests/pipeline.rs", "#[test] fn decodes() {}")
+        self.write("user/tests/start.rs", "#[test] fn starts() {}")
         self.prepare_ci()
-        for shard, expected in [("1", {"nori-mix", "user::engine"}), ("3", {"user", "low"})]:
+        for shard, expected in [("1", {"nori-mix", "user::engine", "user::pipeline"}),
+                                ("2", {"user::start"}), ("3", {"user", "low"})]:
             env = dict(os.environ, RUSTC_WRAPPER="", RUNNER_TEMP=str(self.root), NORI_TEST_SHARD=shard,
                        NORI_FOCUSED="", NORI_TESTED=str(self.root / f"passed-{shard}.json"))
             result = subprocess.run(["bash", Path(".github/actions/nextest.sh").resolve(), "--workspace",
@@ -326,11 +329,12 @@ class Programs(unittest.TestCase):
     def test_focused_shards_keep_the_selected_programs_and_leave_unrelated_tests_unbuilt(self):
         self.write("user/src/main.rs", "fn main() {}\n#[test] fn args() {}")
         self.write("user/tests/start.rs", "#[test] fn starts() {}")
+        self.write("user/tests/pipeline.rs", "#[test] fn decodes() {}")
         self.write("other/tests/engine.rs", 'compile_error!("engine has its own shard");')
         self.write("other/tests/unrelated.rs", 'compile_error!("not selected");')
         self.write("other/src/main.rs", 'compile_error!("not selected");')
         self.prepare_ci()
-        for shard, expected in [("2", {"user::start", "user::bin/user"}), ("3", {"user"})]:
+        for shard, expected in [("2", {"user::start", "user::pipeline", "user::bin/user"}), ("3", {"user"})]:
             env = dict(os.environ, RUSTC_WRAPPER="", RUNNER_TEMP=str(self.root), NORI_TEST_SHARD=shard,
                        NORI_FOCUSED="package(user)", NORI_TESTED=str(self.root / f"passed-{shard}.json"))
             subprocess.run(["bash", Path(".github/actions/nextest.sh").resolve(), "--workspace",

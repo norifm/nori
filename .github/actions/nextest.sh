@@ -17,16 +17,18 @@ run_tests() {
 targets=()
 case "${NORI_TEST_SHARD:-}" in
   1)
-    # On a full run the engine job finishes well ahead of the library job.
-    # Give it the AutoMix unit tests with the same four features as the workspace.
+    targets=(--test engine)
+    # Full runs have room here for AutoMix and the player pipeline. Focused
+    # runs can skip this job, so keep those suites on their original runners.
     if [[ -z ${NORI_FOCUSED:-} ]]; then
       run_tests --locked -p nori-mix --all-features --lib
+      targets+=(--test pipeline)
     fi
     # A small engine edit otherwise recompiles the entire integration binary.
     # CARGO_INCREMENTAL overrides even package settings, so scope this to the
     # engine library and its tests. Keep all their dependencies nonincremental.
     unset CARGO_INCREMENTAL
-    targets=(--test engine --config profile.test.incremental=false --config profile.test.package.nori-engine.incremental=true)
+    targets+=(--config profile.test.incremental=false --config profile.test.package.nori-engine.incremental=true)
     ;;
   2)
     # Keep workspace feature resolution, but leave unrelated binaries unlinked.
@@ -35,7 +37,7 @@ case "${NORI_TEST_SHARD:-}" in
       ($filter | split(" | ")) as $packages |
       [.packages[] | select($filter == "" or (.name as $name | $packages | index("package(\($name))"))) |
        .targets[] | if .kind == ["bin"] then (if $filter == "" then "--bins" else "--bin=" + .name end)
-       elif .kind == ["test"] and .name != "engine" then "--test=" + .name
+       elif .kind == ["test"] and .name != "engine" and ($filter != "" or .name != "pipeline") then "--test=" + .name
        else empty end] | unique[]' "$metadata")
     while IFS= read -r flag; do
       if [[ -n $flag ]]; then targets+=("$flag"); fi
