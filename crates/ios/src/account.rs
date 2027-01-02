@@ -841,7 +841,7 @@ impl Login {
 /// A sign-in to send with [`nori_ios_login`], once; freed with [`nori_ios_login_free`].
 #[no_mangle]
 pub extern "C" fn nori_ios_login_new() -> *mut Login {
-    Box::into_raw(Box::default())
+    nori_core::door::door(|| Box::into_raw(Box::default()))
 }
 
 /// Takes `login` back, sent or not: 1 when nothing of it is kept, now or later. 0 once its profile was saved, whose
