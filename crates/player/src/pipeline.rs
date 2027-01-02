@@ -24,14 +24,15 @@ pub use crate::sink::{blended, ChainSettings, Remake, Sink, Sound, Track, BLEND_
 pub(crate) const BASE_OFFSET_US: i64 = 1_000_000_000_000;
 /// The next song is read once the current one's end is this close.
 pub(crate) const READ_AHEAD_US: i64 = 10_000_000;
-/// Singers are taken out of what a mix needs without them once it is this close: time enough for a slow phone, and nothing
-/// done for songs skipped before.
+/// Prepare the opening this close to the mix. Only an ending that decides which mix to play needs an earlier turn.
 const APART_AHEAD_US: i64 = 120_000_000;
 /// Whether the old song's ending is had without its singer is settled this long before the mix, which leaves the next song's
 /// opening time.
 const SETTLED_AHEAD_US: i64 = 30_000_000;
 /// How often a passage is asked for while the song's bytes are still coming.
 const APART_AGAIN_MS: i64 = 1_000;
+/// The same further than [`APART_AHEAD_US`] from the mix, where a big song may take minutes to come in.
+const APART_AGAIN_EARLY_MS: i64 = 5_000;
 /// Most buffers offered per turn.
 pub(crate) const BUFFERS_PER_TURN: usize = 256;
 
@@ -568,12 +569,20 @@ struct Aside {
     taken: bool,
 }
 
-/// The passage of a mix from `start_us` on the player's clock, in `slot`, asked for once that is near. `busy`: another is
+/// The passage of a mix from `start_us` on the player's clock. `busy`: another is
 /// being worked out. One no mix needs any more is given up.
-fn work_out<S: Songs>(slot: &mut Option<Aside>, wanted: Option<(&ItemKey, Spans, i64)>, busy: bool, (now, at_us): (i64, i64), tracks: &mut S) {
+fn work_out<S: Songs>(slot: &mut Option<Aside>, wanted: Option<(&ItemKey, Spans, i64)>, decides_mix: bool, busy: bool, (now, at_us): (i64, i64), tracks: &mut S) {
     slot.take_if(|a| wanted.as_ref().is_none_or(|(id, spans, _)| a.id != **id || !a.passage.holds(spans)));
     let Some((id, spans, start_us)) = wanted else { return };
-    if slot.as_ref().is_some_and(|a| a.at_work() || now < a.asked_ms + APART_AGAIN_MS) {
+    // A pending choice hides both plans. Work out its ending as soon as the song has arrived:
+    // a loader at rest may still lack the end of a big one, so that is asked again until it is taken.
+    // Checks for a replacement copy stay inside the usual window.
+    let early = start_us - at_us > APART_AHEAD_US;
+    if early && (!decides_mix || slot.as_ref().is_some_and(|a| a.taken)) {
+        return;
+    }
+    let again_ms = if early { APART_AGAIN_EARLY_MS } else { APART_AGAIN_MS };
+    if slot.as_ref().is_some_and(|a| a.at_work() || now < a.asked_ms + again_ms) {
         return;
     }
     if let Some(a) = slot.as_mut().filter(|a| a.taken) {
@@ -584,7 +593,7 @@ fn work_out<S: Songs>(slot: &mut Option<Aside>, wanted: Option<(&ItemKey, Spans,
         }
         *slot = None;
     }
-    if busy || start_us - at_us > APART_AHEAD_US {
+    if busy {
         return;
     }
     let a = slot.get_or_insert_with(|| Aside { id: id.clone(), key: None, passage: Passage::new(spans.passage()), asked_ms: now, taken: false });
@@ -1969,8 +1978,9 @@ impl<S: Songs, T: Track, A: App, Q: Queue> Player<S, T, A, Q> {
         });
         let of_opening = mix.filter(|p| p.parted.is_none()).and_then(|p| Some((&p.incoming_id, Spans::of(&p.mixer)?, start(&p.mixer))));
         let clock = (*now_ms, at_us);
-        work_out(ending, of_ending, apart.as_ref().is_some_and(Aside::at_work), clock, tracks);
-        work_out(apart, of_opening, ending.as_ref().is_some_and(Aside::at_work), clock, tracks);
+        let decides_mix = mix.is_some_and(|p| p.parted.is_some()) && self.fetch_after != Some(r.seq);
+        work_out(ending, of_ending, decides_mix, apart.as_ref().is_some_and(Aside::at_work), clock, tracks);
+        work_out(apart, of_opening, false, ending.as_ref().is_some_and(Aside::at_work), clock, tracks);
         let there = ending.as_ref().filter(|a| a.passage.done() == Some(true)).map(|a| a.passage.clone());
         engine.set_ending(there);
     }
