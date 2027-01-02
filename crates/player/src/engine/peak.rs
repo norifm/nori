@@ -133,12 +133,16 @@ impl PeakGuard {
         if n < need && mixing {
             return false;
         }
-        let next = &future[..n];
+        self.limit(data, &future[..n], f, history);
+        true
+    }
+
+    // Keep the per-sample work in the optimized player crate, independent of the caller's iterator.
+    fn limit(&mut self, data: &mut [u8], next: &[u8], f: Format, history: Option<&History>) {
         match f.encoding {
             Encoding::Pcm16 => self.run(data, next, f, history, |b| i16::from_le_bytes(b) as f32 / 32768.0),
             Encoding::Float => self.run(data, next, f, history, f32::from_le_bytes),
         }
-        true
     }
 
     fn run<const N: usize>(&mut self, data: &mut [u8], next: &[u8], f: Format, history: Option<&History>, load: impl Fn([u8; N]) -> f32) {

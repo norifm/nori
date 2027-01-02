@@ -140,22 +140,21 @@ impl Phone {
     }
 
     /// Playing `files`; the server has the second no sooner than at `slow_ms`.
-    fn with(out: Output, files: Vec<Vec<u8>>, settings: Settings, tracks: usize, slow_ms: i64) -> Phone {
+    fn with(out: Output, files: Vec<Arc<[u8]>>, settings: Settings, tracks: usize, slow_ms: i64) -> Phone {
         Phone::decoding(out, files, settings, tracks, slow_ms, None)
     }
 
     /// With a decoder of its own for the MP3s among `files`, if they are given as the songs they are.
-    fn decoding(out: Output, files: Vec<Vec<u8>>, settings: Settings, tracks: usize, slow_ms: i64, songs: Option<Vec<Arc<Vec<i16>>>>) -> Phone {
+    fn decoding(out: Output, files: Vec<Arc<[u8]>>, settings: Settings, tracks: usize, slow_ms: i64, songs: Option<Vec<Arc<Vec<i16>>>>) -> Phone {
         let names: Vec<String> = (0..files.len()).map(|k| format!("s{k}")).collect();
-        let mp3s = if songs.is_some() { files.clone() } else { Vec::new() };
-        let wavs = Arc::new(Wavs(names.iter().cloned().zip(files.into_iter().map(Arc::new)).collect()));
         let queue = SharedQueue::default();
         queue.0.lock().set(names.iter().map(ItemKey::own).collect(), Some(0), false, 0);
         let clock = Virtual::default();
         let ticks = Arc::new(TestTicks(clock.clone()));
         let reads = ticks.clone();
         let now: super::air::Now = Arc::new(move || reads.now_ns());
-        let chip = songs.map(|songs| Chip::new(out, now.clone(), &mp3s, songs));
+        let chip = songs.map(|songs| Chip::new(out, now.clone(), &files, songs));
+        let wavs = Arc::new(Wavs(names.into_iter().zip(files).collect()));
         let (mut air, mut opener) = Air::new(out, now);
         air.chip = chip.clone();
         opener.most = tracks.max(1);
@@ -190,13 +189,21 @@ impl Phone {
         self.time.run(Duration::from_millis(ms));
     }
 
-    /// What was heard up to now from the first sound on, in 16-bit steps; and the frame now.
-    fn heard(&self) -> Vec<[f64; 2]> {
-        let air = self.time.device.lock();
+    /// What was heard up to now from the first sound on.
+    fn frames<'a>(&self, air: &'a Air) -> &'a [[f64; 2]] {
         let now = frames_of(self.time.clock.now_ns()) as usize;
         let heard = &air.heard[..now.min(air.heard.len())];
         let first = heard.iter().position(|h| h[0] != 0.0).unwrap_or(heard.len());
-        heard[first..].iter().map(|h| h.map(|v| v * 32_768.0)).collect()
+        &heard[first..]
+    }
+
+    fn heard_len(&self) -> usize {
+        self.frames(&self.time.device.lock()).len()
+    }
+
+    /// The frames in 16-bit steps.
+    fn heard(&self) -> Vec<[f64; 2]> {
+        self.frames(&self.time.device.lock()).iter().map(|h| h.map(|v| v * 32_768.0)).collect()
     }
 
     /// The place in the song, ms, read now.
@@ -254,21 +261,21 @@ fn the_same_music_in_another_track_is_the_same_sound() {
         for (i, h) in heard.iter().enumerate() {
             assert!((h[0] - f64::from(a[i * 2])).abs() < 1e-3 && (h[1] - f64::from(a[i * 2 + 1])).abs() < 1e-3, "{out:?}: frame {i} is the song's: {h:?}");
         }
-        p.engine.stop();
     }
 }
 
 #[test]
 fn a_sound_change_is_heard_soon_and_loses_nothing() {
     let half = 10f64.powf(-6.0 / 20.0);
+    let a = music(30, 2);
+    let file = wav(&a);
     for out in [SPEAKER, BLUETOOTH] {
         for shallow in [false, true] {
             for what in ["equalizer", "slider", "replay gain"] {
-                let a = music(30, 2);
-                let p = Phone::new(out, &[&a]);
+                let p = Phone::with(out, vec![file.clone()], Settings::default(), 3, 0);
                 p.engine.set_shallow(shallow);
                 p.run(9_500);
-                let before = p.heard().len();
+                let before = p.heard_len();
                 let level = match what {
                     "equalizer" => {
                         p.engine.set_settings(at_preamp(-6.0));
@@ -287,7 +294,7 @@ fn a_sound_change_is_heard_soon_and_loses_nothing() {
                         0.5
                     }
                 };
-                let asked = p.heard().len();
+                let asked = p.heard_len();
                 p.run(4_000);
                 let heard = p.heard();
                 let what = format!("{what}, shallow {shallow}, on {out:?}");
@@ -297,7 +304,6 @@ fn a_sound_change_is_heard_soon_and_loses_nothing() {
                 assert_plays(&what, &heard[before..by], &a, before, (level, 1.0));
                 assert_plays(&what, &heard[by..], &a, by, (level, level));
                 assert_eq!(p.tracks().1, 1, "{what}");
-                p.engine.stop();
             }
         }
     }
@@ -323,7 +329,7 @@ fn with_no_second_track_a_change_waits_for_what_is_written() {
     let a = music(40, 3);
     let p = Phone::on(SPEAKER, &[&a], Settings::default(), 1);
     p.run(9_500);
-    let before = p.heard().len();
+    let before = p.heard_len();
     p.engine.set_settings(at_preamp(-6.0));
     p.run(16_000);
     let heard = p.heard();
@@ -332,20 +338,20 @@ fn with_no_second_track_a_change_waits_for_what_is_written() {
     let by = before + 13 * RATE as usize;
     assert_plays("before", &heard[..by], &a, 0, (half, 1.0));
     assert_plays("after", &heard[by..], &a, by, (half, half));
-    p.engine.stop();
 }
 
 #[test]
 fn a_jump_crosses_over() {
     let (a, b, c) = (music(60, 7), music(60, 10), music(60, 11));
+    let (first, second, last) = (wav(&a), wav(&b), wav(&c));
     for out in [SPEAKER, BLUETOOTH] {
         for shallow in [false, true] {
             for (what, song, place) in [("seek", &a, 40), ("skip", &b, 0)] {
                 let what = format!("{what}, shallow {shallow}, on {out:?}");
-                let p = Phone::on(out, &[&a, &b], Settings { fade_ms: 200, ..Settings::default() }, 3);
+                let p = Phone::with(out, vec![first.clone(), second.clone()], Settings { fade_ms: 200, ..Settings::default() }, 3, 0);
                 p.engine.set_shallow(shallow);
                 p.run(9_500);
-                let before = p.heard().len();
+                let before = p.heard_len();
                 if place > 0 {
                     p.engine.seek(40_000);
                 } else {
@@ -368,13 +374,13 @@ fn a_jump_crosses_over() {
                 let ear = (heard.len() - came) as i64 / 48;
                 assert!((place - ear).abs() < 40, "{what}: shows {place} ms, heard {ear}");
                 assert_eq!(p.tracks().1, 1, "{what}");
-                p.engine.stop();
             }
         }
         // Skip after skip, faster than any is heard: the last one plays, from its start.
         for step_ms in [5, 40, 90, 130, 200, 350] {
             let what = format!("skips {step_ms} ms apart on {out:?}");
-            let p = Phone::new(out, &[&a, &b, &a, &b, &a, &b, &c]);
+            let files = vec![first.clone(), second.clone(), first.clone(), second.clone(), first.clone(), second.clone(), last.clone()];
+            let p = Phone::with(out, files, Settings::default(), 3, 0);
             p.run(9_500);
             for k in 1..=6 {
                 p.engine.go_to(k, 0);
@@ -387,14 +393,13 @@ fn a_jump_crosses_over() {
             assert!(on >= 90 * RATE as usize / 100 && silence(&heard) <= frames_of(400 * MS) as usize, "{what}: {on}, {} frames silent", silence(&heard));
             assert_plays(&what, &heard[at..], &c, on, ONE);
             assert_eq!((p.engine.status().index, p.tracks().1), (Some(6), 1), "{what}");
-            p.engine.stop();
         }
         // Skipped while paused: silent, then the new song from its start.
-        let p = Phone::on(out, &[&a, &b], Settings { fade_ms: 200, ..Settings::default() }, 3);
+        let p = Phone::with(out, vec![first.clone(), second.clone()], Settings { fade_ms: 200, ..Settings::default() }, 3, 0);
         p.run(9_500);
         p.engine.pause();
         p.run(1_000);
-        let paused = p.heard().len();
+        let paused = p.heard_len();
         p.engine.go_to(1, 0);
         p.run(1_000);
         assert!(p.heard()[paused..].iter().all(|h| h[0] == 0.0), "{out:?}: silent");
@@ -419,7 +424,6 @@ fn a_jump_crosses_over() {
             assert!(on.abs_diff(23 * RATE as usize) < RATE as usize, "{out:?}: paused after {after} ms: at {on}");
             assert_eq!(p.tracks().1, 1);
         }
-        p.engine.stop();
     }
 }
 
@@ -432,7 +436,7 @@ fn a_skip_to_another_rate_crosses_over() {
         let p = Phone::with(out, vec![wav(&a), wav_at(&b, 2 * RATE)], Settings::default(), 3, 0);
         p.run(9_500);
         for (k, song) in [(1, &every_other), (0, &a)] {
-            let before = p.heard().len();
+            let before = p.heard_len();
             p.engine.go_to(k, 0);
             p.run(5_000);
             let heard = p.heard();
@@ -445,7 +449,7 @@ fn a_skip_to_another_rate_crosses_over() {
             let ear = (heard.len() - came) as i64 / 48;
             assert!((p.place() - ear).abs() < 40, "{out:?}: shows {}, heard {ear}", p.place());
         }
-        p.engine.stop();
+        drop(p);
         // With no second track it is a new one after the old.
         let p = Phone::with(out, vec![wav(&a), wav_at(&b, 2 * RATE)], Settings::default(), 1, 0);
         p.run(9_500);
@@ -455,7 +459,6 @@ fn a_skip_to_another_rate_crosses_over() {
         let at = heard.len() - RATE as usize;
         let on = place_in(&heard, at, &every_other, 1.0).expect("the new song");
         assert_plays("refused", &heard[at..], &every_other, on, ONE);
-        p.engine.stop();
     }
 }
 
@@ -466,7 +469,7 @@ fn a_song_that_takes_long_to_come() {
     for out in [SPEAKER, BLUETOOTH] {
         let p = Phone::with(out, vec![wav(&a), wav(&b)], Settings::default(), 3, 11_500);
         p.run(9_500);
-        let before = p.heard().len();
+        let before = p.heard_len();
         p.engine.go_to(1, 0);
         p.run(6_000);
         let heard = p.heard();
@@ -479,7 +482,6 @@ fn a_song_that_takes_long_to_come() {
         let mix = frames_of(2 * out.period_ms * MS) as usize;
         assert_plays("the new", &heard[came + mix..], &b, mix, ONE);
         assert_eq!(p.tracks().1, 1);
-        p.engine.stop();
     }
 }
 
@@ -498,7 +500,6 @@ fn a_seek_in_a_mix_crosses_over() {
     let at = heard.len() - RATE as usize;
     let on = place_in(&heard, at, &b, 1.0).or_else(|| place_in(&heard, at, &a, 1.0)).expect("one song alone");
     assert_plays("sought", &heard[at..], if p.engine.status().index == Some(1) { &b } else { &a }, on, ONE);
-    p.engine.stop();
 }
 
 #[test]
@@ -518,7 +519,6 @@ fn what_follows_is_changed_in_time() {
             assert_plays(&what, &heard[..a.len() / 2], &a, 0, ONE);
             assert_plays(&what, &heard[a.len() / 2..], &c, 0, ONE);
             assert_eq!(p.engine.status().index, Some(1), "{what}");
-            p.engine.stop();
         }
         let what = format!("a crossfade asked for on {out:?}");
         let p = Phone::new(out, &[&a, &b]);
@@ -530,7 +530,6 @@ fn what_follows_is_changed_in_time() {
         let (starts, ends) = (15 * RATE as usize, 20 * RATE as usize);
         assert_plays(&what, &heard[..starts], &a, 0, ONE);
         assert_plays(&what, &heard[ends + 4_800..], &b, 4 * RATE as usize + 4_800, ONE);
-        p.engine.stop();
     }
 }
 
@@ -546,7 +545,7 @@ fn paused_and_sought() {
         assert_eq!(p.engine.status().state, State::Paused);
         p.engine.set_settings(Settings { fade_ms: 200, ..at_preamp(-6.0) });
         p.run(1_000);
-        let resumed = p.heard().len();
+        let resumed = p.heard_len();
         p.engine.play();
         p.run(4_000);
         let heard = p.heard();
@@ -558,7 +557,7 @@ fn paused_and_sought() {
         assert_plays("on", &heard[at..], &a, from, (half, half));
         let lost = (from - (at - on)) as i64 - frames_of(9_500 * MS) as i64;
         assert!(lost.abs() <= p.soon() as i64, "{out:?}: on from where it paused: {lost} frames off");
-        p.engine.stop();
+        drop(p);
 
         // A seek: the new place alone, from its first frame.
         let p = Phone::new(out, &[&a]);
@@ -571,7 +570,6 @@ fn paused_and_sought() {
         assert_plays("sought", &heard[at..], &a, from, ONE);
         assert!(from >= 40 * RATE as usize + at - heard.len() + 2 * RATE as usize, "{out:?}: heard soon");
         assert!(p.place() > 42_000);
-        p.engine.stop();
     }
 }
 
@@ -584,7 +582,7 @@ fn faster_and_without_silence() {
     p.run(9_500);
     p.engine.set_settings(Settings { speed: 1.25, ..Settings::default() });
     p.run(1_000);
-    let (at, from) = (p.place(), p.heard().len());
+    let (at, from) = (p.place(), p.heard_len());
     p.run(8_000);
     let gone = p.place() - at;
     assert!((gone - 10_000).abs() < 60, "{gone} ms of the song in 8 s");
@@ -600,7 +598,6 @@ fn faster_and_without_silence() {
     }
     assert!(longest < 2 * RATE as usize, "the silence is skipped: {longest} frames left");
     assert_eq!(p.tracks().1, 1);
-    p.engine.stop();
 }
 
 #[test]
@@ -611,7 +608,7 @@ fn a_guest_moves_to_the_hosts_place_without_a_gap() {
         p.run(9_500);
         // The host is 250 ms further on.
         let there = p.place() as f64 + 250.0;
-        let from = p.heard().len();
+        let from = p.heard_len();
         for k in 0..12 {
             let lead = Lead { index: 0, ms: there + f64::from(k) * 1_000.0, ago_us: 0, there_us: i64::from(k) * 1_000_000, clock_rate: 1.0, rate: 1.0, playing: true, preparing: false, fade_us: 0, speed: 1.0, pitch: 1.0, mix: None, mix_place: None };
             p.engine.follow(Some(lead));
@@ -621,7 +618,6 @@ fn a_guest_moves_to_the_hosts_place_without_a_gap() {
         assert!(off.abs() < 40.0, "{out:?}: {off} ms from the host");
         let heard = p.heard();
         assert!(heard[from..].windows(200).all(|w| w.iter().any(|h| h[0].abs() > 100.0)), "{out:?}: no gap");
-        p.engine.stop();
     }
 }
 
@@ -630,13 +626,15 @@ fn as_shipped() -> Settings {
     Settings { offload: true, fade_ms: 200, ..Settings::default() }
 }
 
-/// `song` as an MP3, and as the CPU plays that.
-fn coded(song: &[i16]) -> Option<(Vec<u8>, Arc<Vec<i16>>)> {
-    let file = mp3(song)?;
+/// The MP3 file and its decoded stereo samples.
+type CodedSong = (Arc<[u8]>, Arc<Vec<i16>>);
+
+fn coded(song: &[i16]) -> Option<CodedSong> {
+    let file: Arc<[u8]> = mp3(song)?.into();
     let p = Phone::with(SPEAKER, vec![file.clone()], Settings::default(), 3, 0);
     p.run(song.len() as u64 / 96 + 1_000);
     let heard = p.heard();
-    p.engine.stop();
+    drop(p);
     Some((file, Arc::new(heard.iter().flatten().map(|v| v.round() as i16).collect())))
 }
 
@@ -649,7 +647,7 @@ fn a_jump_crosses_over_as_shipped() {
             let what = format!("{what} on {out:?}");
             let p = Phone::decoding(out, vec![wav(&a), wav(&b)], as_shipped(), 3, 0, Some(vec![Arc::default(); 2]));
             p.run(9_500);
-            let before = p.heard().len();
+            let before = p.heard_len();
             if place > 0 {
                 p.engine.seek(40_000);
             } else {
@@ -667,7 +665,6 @@ fn a_jump_crosses_over_as_shipped() {
             assert_plays(&what, &heard[on_full..came - mix], &a, on_full, ONE);
             assert_plays(&what, &heard[came + mix..], song, on + mix, ONE);
             assert_eq!((p.tracks().1, p.chip.as_ref().map(|c| c.tracks().0)), (1, Some(0)), "{what}");
-            p.engine.stop();
         }
     }
 }
@@ -692,7 +689,7 @@ fn a_jump_from_the_phones_decoder_crosses_over() {
                 let chip = p.chip.clone().expect("one");
                 p.run(9_500);
                 assert_eq!((chip.tracks(), p.tracks().0), ((1, true), 0), "{what}: the phone decodes it");
-                let before = p.heard().len();
+                let before = p.heard_len();
                 if place > 0 {
                     p.engine.seek(30_000);
                 } else {
@@ -709,7 +706,7 @@ fn a_jump_from_the_phones_decoder_crosses_over() {
                 assert!((place - ear).abs() < 60, "{what}: shows {place} ms, heard {ear}");
                 if tracks == 0 {
                     assert!(silence(&heard) < RATE as usize * 6 / 10, "{what}: {} frames silent", silence(&heard));
-                    p.engine.stop();
+                    drop(p);
                     continue;
                 }
                 assert!(silence(&heard) < 8, "{what}: no gap");
@@ -721,7 +718,6 @@ fn a_jump_from_the_phones_decoder_crosses_over() {
                 // From the next song on the phone decodes again.
                 p.run(18_000);
                 assert_eq!((p.engine.status().index, chip.tracks(), p.tracks().1), (Some(to + 1), (2, true), 0), "{what}: from the next song on");
-                p.engine.stop();
             }
         }
     }
@@ -737,7 +733,7 @@ fn a_sound_change_takes_over_from_the_phones_decoder_in_step() {
         let chip = p.chip.clone().expect("one");
         p.run(9_500);
         assert_eq!((chip.tracks(), p.tracks().0), ((1, true), 0), "{what}: the phone decodes it");
-        let before = p.heard().len();
+        let before = p.heard_len();
         let from = place_in(&p.heard(), before - 4_800, &song, 1.0).expect("the song") + 4_800;
         p.engine.set_settings(Settings { sound: Sound { preamp_db: -6.0, ..Sound::default() }, ..as_shipped() });
         p.run(4_000);
@@ -754,7 +750,6 @@ fn a_sound_change_takes_over_from_the_phones_decoder_in_step() {
         let (low, high) = loudness(&heard[before..by], level);
         assert!(low > 0.38 && high < 1.35, "{what}: from {low} to {high}");
         assert!((p.place() - (on as i64 + i64::from(RATE)) / 48).abs() < 60, "{what}: shows {}", p.place());
-        p.engine.stop();
     }
 }
 
@@ -776,7 +771,6 @@ fn a_sound_change_waiting_across_a_join_uses_the_new_songs_position() {
     let at = heard.len() - 4_800;
     let on = place_in(&heard, at, &songs[1], 10f64.powf(-6.0 / 20.0)).expect("the second song with the new sound");
     assert!(on.abs_diff(4 * RATE as usize) < RATE as usize / 2, "the second song continued at frame {on}");
-    p.engine.stop();
 }
 
 #[test]
@@ -809,7 +803,6 @@ fn the_phones_decoder_left_in_a_hurry() {
             let on = last(&p, &songs[2], 1.0);
             assert!(on > 14 * RATE as usize / 10, "{out:?}, after {after} ms: at {on}");
             assert!(silence(&p.heard()) < 8, "{out:?}, after {after} ms: {} frames silent", silence(&p.heard()));
-            p.engine.stop();
         }
         // A song whose bytes come two seconds late: the old one for 0.3 s, and from its start once there.
         let p = phone(11_500);
@@ -817,7 +810,7 @@ fn the_phones_decoder_left_in_a_hurry() {
         p.run(6_000);
         last(&p, &songs[1], 1.0);
         assert!(silence(&p.heard()) > RATE as usize);
-        p.engine.stop();
+        drop(p);
         // Paused while the equalizer's change, or a skip, is on its way.
         for (equalizer, after) in [(true, 10), (true, 120), (true, 300), (false, 10), (false, 120)] {
             let p = phone(0);
@@ -840,11 +833,10 @@ fn the_phones_decoder_left_in_a_hurry() {
             let on = place_in(&heard, heard.len() - 4_800, song, level).unwrap_or_else(|| panic!("{what}: plays on"));
             let about = if equalizer { 13_500 } else { 4_000 } * 48;
             assert!(on.abs_diff(about) < RATE as usize, "{what}: at {on}");
-            p.engine.stop();
         }
         // A slider dragged from the first touch.
         let p = phone(0);
-        let before = p.heard().len();
+        let before = p.heard_len();
         for k in 1..=24 {
             p.engine.set_settings(Settings { sound: Sound { preamp_db: -0.25 * f64::from(k), ..Sound::default() }, ..as_shipped() });
             p.run(25);
@@ -855,7 +847,6 @@ fn the_phones_decoder_left_in_a_hurry() {
         let level = loudness(&p.heard()[RATE as usize..before], 1.0).0;
         let (low, high) = loudness(&p.heard()[before..], level);
         assert!(low > 0.38 && high < 1.35, "{out:?}: a slider from {low} to {high}");
-        p.engine.stop();
     }
 }
 
@@ -941,10 +932,10 @@ impl Preparing for Levels {
 }
 
 /// Two songs an AutoMix mixes, the second at another tempo; `levels`: played through a plugin's stage.
-fn mixing(out: Output, songs: &[&[i16]; 2], levels: Option<&Arc<Levels>>) -> Phone {
+fn mixing(out: Output, files: &[Arc<[u8]>; 2], levels: Option<&Arc<Levels>>) -> Phone {
     let preparing = levels.map(|l| Arc::downgrade(l) as std::sync::Weak<dyn Preparing>).map(Prepares);
     let stages = levels.map(|_| StageSpec { maker: Arc::new(MakesLevel), slot: Slot::Master, rows: Vec::new() }).into_iter().collect();
-    let p = Phone::on(out, songs, Settings { auto_mix: true, stages, preparing, ..Settings::default() }, 3);
+    let p = Phone::with(out, files.to_vec(), Settings { auto_mix: true, stages, preparing, ..Settings::default() }, 3, 0);
     {
         let mut app = p.app.0.lock();
         app.prefs = TransitionPrefs { auto_mix: true, auto_mix_max_s: 12, ..sim::prefs_off() };
@@ -971,20 +962,21 @@ fn assert_like(what: &str, heard: &[[f64; 2]], plain: &[[f64; 2]], (low, high): 
 fn changes_all_through_an_automix() {
     // Against the same mix left alone: a sound page opened and closed changes nothing, a sound change is heard
     // soon and once, wherever in the mix it is made.
-    let (a, b) = (music(40, 30), music(40, 31));
+    let a = music(40, 30);
+    let files = [wav(&a), wav(&music(40, 31))];
     let half = 10f64.powf(-6.0 / 20.0);
     for out in [SPEAKER, BLUETOOTH] {
-        let p = mixing(out, &[&a, &b], None);
+        let p = mixing(out, &files, None);
         p.run(48_000);
         let plain = p.heard();
         let log = p.app.0.lock().log.clone();
         assert!(log.iter().any(|l| l.contains("transition s0 -> s1: BeatMatched")), "{log:?}");
-        p.engine.stop();
+        drop(p);
         let from = plain.iter().zip(a.as_chunks::<2>().0).position(|(h, s)| (h[0] - f64::from(s[0])).abs() > 1.6).expect("mixed") as u64 * 1000 / u64::from(RATE);
         assert!((20_000..36_000).contains(&from), "the mix is heard from {from} ms");
         for at in [from - 3_000, from + 500, from + 5_000, from + 9_000] {
             let what = format!("{out:?}, at {at} ms of a mix from {from}");
-            let p = mixing(out, &[&a, &b], None);
+            let p = mixing(out, &files, None);
             p.run(at);
             p.engine.set_shallow(true);
             p.run(1_500);
@@ -992,11 +984,11 @@ fn changes_all_through_an_automix() {
             p.run(48_000 - at - 1_500);
             assert_like(&what, &p.heard(), &plain, ONE);
             assert!(p.tracks().0 > 1, "{what}: handed over");
-            p.engine.stop();
+            drop(p);
 
-            let p = mixing(out, &[&a, &b], None);
+            let p = mixing(out, &files, None);
             p.run(at);
-            let before = p.heard().len();
+            let before = p.heard_len();
             p.engine.set_settings(Settings { auto_mix: true, ..at_preamp(-6.0) });
             p.run(48_000 - at);
             let heard = p.heard();
@@ -1005,7 +997,6 @@ fn changes_all_through_an_automix() {
             assert_like(&what, &heard[before..by], &plain[before..], (half, 1.0));
             assert_like(&what, &heard[by..], &plain[by..], (half, half));
             assert_eq!(p.tracks().1, 1, "{what}");
-            p.engine.stop();
         }
     }
 }
@@ -1013,25 +1004,25 @@ fn changes_all_through_an_automix() {
 #[test]
 fn a_plugins_data_for_the_song_heard_comes() {
     // Heard soon and without a gap, as if it had been there from the start: within a song, and in a mix.
-    let (a, b) = (music(40, 32), music(40, 33));
+    let files = [wav(&music(40, 32)), wav(&music(40, 33))];
     for out in [SPEAKER, BLUETOOTH] {
         let levels = Arc::new(Levels::default());
         levels.of.lock().push(("s0".into(), 50));
-        let p = mixing(out, &[&a, &b], Some(&levels));
+        let p = mixing(out, &files, Some(&levels));
         p.run(48_000);
         let known = p.heard();
-        p.engine.stop();
+        drop(p);
         let levels = Arc::new(Levels::default());
-        let p = mixing(out, &[&a, &b], Some(&levels));
+        let p = mixing(out, &files, Some(&levels));
         p.run(48_000);
         let plain = p.heard();
-        p.engine.stop();
+        drop(p);
         for at in [9_500, 27_000, 30_000] {
             let what = format!("{out:?}, data at {at} ms");
             let levels = Arc::new(Levels::default());
-            let p = mixing(out, &[&a, &b], Some(&levels));
+            let p = mixing(out, &files, Some(&levels));
             p.run(at);
-            let before = p.heard().len();
+            let before = p.heard_len();
             levels.come("s0", 50);
             p.run(48_000 - at);
             let heard = p.heard();
@@ -1040,7 +1031,6 @@ fn a_plugins_data_for_the_song_heard_comes() {
             assert_like(&what, &heard[before..by], &plain[before..], (0.5, 1.0));
             assert_like(&what, &heard[by..], &known[by..], ONE);
             assert!(p.tracks().0 > 1 && p.tracks().1 == 1, "{what}: handed over");
-            p.engine.stop();
         }
     }
 }
@@ -1051,7 +1041,8 @@ fn jumps_in_the_last_song_of_the_queue() {
     let songs = [music(30, 40), music(60, 41)];
     let Some(made) = songs.iter().map(|s| coded(s)).collect::<Option<Vec<_>>>() else { return };
     let (files, decoded): (Vec<_>, Vec<_>) = made.into_iter().unzip();
-    let raw: Vec<Arc<Vec<i16>>> = songs.iter().map(|s| Arc::new(s.clone())).collect();
+    let wavs: Vec<_> = songs.iter().map(|s| wav(s)).collect();
+    let raw: Vec<_> = songs.into_iter().map(Arc::new).collect();
     let mut wrong = Vec::new();
     for out in [SPEAKER, BLUETOOTH] {
         for coded in [false, true] {
@@ -1060,7 +1051,7 @@ fn jumps_in_the_last_song_of_the_queue() {
                 for &equalized in if coded && !shallow { &[false, true][..] } else { &[false] } {
                     for (jumps, gap) in [(&[(1, 20)][..], 0), (&[(1, 0)], 0), (&[(0, 0)], 0), (&[(1, 20), (1, 40)], 150), (&[(1, 20), (1, 40)], 300), (&[(1, 0), (0, 0)], 220), (&[(0, 0), (1, 0)], 150), (&[(1, 10), (1, 20), (1, 30)], 3_000)] {
                         let what = format!("coded {coded}, shallow {shallow}, equalized before {equalized}, {jumps:?} {gap} ms apart, delay {}", out.delay_ms);
-                        let (files, songs) = if coded { (files.clone(), &decoded) } else { (songs.iter().map(|s| wav(s)).collect(), &raw) };
+                        let (files, songs) = if coded { (files.clone(), &decoded) } else { (wavs.clone(), &raw) };
                         let p = Phone::decoding(out, files, as_shipped(), 3, 0, Some(songs.clone()));
                         p.engine.go_to(1, 0);
                         p.run(6_000);
@@ -1074,7 +1065,7 @@ fn jumps_in_the_last_song_of_the_queue() {
                             p.engine.set_shallow(true);
                             p.run(1_500);
                         }
-                        let before = p.heard().len();
+                        let before = p.heard_len();
                         p.placed.lock().clear();
                         for &(song, at) in jumps {
                             if song == 1 && at > 0 {
@@ -1095,7 +1086,6 @@ fn jumps_in_the_last_song_of_the_queue() {
                         if quiet > 8 || low < 0.6 || placed > jumps.len() + usize::from(coded) || on.is_none_or(|on| on < 1_400) {
                             wrong.push(format!("{what}: {quiet} silent, down to {low:.2}, at {on:?}, placed {placed}, tracks {:?} {:?}", p.tracks(), p.chip.as_ref().map(|c| c.tracks())));
                         }
-                        p.engine.stop();
                     }
                 }
             }
@@ -1118,7 +1108,7 @@ fn the_phones_decoder_comes_back_with_the_next_song_or_after_a_pause() {
         p.engine.set_settings(Settings { sound: Sound { preamp_db: -6.0, ..Sound::default() }, ..as_shipped() });
         p.run(3_000);
         // The equalizer off again: heard soon, with no dip, and the CPU plays the song to its end.
-        let before = p.heard().len();
+        let before = p.heard_len();
         p.engine.set_settings(as_shipped());
         p.run(8_000);
         let heard = p.heard();
@@ -1141,7 +1131,6 @@ fn the_phones_decoder_comes_back_with_the_next_song_or_after_a_pause() {
         let heard = p.heard();
         let on = place_in(&heard, heard.len() - 4_800, &songs[1], 1.0).expect("the song goes on");
         assert!(on.abs_diff(10 * RATE as usize) < RATE as usize, "{what}: at {on}");
-        p.engine.stop();
     }
 }
 
@@ -1173,7 +1162,6 @@ fn back_with_the_second_song(off_ms: u64, slow_ms: i64) {
     assert!(on.abs_diff(3 * RATE as usize) < RATE as usize, "from its start: at {on}");
     p.run(30_000);
     assert_eq!((p.engine.status().index, chip.tracks()), (Some(2), (2, true)), "and the third after it");
-    p.engine.stop();
 }
 
 #[test]
@@ -1207,7 +1195,7 @@ fn an_output_that_refuses_a_second_track_does_not_click() {
             let p = Phone::on(out, &[&tone, &tone], Settings { fade_ms, ..Settings::default() }, 1);
             p.run(5_003);
             for k in 0..8 {
-                let before = p.heard().len() - RATE as usize / 10;
+                let before = p.heard_len() - RATE as usize / 10;
                 if k % 2 == 0 {
                     p.engine.seek(20_000 + 1_003 * k);
                 } else {
@@ -1221,7 +1209,7 @@ fn an_output_that_refuses_a_second_track_does_not_click() {
                 assert!(silence(&heard[before..]) <= frames_of(most * MS) as usize, "{what}, jump {k}: {} ms silent", silence(&heard[before..]) / 48);
             }
             // A sound change is late there, with nothing cut.
-            let before = p.heard().len() - RATE as usize / 10;
+            let before = p.heard_len() - RATE as usize / 10;
             p.engine.set_settings(Settings { fade_ms, ..at_preamp(-6.0) });
             p.run(14_000);
             let heard = p.heard();
@@ -1229,7 +1217,6 @@ fn an_output_that_refuses_a_second_track_does_not_click() {
             assert!(silence(&heard[before..]) < 8, "{what}, the equalizer: no gap");
             assert!(heard[heard.len() - RATE as usize..].iter().all(|h| h[0].abs() < 8_300.0), "{what}: the new sound");
             assert_eq!(p.tracks(), (1, 1), "{what}");
-            p.engine.stop();
         }
     }
 }

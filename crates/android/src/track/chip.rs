@@ -82,10 +82,11 @@ pub(super) struct Chip {
 
 impl Chip {
     /// Playing the MP3s `files`, which are `songs`.
-    pub fn new(out: Output, now: Now, files: &[Vec<u8>], songs: Vec<Arc<Vec<i16>>>) -> Chip {
+    pub fn new(out: Output, now: Now, files: &[Arc<[u8]>], songs: Vec<Arc<Vec<i16>>>) -> Chip {
         let known = files
             .iter()
             .enumerate()
+            .filter(|(_, file)| !file.starts_with(b"RIFF"))
             .flat_map(|(k, f)| packets(f).skip(1).enumerate().map(move |(i, p)| (p.to_vec(), (k, (i * SAMPLES) as i64 - DELAY))))
             .collect();
         Chip { state: Arc::new(Mutex::new(State { known, songs, ..State::default() })), now, delay: (out.delay_ms - 30) * MS, stamp_after: out.stamp_after_ms() * MS }
