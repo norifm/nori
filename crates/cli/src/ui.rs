@@ -356,8 +356,10 @@ pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>, now: Instan
         return;
     }
     let rows = crate::chrome::rows(area);
+    // Keep the footer free for feedback even under a tall sheet. Its size
+    // stays the same when the note expires.
+    let body = Rect { height: area.height - rows.foot.height, ..area };
     if app.full {
-        let body = Rect { height: area.height.saturating_sub(rows.foot.height), ..area };
         full_player(f, body, app, art.as_deref_mut());
     } else {
         tab_line(f, rows.head, app, &t);
@@ -369,6 +371,7 @@ pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>, now: Instan
     if !(app.full && app.panel == Panel::Devices) {
         jam_call(f, area, app, &t);
     }
+    let area = body;
     // In the player the output picker and a device's page take the place of Devices, leaving the song visible.
     if !(app.full && app.panel == Panel::Devices && app.over_devices()) {
         overlay(f, area, app, &t);
@@ -380,6 +383,7 @@ pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>, now: Instan
         let lines = wrap(message, width.saturating_sub(4).max(1) as usize);
         let height = (lines.len() as u16 + 4).min(area.height);
         let r = Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
+        cover_clock(app, r);
         let inner = popup(f, r, Span::styled(tr("Use P2P for this Jam?"), bold().fg(t.ink)), &t);
         for (i, line) in lines.iter().take(inner.height.saturating_sub(1) as usize).enumerate() {
             text(f, row_of(inner, i as u16), line, t.dim());
@@ -388,6 +392,14 @@ pub fn draw(f: &mut Frame, app: &mut App, mut art: Option<&mut Art>, now: Instan
         buttons(f, &mut app.hits, row_of(inner, inner.height.saturating_sub(1)), &answers);
     }
     crate::art::finish(f.buffer_mut(), app.colors);
+}
+
+/// These popups can appear without an Overlay. A clock-only tick would
+/// paint through them, so use the full draw while they cover the seek bar.
+fn cover_clock(app: &mut App, popup: Rect) {
+    if app.shown.clock_at.is_some_and(|parts| parts.iter().any(|r| r.intersects(popup))) {
+        app.shown.clock_at = None;
+    }
 }
 
 /// Who knocks at the jam, or the song asked for, over the page's top until answered or listed by the devices.
@@ -410,6 +422,7 @@ fn jam_call(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
         return;
     }
     let r = Rect { x: area.x + (area.width - width) / 2, y: area.y + 1, width, height };
+    cover_clock(app, r);
     // A click beside the answers opens the devices, which list everyone who waits.
     app.hits.push((r, Hit::Button(Button::Panel(Panel::Devices))));
     let inner = popup(f, r, Span::styled(format!(" {} ", tr("Jam")), t.dim()), t);
@@ -3760,6 +3773,7 @@ fn overlay(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
             _ => tr("Loading…"),
         };
         let r = centred(area, title.width().max(said.width()) as u16 + 4, 3);
+        cover_clock(app, r);
         let inner = popup(f, r, Span::styled(format!(" {title} "), bold().fg(t.ink)), t);
         text(f, inner, &format!(" {said}"), t.dim());
         return;
