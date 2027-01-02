@@ -759,6 +759,7 @@ pub mod hints {
     pub const STATS: Hints = &[("[ ]", "period"), ("*", "this device, all devices"), ("↑ ↓", "scroll"), ("esc", "back"), ("?", "keys")];
     pub const RECENT_STATS: Hints = &[("*", "this device, all devices"), ("↑ ↓", "scroll"), ("esc", "back"), ("?", "keys")];
     pub const PAGE: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("X", "shuffle"), ("f", "favorite"), ("esc", "back"), ("?", "keys")];
+    pub const EMPTY_LIST: Hints = &[("esc", "back"), ("?", "keys")];
     /// A genre's or a decade's page showing the Library's Albums, Artists or Songs, with their keys.
     pub const SCOPE_ALBUMS: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play all"), ("S", "sort"), ("V", "↑↓"), ("T", "filter"), ("/", "find"), ("[ ]", "view"), ("esc", "back"), ("?", "keys")];
     pub const SCOPE_SORTED: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play all"), ("S", "sort"), ("T", "filter"), ("/", "find"), ("[ ]", "view"), ("esc", "back"), ("?", "keys")];

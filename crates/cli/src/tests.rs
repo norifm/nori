@@ -2217,9 +2217,28 @@ fn a_playlist_filling_in_grows_in_place() {
         d.total = if filling { 50 } else { d.songs.len() as u32 };
         Msg::Data(Req::Playlist("long".into(), nori_core::sources::PlaylistAt::Source { source: None }), Ok(Data::Playlist(Box::new(d), false)))
     };
+    assert!(!draw(&mut a, 170, 40).contains("No songs yet"));
+    a.handle(page(&[], true));
+    let s = draw(&mut a, 170, 40);
+    assert!(s.contains("more on the way") && !s.contains("No songs yet"), "{s}");
+    a.handle(page(&[], false));
+    a.cmds.clear();
+    let s = draw(&mut a, 170, 40);
+    chars(&mut a, "xX");
+    key(&mut a, KeyCode::Enter);
+    assert!(a.cmds.is_empty(), "an empty play would cancel a pending one: {:?}", a.cmds);
+    assert!(s.contains("No songs yet") && s.contains("Play   Shuffle"), "{s}");
+    assert!(!a.hits.iter().any(|(_, hit)| matches!(hit, Hit::Button(Button::PlayAll | Button::ShuffleAll))));
+    a.playlist_menu();
+    assert!(a.overlay.is_none(), "no play or queue actions on the title either");
     a.handle(page(&["One"], true));
     let s = draw(&mut a, 170, 40);
-    assert!(s.contains("50 songs · more on the way") && s.contains("One"), "{s}");
+    assert!(s.contains("50 songs · more on the way") && s.contains("One") && !s.contains("No songs yet"), "{s}");
+    for (button, shuffle) in [(Button::PlayAll, false), (Button::ShuffleAll, true)] {
+        let r = hit_rect(&a, Hit::Button(button));
+        click(&mut a, r.x, r.y);
+        assert!(matches!(a.cmds.last(), Some(Cmd::Play { songs, shuffle: mode, .. }) if songs.len() == 1 && *mode == shuffle));
+    }
     a.page_act(PageAction::AddToQueue);
     assert!(matches!(a.cmds.last(), Some(Cmd::EnqueueFetch(crate::backend::Fetch::Playlist(id, _), false)) if id == "long"));
     a.handle(page(&["One", "Two"], true));
@@ -4185,6 +4204,11 @@ fn page_heads_offer_what_the_core_says() {
     assert_eq!(a.cmds.last(), Some(&Cmd::RedrawMix("discover".into())));
     a.handle(Msg::Reload(Req::Mix("discover".into())));
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Mix("discover".into()))), "drawn again, read again");
+    let empty = nori_core::mixes::board::MixSheet { id: "discover".into(), name: nori_core::mixes::board::MixName::Discover, songs: vec![], covers: vec![], refreshable: true, favourites: false, seconds: 0 };
+    a.handle(Msg::Data(Req::Mix("discover".into()), Ok(Data::Mix(Box::new(empty)))));
+    let s = draw(&mut a, 120, 30);
+    assert!(s.contains("No songs yet") && s.contains("New mix") && !s.contains("Save as playlist"), "{s}");
+    assert!(!a.hits.iter().any(|(_, hit)| matches!(hit, Hit::Button(Button::PlayAll | Button::ShuffleAll))));
 
     // An artist: the albums under their shelves, the first selected.
     let albums = vec![Album { year: 2001, ..album("a1", "Long Player") }, Album { year: 2003, release_types: vec!["Single".into()], ..album("a2", "Short One") }];
