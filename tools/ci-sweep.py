@@ -46,20 +46,6 @@ def records_reads(target):
         probe.unlink()
 
 
-def sweep_engine_sessions(target):
-    """Keep the latest compilation of each engine target, including both main and LTO data."""
-    latest = {}
-    sessions = (target / "debug/incremental").glob("*")
-    for session in sorted(sessions, key=lambda path: path.lstat().st_mtime_ns, reverse=True):
-        if session.is_symlink() or not session.is_dir():
-            continue
-        crate, _, version = session.name.partition("-")
-        unit = version.removesuffix("-main").removesuffix("-lto")
-        if crate in {"engine", "nori_engine"} and unit == latest.setdefault(crate, unit):
-            continue
-        shutil.rmtree(session)
-
-
 def sweep(target, *, by_profile=False):
     found = list(units(target))
     if not found:
@@ -97,6 +83,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "mark":
         mark(target)
     else:
-        if os.getenv("NORI_CARGO_CACHE_TO_SAVE") == "workspace-engine":
-            sweep_engine_sessions(target)
         sweep(target, by_profile=sys.argv[1] == "sweep-profiles")

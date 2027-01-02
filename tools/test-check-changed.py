@@ -309,21 +309,21 @@ class Programs(unittest.TestCase):
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "CI target selection needs bash and jq")
-    def test_full_shards_run_mix_and_pipeline_only_with_the_engine(self):
+    def test_full_shards_run_mix_and_pipeline_once_on_different_runners(self):
         self.write("other/Cargo.toml", "[package]\nname = 'nori-mix'\nedition = '2021'\n[features]\nsynth = []\n")
         self.write("other/src/lib.rs", '#[cfg(all(test, not(feature = "synth")))] compile_error!("missing synth");\n#[test] fn mix() {}')
         self.write("user/tests/engine.rs", "#[test] fn plays() {}")
         self.write("user/tests/pipeline.rs", "#[test] fn decodes() {}")
         self.write("user/tests/start.rs", "#[test] fn starts() {}")
         self.prepare_ci()
-        for shard, expected in [("1", {"nori-mix", "user::engine", "user::pipeline"}),
-                                ("2", {"user::start"}), ("3", {"user", "low"})]:
+        for shard, expected in [("1", {"user::engine", "user::pipeline"}),
+                                ("2", {"nori-mix", "user::start"}), ("3", {"user", "low"})]:
             env = dict(os.environ, RUSTC_WRAPPER="", RUNNER_TEMP=str(self.root), NORI_TEST_SHARD=shard,
                        NORI_FOCUSED="", NORI_TESTED=str(self.root / f"passed-{shard}.json"))
             result = subprocess.run(["bash", Path(".github/actions/nextest.sh").resolve(), "--workspace",
                                      "--offline"], env=env, cwd=self.root, check=True, capture_output=True, text=True)
             self.assertEqual(set(tested.load(env["NORI_TESTED"])), expected)
-            self.assertEqual("nori-mix summed" in result.stdout, shard == "1")
+            self.assertEqual("nori-mix summed" in result.stdout, shard == "2")
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "CI target selection needs bash and jq")
     def test_focused_shards_keep_the_selected_programs_and_leave_unrelated_tests_unbuilt(self):
@@ -343,6 +343,8 @@ class Programs(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "CI target selection needs bash and jq")
     def test_workspace_checks_are_required_even_after_the_binary_passed(self):
+        self.write("other/Cargo.toml", "[package]\nname = 'nori-mix'\nedition = '2021'\n")
+        self.write("other/src/lib.rs", "#[test] fn mix() {}")
         self.write("user/tests/start.rs", "#[test] fn starts() {}")
         self.write("user/examples/example.rs", "fn main() {}")
         self.prepare_ci()
