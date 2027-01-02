@@ -317,7 +317,7 @@ struct Hero: View {
             }
             .buttonStyle(Pressed())
         } else {
-            Text(page.line.isEmpty ? " " : page.line).type(13).foregroundStyle(look.soft).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            Text(page.line.isEmpty ? " " : page.line).type(13).foregroundStyle(look.soft).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).accessibilityHidden(page.line.isEmpty)
         }
     }
 

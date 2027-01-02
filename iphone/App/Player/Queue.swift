@@ -54,7 +54,7 @@ struct QueuePanel: View {
                     SwiftUI.Group {
                         if !part("history").isEmpty { caption(Say.history).padding(.top, 4).padding(.bottom, 6) }
                         songs
-                        Color.clear.frame(height: 64)
+                        Color.clear.frame(height: 64).accessibilityHidden(true)
                     }
                     .listRowInsets(EdgeInsets(top: 0, leading: QueuePanel.side, bottom: 0, trailing: QueuePanel.side)).listRowSeparator(.hidden).listRowBackground(Color.clear)
                 }

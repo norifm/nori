@@ -112,6 +112,7 @@ struct PageView<Top: View, Lead: View>: View {
                         // The picture shows through, and a long press on it is the page's menu.
                         Color.clear.frame(height: max(0, head)).overlay(alignment: .bottom) { if tiled { MixTile(page: page).padding(.bottom, 18) } }.contentShape(Rectangle())
                             .onLongPressGesture(minimumDuration: 0.4) { let item = Item(page.head); if CollectionMenu.offered(item) { Haptics.tap(); sheet = .collection(item) } }
+                            .accessibilityHidden(true)
                         SwiftUI.Section {
                             top
                             content(width: width)
@@ -132,7 +133,7 @@ struct PageView<Top: View, Lead: View>: View {
                     lead
                     content(width: width)
                 }
-                Color.clear.frame(height: 24)
+                Color.clear.frame(height: 24).accessibilityHidden(true)
             }
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)

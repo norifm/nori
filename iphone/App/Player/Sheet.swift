@@ -108,7 +108,8 @@ struct PlayerLayer: View {
                 Player(push: push)
                     .modifier(Parked())
                     .allowsHitTesting(sheet.isOpen)
-                    .accessibilityHidden(!sheet.isOpen)
+                    // Off rather than false while it is open: false would bring back what its parts hide, the cover's pictures.
+                    .accessibilityHidden(true, isEnabled: !sheet.isOpen)
                     .accessibilityAction(.escape) { sheet.close() }
             }
         }
