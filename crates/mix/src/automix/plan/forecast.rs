@@ -2,7 +2,7 @@
 //! These use stored track analysis and run only while planning.
 
 use super::edge_power;
-use crate::automix::mixer::{balance_pad, balance_pickup, bass_shares, deck_gains, deck_source_ms, fade, loud_shares, outgoing_fader, raised_cos, songs_up};
+use crate::automix::mixer::{balance_pad, balance_pickup, bass_shares, deck_gains, deck_source_ms, loud_shares, opening, outgoing_fader, raised_cos, ramp_db, songs_up};
 use crate::types::{Edge, TrackAnalysis, TransitionPlan};
 
 const STEP: i64 = Edge::LEVEL_MS;
@@ -173,7 +173,7 @@ fn fill_power(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, start: i
         } else { [0.0; 3] };
         let progress = |start: i64, end: i64| ((t - start) as f64 / (end - start).max(1) as f64).clamp(0.0, 1.0);
         let (x, y) = gains(t as f64);
-        let inc = fade(m.fade_curve, progress(m.in_fade_start_ms, m.in_fade_end_ms), false);
+        let inc = opening(m.fade_curve, progress(m.in_fade_start_ms, m.in_fade_end_ms), m.opening);
         let (l, r) = balance.shares(m, [old, new], [x / out.max(1e-6), y / inc.max(1e-6)]);
         let held = 1.0 / songs_up((out * out, l), (inc * inc, r));
         let mut left = [x * x * held; 3];
@@ -181,7 +181,8 @@ fn fill_power(m: &TransitionPlan, a: &TrackAnalysis, b: &TrackAnalysis, start: i
         if let Some(s) = m.bass_swap {
             let (own_out, own_in) = bass_shares(out, inc, raised_cos(progress(s.at_ms, s.at_ms + s.len_ms)));
             let lows = out * out * own_out + inc * inc * own_in;
-            let scale = if lows > 0.0 { (out * out + inc * inc).min(1.0) / lows } else { 1.0 };
+            // Like the mixer, leave the incoming bass down with a dB ramp.
+            let scale = if lows > 0.0 && ramp_db(m.opening).is_none() { (out * out + inc * inc).min(1.0) / lows } else { 1.0 };
             left[0] = x * x * own_out * scale;
             right[0] = y * y * own_in * scale;
         }
