@@ -9,11 +9,15 @@ import json
 import os
 import socket
 
-with socket.socket(socket.AF_UNIX) as client:
-    client.settimeout(15)
-    client.connect(os.path.expanduser("~/.nori-api/active"))
-    client.sendall(b'{"op":"week"}\n')
-    print(json.load(client.makefile()))
+def request(op, **fields):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(15)
+        client.connect(os.path.expanduser("~/.nori-api/active"))
+        client.sendall((json.dumps({"op": op, **fields}) + "\n").encode())
+        with client.makefile() as reply:
+            return json.load(reply)
+
+print(request("week"))
 ```
 
 Local API starts off. Enabling it lets **any process running as your user** read your library,
@@ -35,6 +39,8 @@ If the connection drops, refresh the state before trying an edit again.
 | `control` | `action` | `play`, `pause`, `toggle`, `next` or `previous` |
 | `quick` | | Up to nine favorite playlists and recent albums |
 | `search` | `query` | Songs, albums, artists and playlists |
+| `openArtist` | Song `id`, optional `activation` | Bring nori forward and open the song's artist page |
+| `openAlbum` | Song `id`, optional `activation` | Bring nori forward and open the song's album page |
 | `play` | `id`, `mode` | `play`, `next` or `enqueue` |
 | `queue` | Optional `start` | Up to 200 rows, current entry, total, revision and page offsets |
 | `edit` | `revision`, `index`, `action` | `jump`, `remove`, `up` or `down` |
@@ -50,6 +56,30 @@ Treat music IDs as temporary. For example, send `{"op":"search","query":"Casiope
 then use a returned item's `id` in `{"op":"play","id":"…","mode":"next"}`.
 Refresh the results if the selection expires. Queue edits need the row's `index` and the
 response's `revision` because two rows can contain the same song.
+
+## Open a song's artist or album
+
+Use the `request` function above with a song from `now`, `queue`, `history` or `search`.
+For example, with a song playing or paused, choose one of the two calls below.
+
+```python
+song = request("now")["data"]["song"]
+if song:
+    print(request("openArtist", id=song["id"]))
+    # print(request("openAlbum", id=song["id"]))
+```
+
+Both operations leave playback and the queue alone. A reply of `{"data":true}` means nori
+accepted the request. The page loads in the app.
+
+On Wayland, a launcher can pass its fresh `XDG_ACTIVATION_TOKEN` as `activation` to request
+focus. Without a token, nori shows a hidden window and asks the compositor for attention.
+The compositor decides whether to grant focus.
+
+Pass the temporary song ID exactly as returned. It identifies the source even when two
+servers use the same song ID. A raw server ID, an expired selection, a non-song ID or an
+unavailable source returns an error. If the song lacks the requested link, nori returns
+an error without guessing from its artist or album name.
 
 ## Live updates
 

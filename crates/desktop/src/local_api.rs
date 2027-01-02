@@ -17,7 +17,7 @@ use nori_core::browse::{AlbumSort, HistoryAfter, StatsPeriod, StatsSource};
 use nori_core::cache_policy::{Page, Read};
 use nori_core::sources::{playlist_at, PlaylistChange, PlaylistChanged};
 use nori_core::{Album, Artist, Keyed, Playlist, Song};
-use nori_host::{session::Handle, Fetch};
+use nori_host::{pages::PageAsk, session::Handle, Fetch};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -139,6 +139,14 @@ enum Request {
     Devices,
     Search {
         query: String,
+    },
+    OpenArtist {
+        id: String,
+        activation: Option<String>,
+    },
+    OpenAlbum {
+        id: String,
+        activation: Option<String>,
     },
     Control {
         action: Control,
@@ -589,6 +597,22 @@ impl Server {
                 self.send(Msg::PickOutput(id));
             }
             Request::Search { query } => return self.search(query),
+            Request::OpenArtist { ref id, ref activation }
+            | Request::OpenAlbum { ref id, ref activation } => {
+                let song = self.track(id)?;
+                self.h.client.in_source(&song.source).map_err(|_| STALE)?;
+                let link = |id: Option<String>| id.filter(|s| !s.trim().is_empty());
+                let page = if matches!(request, Request::OpenArtist { .. }) {
+                    let artist = link(song.artist_id).ok_or("This song has no artist link.")?;
+                    PageAsk::Artist(artist, song.source)
+                } else {
+                    let album = link(song.album_id).ok_or("This song has no album link.")?;
+                    PageAsk::Album(album, song.source)
+                };
+                // Wayland passes the token as a C string.
+                let activation = activation.as_ref().filter(|t| !t.is_empty() && !t.contains('\0')).cloned();
+                self.send(Msg::OpenPage(page, activation));
+            }
             Request::Play { id, mode } => return self.play(id, mode),
             Request::Favorite { id, on } => {
                 h.star_song(self.track(&id)?.key(), on, h.playback().mirrored())
@@ -608,9 +632,10 @@ impl Server {
                 }
                 self.send(Msg::Playlist {
                     text: words::added_to_playlist(&p.name),
-                    change: crate::session::PlaylistChange::Changed(
-                        nori_host::pages::PageAsk::Playlist(p.id.clone(), playlist_at(&p)),
-                    ),
+                    change: crate::session::PlaylistChange::Changed(PageAsk::Playlist(
+                        p.id.clone(),
+                        playlist_at(&p),
+                    )),
                 });
             }
         }
@@ -640,23 +665,32 @@ fn neighbor(order: &[u32], index: usize, up: bool) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn socket_edits_only_the_queue_it_showed() {
-        use nori_host::desktop::{DesktopOpen, Output, Root};
-        let temp = nori_testdir::TempDir::new("rc");
-        let root = Root::new(temp.path());
-        let mut prefs = root.open_settings().unwrap();
-        let profile = nori_core::settings::SavedServer {
-            id: "test".into(),
+    use nori_core::settings::{SavedServer, ServerKind};
+    use nori_host::desktop::{DesktopOpen, Output, Root};
+    use nori_host::session::Session;
+    use std::sync::mpsc::Receiver;
+
+    fn profile(id: &str) -> SavedServer {
+        SavedServer {
+            id: id.into(),
             url: "http://127.0.0.1:1".into(),
             ..Default::default()
-        };
+        }
+    }
+
+    fn test_server(
+        root: &Root,
+        profile: SavedServer,
+        mut members: Vec<SavedServer>,
+    ) -> (Session, Server, Receiver<Msg>) {
+        let mut prefs = root.open_settings().unwrap();
         prefs.active_server_id = profile.id.clone();
-        prefs.servers = vec![profile.clone()];
+        members.push(profile.clone());
+        prefs.servers = members;
         prefs.remote_control = false;
         root.app.settings.put(prefs);
         let host = nori_host::desktop::open(DesktopOpen {
-            root: &root,
+            root,
             profile,
             output: Output::Silent,
             volume: 0.0,
@@ -668,32 +702,115 @@ mod tests {
             out: Arc::new(|_| {}),
         })
         .unwrap();
-        let song = |id: &str| Song {
-            id: id.into(),
-            title: id.into(),
-            ..Default::default()
-        };
-        host.enqueue(vec![song("a"), song("b"), song("a")], false);
-        let dir = temp.join("rc");
         let (tx, rx) = Tx::new(slint::Weak::default());
         let server = Server {
             h: host.clone(),
             plugins: root.plugins().host.clone(),
             tx,
             id: 1,
-            dir: dir.clone(),
+            dir: root.data().join("rc"),
             keys: RandomState::new(),
             items: Mutex::default(),
             subscriptions: Arc::default(),
         };
-        let bridge = server.listen().unwrap();
-        let ask = |request: Value| {
-            let mut socket = UnixStream::connect(dir.join("active")).unwrap();
-            socket.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
-            socket.write_all(request.to_string().as_bytes()).unwrap();
-            socket.shutdown(std::net::Shutdown::Write).unwrap();
-            serde_json::from_reader::<_, Value>(socket).unwrap()
+        (host, server, rx)
+    }
+
+    fn ask(dir: &std::path::Path, request: Value) -> Value {
+        let mut socket = UnixStream::connect(dir.join("active")).unwrap();
+        socket.set_read_timeout(Some(nori_testdir::STUCK)).unwrap();
+        socket.write_all(request.to_string().as_bytes()).unwrap();
+        socket.shutdown(std::net::Shutdown::Write).unwrap();
+        serde_json::from_reader(socket).unwrap()
+    }
+
+    #[test]
+    fn song_pages_follow_the_selected_source_without_playing() {
+        let temp = nori_testdir::TempDir::new("pages");
+        let root = Root::new(temp.path());
+        let group = SavedServer {
+            id: "group".into(),
+            kind: ServerKind::Group,
+            members: vec!["a".into(), "b".into()],
+            ..Default::default()
         };
+        let (_host, server, rx) = test_server(&root, group, vec![profile("a"), profile("b")]);
+        let song = Song {
+            id: "ext-1".into(),
+            artist_id: Some("artist".into()),
+            album_id: Some("album".into()),
+            ..Default::default()
+        };
+        let select = |source: &str| {
+            server.song(&Song {
+                source: Some(source.into()),
+                ..song.clone()
+            })
+        };
+        let (a, b, removed) = (select("a"), select("b"), select("removed"));
+        let ambiguous = server.song(&song);
+        let unlinked = server.song(&Song {
+            id: "other".into(),
+            source: Some("a".into()),
+            album_id: Some(" ".into()),
+            ..Default::default()
+        });
+        let album = server.album(&Album::default());
+        let dir = server.dir.clone();
+        let _bridge = server.listen().unwrap();
+        let ask = |request| ask(&dir, request);
+        let queue = ask(json!({"op":"queue"}));
+        for (op, row, expected) in [
+            (
+                "openArtist",
+                a,
+                PageAsk::Artist("artist".into(), Some("a".into())),
+            ),
+            (
+                "openAlbum",
+                b,
+                PageAsk::Album("album".into(), Some("b".into())),
+            ),
+        ] {
+            let mut request = json!({"op":op,"id":row["id"]});
+            if op == "openArtist" {
+                request["activation"] = json!("token");
+            }
+            let token = request["activation"].as_str().map(String::from);
+            assert_eq!(ask(request), json!({"data":true}));
+            let Msg::From(1, msg) = rx.recv_timeout(nori_testdir::STUCK).unwrap() else {
+                panic!("expected a message for the open session")
+            };
+            assert!(matches!(*msg, Msg::OpenPage(page, sent) if page == expected && sent == token));
+            for bad in [
+                &removed["id"],
+                &ambiguous["id"],
+                &album["id"],
+                &json!("ext-1"),
+            ] {
+                assert_eq!(ask(json!({"op":op,"id":bad}))["error"], STALE);
+            }
+            assert!(ask(json!({"op":op,"id":unlinked["id"]}))["error"].is_string());
+            assert!(ask(json!({"op":op}))["error"].is_string());
+            assert!(rx.try_recv().is_err());
+        }
+        assert_eq!(ask(json!({"op":"queue"})), queue);
+    }
+
+    #[test]
+    fn socket_edits_only_the_queue_it_showed() {
+        let temp = nori_testdir::TempDir::new("rc");
+        let root = Root::new(temp.path());
+        let (host, server, rx) = test_server(&root, profile("test"), vec![]);
+        let song = |id: &str| Song {
+            id: id.into(),
+            title: id.into(),
+            ..Default::default()
+        };
+        host.enqueue(vec![song("a"), song("b"), song("a")], false);
+        let dir = server.dir.clone();
+        let bridge = server.listen().unwrap();
+        let ask = |request| ask(&dir, request);
         assert_eq!(
             ask(json!({"op":"week"})),
             json!({"data":{"ms":0,"plays":0}})
