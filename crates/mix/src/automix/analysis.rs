@@ -188,6 +188,42 @@ impl Features {
     }
 }
 
+/// A song measured as it is decoded, fed buffer by buffer.
+pub struct AnalysisStream {
+    a: Analyzer,
+    channels: usize,
+}
+
+impl AnalysisStream {
+    /// `expected_ms` (0 if unknown) sizes the buffers so feeding never reallocates.
+    pub fn new(rate: u32, channels: usize, expected_ms: u64) -> Self {
+        AnalysisStream { a: Analyzer::new(rate.max(1), expected_ms), channels: channels.clamp(1, 8) }
+    }
+
+    /// One that measures only the song's loudness.
+    pub fn loudness(rate: u32, channels: usize, expected_ms: u64) -> Self {
+        AnalysisStream { a: Analyzer::loudness(rate.max(1), expected_ms), channels: channels.clamp(1, 8) }
+    }
+
+    /// Interleaved float samples.
+    pub fn feed_f32(&mut self, x: &[f32]) {
+        if self.channels == 1 {
+            self.a.feed(x);
+        } else {
+            self.a.feed_interleaved(x, self.channels, |v| v);
+        }
+    }
+
+    /// [`Analyzer::music_ms`].
+    pub fn music_ms(&self) -> (i64, i64) {
+        self.a.music_ms()
+    }
+
+    pub fn into_analyzer(self) -> Analyzer {
+        self.a
+    }
+}
+
 pub struct Analyzer {
     onsets_only: bool,
     /// Only the loudness is measured ([`Analyzer::loudness`]).
