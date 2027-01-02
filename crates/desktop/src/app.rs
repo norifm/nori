@@ -2790,6 +2790,7 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_lyrics_nudge, h, |a, dir| a.lyrics_nudge(dir));
     on!(ui.on_pick_album_playlist, h, |a, id, source| a.pick_playlist(PlaylistInput::Album(id.into(), source_of(&source))));
     on!(ui.on_add_to_playlist, h, |a, i| a.add_to_playlist(Ok(i as usize)));
+    on!(ui.on_new_playlist, h, |a| a.new_playlist());
     on!(ui.on_add_to_new_playlist, h, |a, name| a.add_to_playlist(Err(name.into())));
     on!(ui.on_editing_playlist, h, |a, c| {
         a.playlist_editor += 1;
@@ -3726,6 +3727,7 @@ impl App {
                 self.library_section = first_library_section(&tabs);
                 self.reset_folders();
                 ui.set_library_tabs(tabs);
+                ui.set_can_create_playlist(s.client.new_playlist_in(Vec::new()).is_some());
                 ui.set_can_shuffle(s.rules().account);
                 self.scope_left();
                 // Preserve both Favorites switches when changing profiles.
@@ -7270,14 +7272,25 @@ impl App {
         s.client.playlist_editable_in(p, &user)
     }
 
-    /// Adds the songs the picker is open for to its playlist `i`, or to a new one named `name`.
+    /// Opens the playlist picker at the name of a new playlist, which starts empty.
+    fn new_playlist(&mut self) {
+        // Choices still on their way are another picker's.
+        self.picker_serial += 1;
+        self.picking.clear();
+        let ui = self.ui();
+        ui.set_picker_query("".into());
+        ui.set_picker_loading(false);
+        ui.set_picker_naming(true);
+        ui.set_picker_open(true);
+    }
+
+    /// Adds the songs the picker is open for to its playlist `i`, or to a new one named `name`, which starts
+    /// empty where the picker was opened for none.
     fn add_to_playlist(&mut self, to: Result<usize, String>) {
         self.ui().set_picker_open(false);
         let songs = std::mem::take(&mut self.picking);
-        if songs.is_empty() {
-            return;
-        }
         match to {
+            Ok(_) if songs.is_empty() => {}
             Ok(i) => {
                 let Some(c) = std::mem::take(&mut self.picker).into_iter().nth(i) else { return };
                 let done = words::added_to_playlist(&c.playlist.name);
@@ -8306,6 +8319,7 @@ impl App {
         ui.set_page_can_star(rules.stars);
         ui.set_favorites_offered(rules.stars);
         ui.set_library_tabs(library_tabs(&rules));
+        ui.set_can_create_playlist(s.client.new_playlist_in(Vec::new()).is_some());
         ui.set_can_shuffle(rules.account);
         self.mirror();
         self.logins_shown(rules.signed_out);

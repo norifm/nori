@@ -4218,14 +4218,19 @@ component ListBar inherits HorizontalLayout {
     // An optional action after the order, such as Import playlist.
     in property <string> action;
     callback acted();
+    // New playlist at the bar's right end.
+    in property <bool> can-create;
+    callback create();
     // The way the order runs in words ("Newest first"), where the arrow alone does not say it.
     in property <string> way-name;
     property <string> sorted-by: L10n.f("Sort by %1$s", root.orders[root.order]);
     height: 34px;
     spacing: 8px;
     padding-left: -8px;
-    // Leave the remaining room before Shuffle.
-    alignment: root.shuffle || root.meta-chips.length > 0 ? stretch : start;
+    // New playlist's words end at the page's edge, as the order's start at it.
+    padding-right: root.can-create ? -8px : 0px;
+    // Leave the remaining room before Shuffle or New playlist.
+    alignment: root.shuffle || root.can-create || root.meta-chips.length > 0 ? stretch : start;
     BarAction {
         accessible-role: button;
         accessible-label: root.way-name == "" ? root.sorted-by : root.sorted-by + ", " + root.way-name;
@@ -4310,8 +4315,28 @@ component ListBar inherits HorizontalLayout {
             vertical-alignment: center;
         }
     }
-    if root.shuffle && root.meta-chips.length == 0: Rectangle {
+    if (root.shuffle || root.can-create) && root.meta-chips.length == 0: Rectangle {
         horizontal-stretch: 1;
+    }
+    if root.can-create: BarAction {
+        accessible-role: button;
+        accessible-label: L10n.t("New playlist");
+        accessible-action-default => { self.clicked(); }
+        clicked => { root.create(); }
+        Icon {
+            y: (parent.height - self.height) / 2;
+            glyph: Icons.plus;
+            colour: Theme.dim;
+            width: 16px;
+            height: 16px;
+        }
+        Text {
+            text: L10n.t("New playlist");
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
     }
     if root.shuffle: IconButton {
         horizontal-stretch: 0;
@@ -4696,6 +4721,8 @@ component Grid inherits Remembered {
     callback shuffled();
     in property <string> action;
     callback acted();
+    in property <bool> can-create;
+    callback create();
     // More cards may follow: the next page is asked for as the end comes within a screen, or when the cards
     // do not fill the grid.
     in property <bool> more;
@@ -4817,6 +4844,8 @@ component Grid inherits Remembered {
         shuffled => { root.shuffled(); }
         action: root.action;
         acted => { root.acted(); }
+        can-create: root.can-create;
+        create => { root.create(); }
     }
     // The cards drawn. A repeater over a count makes its cards anew whenever the count is worked out
     // again, a card under a press with them; held here, they are made anew only when it outgrows them, with
@@ -14580,6 +14609,9 @@ export component AppWindow inherits Window {
     in-out property <bool> picker-naming;
     callback add-to-playlist(int);
     callback add-to-new-playlist(string);
+    // New playlist on the Playlists page: whether the profile can make one, and the picker opened at its name.
+    in property <bool> can-create-playlist;
+    callback new-playlist();
     // The playlist shown can be changed (the core's `playlist_editable`): its list head renames and deletes it.
     in property <bool> page-editable;
     in property <bool> page-reorderable;
@@ -16589,6 +16621,8 @@ export component AppWindow inherits Window {
                         shuffled => { root.shuffle-library(true); }
                         action: root.view == View.playlists ? L10n.t("Import playlist") : "";
                         acted => { root.import-open = true; }
+                        can-create: root.view == View.playlists && root.can-create-playlist;
+                        create => { root.new-playlist(); }
                         cards: root.view == View.shelf ? root.shelf-cards : root.view == View.albums ? root.albums : root.playlists;
                         sketch-shown: waiting.sketch;
                         answer: waiting.answer;
@@ -16808,6 +16842,8 @@ export component AppWindow inherits Window {
                                 padding-right: root.page-gutter;
                                 padding-bottom: 24px;
                                 ListBar {
+                                    can-create: root.can-create-playlist;
+                                    create => { root.new-playlist(); }
                                     orders: root.playlist-sorts;
                                     ways: root.playlist-sort-ways;
                                     order: root.playlist-sort;
@@ -22005,6 +22041,8 @@ export component AppWindow inherits Window {
                 icon: root.picker-naming ? NoGlyph.glyph : Icons.search;
                 placeholder: root.picker-naming ? L10n.t("Playlist name") : L10n.t("Search");
                 text <=> root.picker-query;
+                // Opened at the name, from New playlist.
+                init => { if root.picker-naming { self.take-focus(); } }
                 accepted => {
                     if root.picker-naming && root.typed-name != "" { root.add-to-new-playlist(root.typed-name); }
                 }
