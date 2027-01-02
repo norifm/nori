@@ -1,14 +1,15 @@
 <script lang="ts">
   // A page with nothing to list, as the desktop's: its glyph in a disc, what it says and a line under, in the
-  // middle of the room the page leaves. `find`: what its field looks for, when nothing has it.
+  // middle of the room the page leaves. `find`: what its field looks for, when nothing has it. `hero`: under a
+  // page's head, which takes most of a phone's window, it follows right after, small enough to be seen there.
   import { W } from "../words";
   import Icon from "./Icon.svelte";
 
-  let { icon, title, line = "", find = "" }: { icon: string; title: string; line?: string; find?: string } = $props();
+  let { icon, title, line = "", find = "", hero = false }: { icon: string; title: string; line?: string; find?: string; hero?: boolean } = $props();
   const looked = $derived(find.trim());
 </script>
 
-<div class="empty note">
+<div class="empty note" class:hero>
   <Icon name={looked ? "search" : icon} />
   <h2>{looked ? W.nothingMatchesValues : title}</h2>
   {#if looked || line}<p>{looked ? W.nothingHas(looked) : line}</p>{/if}
@@ -34,6 +35,22 @@
     font: 700 22px/30px var(--display);
     color: var(--ink);
     overflow-wrap: anywhere;
+  }
+  @media (max-width: 719px) {
+    .hero {
+      min-height: 0;
+    }
+    .hero :global(.icon) {
+      width: 24px;
+      height: 24px;
+      padding: 14px;
+      margin-bottom: 10px;
+    }
+  }
+  @media (max-width: 719px) and (max-height: 640px) {
+    .hero :global(.icon) {
+      display: none;
+    }
   }
   p {
     max-width: 60ch;

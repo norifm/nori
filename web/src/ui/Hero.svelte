@@ -1,7 +1,8 @@
 <script lang="ts">
   // An album's, playlist's or artist's head: the cover, the title, who, what the list holds ("2026 · 4 songs ·
   // 8:00 · MP3 128 kbps"), Play and Shuffle (dimmed until the songs are read, and on a list with none,
-  // `playable`; Play is Pause while the queue `page` started sounds), and the page's own buttons (the seal, what the core offers for its songs, a menu). A right
+  // `playable`; only on one with none where the page says it is still `reading`, and no Pause on one known to be
+  // `empty`; Play is Pause while the queue `page` started sounds), and the page's own buttons (the seal, what the core offers for its songs, a menu). A right
   // click on the cover or the title opens the menu of the page's `item` (its `itemMark`). The page and the
   // chrome wear the season's paper dyed with the cover except in Midnight. `mosaic`: covers drawn as a mix's in
   // the cover's place; `collection`: a page with no picture of its own (a genre's, a decade's); `pending` while that page
@@ -31,13 +32,15 @@
     page,
     onplay,
     playable = true,
+    reading = false,
+    empty = false,
     seal,
     actions,
     item,
     record,
     collection = false,
     pending = false,
-  }: { cover?: string; standIn?: string; mosaic?: string[]; title: string; round?: boolean; fallback?: string; by?: Snippet; note?: string | null; label?: string; page?: PlayedPage; onplay: (shuffle: boolean) => void; playable?: boolean; seal?: Snippet; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string; collection?: boolean; pending?: boolean } = $props();
+  }: { cover?: string; standIn?: string; mosaic?: string[]; title: string; round?: boolean; fallback?: string; by?: Snippet; note?: string | null; label?: string; page?: PlayedPage; onplay: (shuffle: boolean) => void; playable?: boolean; reading?: boolean; empty?: boolean; seal?: Snippet; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string; collection?: boolean; pending?: boolean } = $props();
 
   // The share's own picture can fail independently of its songs' pictures.
   let missed = $state.raw<{ src: string; at: number }>();
@@ -49,10 +52,12 @@
   // The cover's colors, lent to the page and the chrome while it is open; the season's until they come. The
   // page of one `record` (its id) keeps those of the first cover it had.
   lendCover(() => picture, () => picture === cover ? record : undefined);
-  const play = pagePlay(() => page);
+  // A page with nothing in it does not stand for the queue it once started.
+  const play = pagePlay(() => (empty ? undefined : page));
+  const playlist = $derived(page?.kind === "Playlist");
 </script>
 
-<div class="hero" class:collection class:circle={round} class:pending class:illustrated={!ui.wide && (collection || !!(record && cover))}>
+<div class="hero" class:collection class:circle={round} class:pending class:bare={playlist && !picture && !mosaic} class:vacant={playlist && !playable && !reading} class:illustrated={!ui.wide && (collection || !!(record && cover))}>
   <div class="art" class:soft-edge={!!record && !!cover && !ui.wide} {...item}><Cover src={picture} {mosaic} {round} radius="var(--hero-art)" {fallback} {onmiss} /></div>
   <div class="text" class:playlist={page?.kind === "Playlist"} class:described={!!note} style:--note-ms={`${motion.fadeMs}ms`}>
     <h1 {...item}>{title}</h1>
@@ -62,7 +67,7 @@
     <!-- What the list holds fades in when the page's answer brings it, and from one count to the next.
          On a phone it moves into the list head under the transport row, matching Android and iOS. -->
     {#if ui.wide && (label || pending || page?.kind === "Playlist")}<div class="label">{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label || "\u00a0"}</span>{/key}</div>{/if}
-    <div class="hero-actions">
+    <div class="hero-actions" class:reading>
       <button class="pill" disabled={!playable && !play.toggles} data-key-play onclick={() => play.press(() => onplay(false))}><Icon name={play.pausing ? "pause-solid" : "play-solid"} />{play.pausing ? W.pause : W.play}</button>
       <button class="pill quiet shuffle" disabled={!playable} data-key-shuffle aria-label={W.shuffle} data-hint onclick={() => onplay(true)}><Icon name="shuffle" /><span>{W.shuffle}</span></button>
       {#if ui.wide}
@@ -158,6 +163,9 @@
   .hero-actions .pill {
     min-width: 116px;
   }
+  .reading .pill {
+    opacity: 1;
+  }
   .grow {
     flex: 1;
   }
@@ -237,6 +245,14 @@
     .art {
       width: min(260px, 70vw);
     }
+    /* An empty playlist's note shows under its head, over the mini player, a title of two lines too: its
+       picture gives way. `--below`: what stands under the picture, the note and the dock with it. */
+    .hero {
+      --below: 520px;
+    }
+    .bare .art {
+      width: min(260px, 70vw, max(96px, 100dvh - var(--below)));
+    }
     .illustrated .art {
       --hero-art: 0px;
       position: relative;
@@ -263,6 +279,9 @@
     }
     .illustrated .art :global(.cover) {
       height: 100%;
+    }
+    .vacant.illustrated .art {
+      height: min(calc(100vw + 44px), 58dvh, max(150px, 100dvh - var(--below) + 130px));
     }
     .text {
       position: relative;
@@ -329,6 +348,12 @@
       align-items: center;
       gap: 2px;
       flex: none;
+    }
+  }
+  /* The note goes without its glyph (Empty). */
+  @media (max-width: 719px) and (max-height: 640px) {
+    .hero {
+      --below: 458px;
     }
   }
   @media (max-width: 359px) {
