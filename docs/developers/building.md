@@ -666,12 +666,12 @@ empty, and a workspace build turns on the desktop parts of nori-host that the iP
 Each worktree has its own `target/` and Gradle `build/`, so builds in two worktrees neither overwrite
 each other's binaries nor wait on one Cargo lock.
 
-The first queued build in a worktree without build output starts from the fullest build of another worktree
-(`tools/warm_target.py`). It clones that `target/` copy-on-write, on a disk that can (APFS, Btrfs, XFS), and
-Cargo builds only what differs. The two are independent afterwards and share the space of what stays the same.
+The first queued Cargo build in an empty worktree can reuse another worktree's output
+(`tools/warm_target.py`). It clones just the requested host and target profiles. For example,
+`tools/check.sh rust -p nori-player` starts with only `target/debug`. On APFS, Btrfs and XFS the
+two builds share unchanged files through copy-on-write. Cargo rebuilds what differs.
 For a queued Linux desktop build, such as `tools/with-resource.py build cargo build -p nori-desktop`,
-the wrapper selects just the requested host and target profiles. On disks without copy-on-write
-it can copy up to 3 GiB if at least 4 GiB will remain free, the dependencies match and the
+the wrapper can also copy up to 3 GiB on disks without copy-on-write if at least 4 GiB will remain free, the dependencies match and the
 other checkout has already built the desktop app. A release version bump can reuse those dependencies.
 The wrapper gives rustc stable paths for incremental builds in the repository's own
 `target/` so an edit can reuse the previous checkout's compiled functions. Code that

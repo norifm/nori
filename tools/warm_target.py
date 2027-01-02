@@ -58,22 +58,23 @@ def clone(source, copy, *, allow_copy=False):
         subprocess.run(["cp", "-a", f"--reflink={mode}", str(source), str(copy)], check=True, capture_output=True)
 
 
-def desktop_profiles(command):
-    """Only a full Linux desktop build merits copying files on disks without reflinks."""
-    if sys.platform != "linux" or not command:
-        return ()
+def build_profiles(command):
+    """Select Cargo output directories and whether Linux may make a physical copy."""
     args = list(command)
     if "--" in args:
         args = args[:args.index("--")]
     if "--target-dir" in args or any(arg.startswith("--target-dir=") for arg in args):
-        return ()
+        return (), False
     if ("linux-x86_64" in args and "--native" in args and "--package-only" not in args
             and any(arg.endswith(("host-release.sh", "host-release/build.py")) for arg in args)):
-        return ("dist", "x86_64-unknown-linux-gnu/dist")
-    if not any(Path(arg).name == "cargo" for arg in args) or not ("build" in args or "run" in args):
-        return ()
-    if not any(arg in ("nori-desktop", "--package=nori-desktop", "-pnori-desktop") for arg in args):
-        return ()
+        return ("dist", "x86_64-unknown-linux-gnu/dist"), sys.platform == "linux"
+    if not any(Path(arg).name == "cargo" for arg in args):
+        # The local check and UI scripts invoke Cargo with its default profile.
+        if any(arg.endswith(("check-changed.py", "ui-dump.sh")) for arg in args):
+            return ("debug",), False
+        return (), False
+    if not any(arg in ("build", "check", "clippy", "run", "test", "nextest", "bench") for arg in args):
+        return (), False
 
     def option(flag, default):
         for arg, value in zip(args, args[1:] + [""]):
@@ -83,9 +84,15 @@ def desktop_profiles(command):
                 return arg[len(flag) + 1:]
         return default
 
-    profile = option("--profile", "release" if "--release" in args or "-r" in args else "debug")
+    # nextest's --profile selects test settings, independent of the Cargo build.
+    flag = "--cargo-profile" if "nextest" in args else "--profile"
+    profile = option(flag, "release" if "--release" in args or "-r" in args or "bench" in args else "debug")
+    profile = {"dev": "debug", "test": "debug", "bench": "release"}.get(profile, profile)
     target = option("--target", os.environ.get("CARGO_BUILD_TARGET", ""))
-    return (profile, f"{target}/{profile}") if target else (profile,)
+    wanted = (profile, f"{target}/{profile}") if target else (profile,)
+    desktop = (sys.platform == "linux" and ("build" in args or "run" in args) and "nextest" not in args
+               and any(arg in ("nori-desktop", "--package=nori-desktop", "-pnori-desktop") for arg in args))
+    return wanted, desktop
 
 
 def match_times(root, other):
@@ -235,7 +242,9 @@ def warm(root, command=()):
             subprocess.run(["rm", "-rf", str(left)], check=False)
     if "CARGO_TARGET_DIR" in os.environ or profiles(target):
         return None
-    wanted = desktop_profiles(command)
+    wanted, desktop = build_profiles(command)
+    if command and not wanted:
+        return None
     ours = lock_file(root)
     candidates = []
     for path in worktrees(root):
@@ -246,7 +255,7 @@ def warm(root, command=()):
         builds = profiles(source)
         if wanted:
             builds = [p for p in builds if str(p.relative_to(source)) in wanted]
-            if not any(str(p.relative_to(source)) == wanted[-1] and (p / "nori-desktop").is_file() for p in builds):
+            if desktop and not any(str(p.relative_to(source)) == wanted[-1] and (p / "nori-desktop").is_file() for p in builds):
                 continue
         count = sum(1 for profile in builds for _ in profile_units(profile))
         if count:
@@ -259,7 +268,7 @@ def warm(root, command=()):
             # A dist build takes about 2 GiB. Never duplicate a large history of
             # debug builds or spend the last few GiB of free space on a copy.
             allow_copy = False
-            if wanted and ours and same_lock:
+            if desktop and ours and same_lock:
                 total = sum(size(p) for p in builds)
                 allow_copy = total <= 3 * 1024**3 and shutil.disk_usage(root).free >= total + 4 * 1024**3
             fresh = target / f".warming-{os.getpid()}"
@@ -279,7 +288,7 @@ def warm(root, command=()):
                     return other
             except subprocess.CalledProcessError:
                 # Another worktree may have a smaller profile that fits on ext4.
-                if not wanted or allow_copy:
+                if not desktop or allow_copy:
                     raise
             finally:
                 subprocess.run(["rm", "-rf", str(fresh)], check=False)

@@ -57,6 +57,23 @@ class LinuxDesktop(unittest.TestCase):
         self.assertEqual(moved.read_text(), "desktop")
         self.assertFalse(moved.samefile(self.binary))
 
+    def test_a_local_test_clones_only_debug_and_never_physically_copies(self):
+        def clone(source, target, *, allow_copy):
+            self.assertFalse(allow_copy)
+            self.assertEqual(source, self.source / "target/debug")
+            shutil.copytree(source, target)
+
+        with patch.object(warm_target.sys, "platform", "darwin"), patch.object(warm_target, "clone", clone):
+            for command in ["cargo tree", "cargo test --target-dir elsewhere", "bash unrelated.sh"]:
+                self.assertIsNone(warm_target.warm(self.new, command.split()))
+            command = "cargo nextest run --profile ci -p nori-player".split()
+            self.assertEqual(warm_target.warm(self.new, command), self.source)
+            self.assertEqual([p.name for p in (self.new / "target").iterdir()], ["debug"])
+
+    def test_cross_build_clones_only_the_matching_host_and_target(self):
+        command = "cargo build --target aarch64-apple-ios-sim --profile dev -p nori-ios".split()
+        self.assertEqual(warm_target.build_profiles(command), (("debug", "aarch64-apple-ios-sim/debug"), False))
+
     def test_physical_copies_are_bounded(self):
         with (patch.object(warm_target, "clone") as clone, patch.object(warm_target, "size") as size,
               patch.object(warm_target, "move_paths", return_value=False), patch.object(shutil, "disk_usage") as disk):
