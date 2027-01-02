@@ -1304,6 +1304,64 @@ component ArtistLine inherits HorizontalLayout {
     }
 }
 
+// A song's artists and its album on one line, each a link. Where both don't fit, the album keeps at least two
+// fifths of the line, so neither is cut down to its dots and the mark between them never stands alone.
+component CreditLine inherits Rectangle {
+    in property <string> artist;
+    in property <string> artist-id;
+    in property <Credits> credits;
+    in property <string> album;
+    in property <string> album-id;
+    in property <string> art;
+    // The source the song comes from; empty for the profile's own.
+    in property <string> source;
+    in property <string> between;
+    in property <brush> ink;
+    in property <brush> album-ink: root.ink;
+    in property <length> font-size: 13px;
+    property <bool> parted: root.artist != "" && root.album != "";
+    property <length> room: max(0px, root.width - mark.width);
+    property <length> artist-w: min(names.preferred-width, max(root.room * 0.6, root.room - title.preferred-width));
+    min-width: 0px;
+    preferred-width: names.preferred-width + (root.parted ? mark.preferred-width : 0px) + (root.album == "" ? 0px : title.preferred-width);
+    height: names.preferred-height;
+    names := ArtistLine {
+        x: 0;
+        width: root.album == "" ? min(self.preferred-width, root.width) : root.artist-w;
+        height: 100%;
+        text: root.artist;
+        artist: root.artist-id;
+        source: root.source;
+        credits: root.credits;
+        color: root.ink;
+        font-size: root.font-size;
+    }
+    mark := Text {
+        x: names.width;
+        width: root.parted ? self.preferred-width : 0px;
+        height: 100%;
+        visible: root.parted;
+        text: root.between;
+        color: root.album-ink;
+        font-size: root.font-size;
+        vertical-alignment: center;
+    }
+    title := Link {
+        x: mark.x + mark.width;
+        width: min(self.preferred-width, max(0px, root.width - self.x));
+        height: 100%;
+        visible: root.album != "";
+        text: root.album;
+        album: root.album-id;
+        art: root.art;
+        source: root.source;
+        color: root.album-ink;
+        font-size: root.font-size;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
 // The glyph of something drawn without one.
 global NoGlyph {
     out property <Glyph> glyph;
@@ -7155,34 +7213,17 @@ component PlayerControls inherits Rectangle {
                         }
                     }
                 }
-                if root.jam == "": HorizontalLayout {
-                    alignment: start;
-                    ArtistLine {
-                        max-width: self.preferred-width;
-                        // The artists before the album, which elides first.
-                        horizontal-stretch: 0;
-                        text: root.now-artist;
-                        artist: root.now-artist-id;
-                        source: root.now-source;
-                        credits: root.now-credits;
-                        color: Theme.dim;
-                        font-size: 12px;
-                    }
-                    if root.now-album != "": Text {
-                        text: " · ";
-                        color: Theme.dim;
-                        font-size: 12px;
-                    }
-                    if root.now-album != "": Link {
-                        horizontal-stretch: 1;
-                        text: root.now-album;
-                        album: root.now-album-id;
-                        art: root.now-art;
-                        source: root.now-source;
-                        color: Theme.dim;
-                        font-size: 12px;
-                        overflow: elide;
-                    }
+                if root.jam == "": CreditLine {
+                    artist: root.now-artist;
+                    artist-id: root.now-artist-id;
+                    credits: root.now-credits;
+                    album: root.now-album;
+                    album-id: root.now-album-id;
+                    art: root.now-art;
+                    source: root.now-source;
+                    between: " · ";
+                    ink: Theme.dim;
+                    font-size: 12px;
                 }
             }
         }
@@ -8603,34 +8644,17 @@ component QueueSong inherits HorizontalLayout {
             font-weight: root.song.playing ? 600 : 400;
             overflow: elide;
         }
-        HorizontalLayout {
-            alignment: start;
-            ArtistLine {
-                max-width: self.preferred-width;
-                // The artists before the album, which elides first.
-                horizontal-stretch: 0;
-                text: root.song.artist;
-                artist: root.song.artist-id;
-                source: root.song.source;
-                credits: root.song.credits;
-                color: Theme.dim;
-                font-size: 12px;
-            }
-            if root.song.album != "": Text {
-                text: " — ";
-                color: Theme.dim;
-                font-size: 12px;
-            }
-            if root.song.album != "": Link {
-                horizontal-stretch: 1;
-                text: root.song.album;
-                album: root.song.album-id;
-                art: root.song.art;
-                source: root.song.source;
-                color: Theme.dim;
-                font-size: 12px;
-                overflow: elide;
-            }
+        CreditLine {
+            artist: root.song.artist;
+            artist-id: root.song.artist-id;
+            credits: root.song.credits;
+            album: root.song.album;
+            album-id: root.song.album-id;
+            art: root.song.art;
+            source: root.song.source;
+            between: " — ";
+            ink: Theme.dim;
+            font-size: 12px;
         }
     }
     // Who asked for it in the jam.
@@ -18505,6 +18529,9 @@ export component AppWindow inherits Window {
                                                 font-weight: 700;
                                                 letter-spacing: -0.5px;
                                                 wrap: word-wrap;
+                                                // A longer name would push Play and the songs down the page.
+                                                max-lines: 3;
+                                                overflow: elide;
                                                 RightPress {
                                                     menu(x, y) => { Go.card-menu(root.page-card, head-art.source, x, y); }
                                                 }
@@ -20242,34 +20269,18 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        HorizontalLayout {
-                            alignment: start;
-                            ArtistLine {
-                                max-width: self.preferred-width;
-                                // The artists before the album, which elides first.
-                                horizontal-stretch: 0;
-                                text: root.now-artist;
-                                artist: root.now-artist-id;
-                                source: root.now-source;
-                                credits: root.now-credits;
-                                color: Theme.text.with-alpha(0.6);
-                                font-size: 15px;
-                            }
-                            if root.now-album != "": Text {
-                                text: " — ";
-                                color: Theme.text.with-alpha(0.45);
-                                font-size: 15px;
-                            }
-                            if root.now-album != "": Link {
-                                horizontal-stretch: 1;
-                                text: root.now-album;
-                                album: root.now-album-id;
-                                art: root.now-art;
-                                source: root.now-source;
-                                color: Theme.text.with-alpha(0.45);
-                                font-size: 15px;
-                                overflow: elide;
-                            }
+                        CreditLine {
+                            artist: root.now-artist;
+                            artist-id: root.now-artist-id;
+                            credits: root.now-credits;
+                            album: root.now-album;
+                            album-id: root.now-album-id;
+                            art: root.now-art;
+                            source: root.now-source;
+                            between: " — ";
+                            ink: Theme.text.with-alpha(0.6);
+                            album-ink: Theme.text.with-alpha(0.45);
+                            font-size: 15px;
                         }
                         if root.playing-on != "": HorizontalLayout {
                             padding-top: 6px;

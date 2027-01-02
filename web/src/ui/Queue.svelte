@@ -289,10 +289,10 @@
             {:else}
               <span class="title clip">{q.title ?? q.id ?? ""}</span>
             {/if}
-            <!-- The artists, then the album, which is cut first; each opens its page. -->
+            <!-- The artists, then the album with the dash before it; each opens its page. -->
             <span class="sub">
               {#if q.artistId}<a class="artist clip" data-still href={itemHref("artist", q.artistId, { source: q.source })}>{q.artist ?? ""}</a>{:else}<span class="artist clip">{q.artist ?? ""}</span>{/if}
-              {#if q.album}<span class="dash">&nbsp;—&nbsp;</span>{#if q.albumId}<a class="album clip" data-still href={itemHref("album", q.albumId, { source: q.source })}>{q.album}</a>{:else}<span class="album clip">{q.album}</span>{/if}{/if}
+              {#if q.album || q.albumId}<span class="album">{#if q.artist}<span class="dash">&nbsp;—&nbsp;</span>{/if}{#if q.albumId}<a class="clip" data-still href={itemHref("album", q.albumId, { source: q.source })}>{q.album || W.single}</a>{:else}<span class="clip">{q.album}</span>{/if}</span>{/if}
             </span>
           </span>
           <!-- Who asked for it in the jam. -->
@@ -609,10 +609,18 @@
     color: var(--ink2);
   }
   .sub .artist {
-    flex: 0 1 auto;
+    flex: none;
+    max-width: 100%;
   }
+  /* A long artist leaves the album room to say something. */
+  .sub .artist:not(:last-child) {
+    max-width: 60%;
+  }
+  /* The dash stays beside the album, whichever way its name reads. */
   .sub .album {
+    display: flex;
     flex: 1 1 0;
+    min-width: 0;
   }
   .dash {
     flex: none;
