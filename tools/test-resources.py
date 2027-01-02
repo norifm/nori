@@ -282,6 +282,14 @@ class Resources(unittest.TestCase):
             self.assertIn(f"--remap-path-prefix={Path.cwd()}=.", linked(
                 "nori_beat_model", "--out-dir", str(local), "-C", "strip=debuginfo"))
             self.assertNotIn("--remap", linked("nori_beat_model", "--out-dir", str(local), "-C", "debuginfo=1"))
+            generated = f"{tmp}/target/dist/build/rustversion/hash/out"
+            version = compile("rustc", "rustversion", "/usr/bin:/bin", "-C", "strip=symbols", out_dir=generated)
+            self.assertIn(f"--remap-path-prefix={generated}=.", version)
+            for crate, folder in (("nori_beat_model", "x86_64-unknown-linux-gnu/dist"), ("nori_settings_derive", "dist")):
+                flags = ("--out-dir", str(Path.cwd() / "target" / folder / "build/out"), "-C", "strip=symbols")
+                self.assertIn(f"--remap-path-prefix={Path.cwd()}=.", linked(crate, *flags))
+                self.assertNotIn("--remap", linked(crate, *flags, "-C", "debuginfo=1"))
+                self.assertNotIn("--remap", linked("nori_core", *flags))
 
             # A matching feature set AND local incremental session identify repeated edits.
             root = Path(tmp).resolve() / "two words"

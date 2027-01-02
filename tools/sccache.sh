@@ -8,13 +8,22 @@
 shared=yes
 case "${CARGO_PKG_NAME-} $* " in
   *" --remap-path-prefix"*|*" -Zremap-cwd-prefix"*|*" -C debuginfo="*|*"instrument-coverage"*) ;;
-  rustversion" "*" -C strip=debuginfo "*)
+  rustversion" "*" -C strip=debuginfo "*|rustversion" "*" -C strip=symbols "*)
     # This proc macro compiles from the registry but includes a generated file
     # from this target. Its path otherwise invalidates Slint and WebRTC.
-    if [[ ${OUT_DIR-} == /*/debug/build/* ]]; then set -- "$@" "--remap-path-prefix=$OUT_DIR=."; fi
+    if [[ ${OUT_DIR-} == /*/debug/build/* || ${OUT_DIR-} == /*/dist/build/* ]]; then
+      set -- "$@" "--remap-path-prefix=$OUT_DIR=."
+    fi
     ;;
   nori-beat-model" "*" -C strip=debuginfo "*)
     if [[ " $* " == *" --out-dir $PWD/target/"*"/debug/"* || " $* " == *" --out-dir $PWD/target/debug/"* ]]; then
+      set -- "$@" "--remap-path-prefix=$PWD=."
+    fi
+    ;;
+  nori-beat-model" "*" -C strip=symbols "*|nori-settings-derive" "*" -C strip=symbols "*)
+    # These are built afresh for every empty target. Stable source paths make
+    # their bytes identical, including the proc macro that all settings users load.
+    if [[ " $* " == *" --out-dir $PWD/target/"*"/dist/"* || " $* " == *" --out-dir $PWD/target/dist/"* ]]; then
       set -- "$@" "--remap-path-prefix=$PWD=."
     fi
     ;;

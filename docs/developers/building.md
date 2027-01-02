@@ -689,8 +689,9 @@ The worktrees share these caches:
   A workspace library's first local build can use sccache. When Cargo has built that feature
   set and rustc still has an incremental session, a local edit reuses it directly. This avoids
   caching a full copy of every dependent library on each edit. Debug builds without symbols
-  use stable paths for the version macro and model weights so that other worktrees can reuse
-  their dependents.
+  and stripped distribution builds use stable paths for the version macro and model weights.
+  Distribution builds do the same for the settings macro. A change to any of those files
+  would otherwise recompile their dependents in every checkout.
   The wrapper skips the shared cache for `nori-beat-model`. Cargo reuses the weights in
   `target/` and compiling them costs less than putting another copy in the shared cache.
 - Gradle's build cache (`~/.gradle/caches`) keeps the native library, the bindings and the Kotlin
