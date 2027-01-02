@@ -86,8 +86,8 @@
         <span class="title clip">{s.title}</span>
         {#if !s.unsealed && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
       </div>
-      <div class="line clip">
-        {#if s.artistId}<a href={itemHref("artist", s.artistId, s)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}{s.artist}{/if}{#if s.album || s.albumId}<span class="album">&nbsp;— {#if s.albumId}<a href={itemHref("album", s.albumId, s)} onclick={(e) => leave(e, "album", s.albumId!)}>{s.album || W.single}</a>{:else}{s.album}{/if}</span>{/if}
+      <div class="line">
+        {#if s.artistId}<a class="artist clip" href={itemHref("artist", s.artistId, s)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else if s.artist}<span class="artist clip">{s.artist}</span>{/if}{#if s.album || s.albumId}<span class="album">{#if s.artist}<span class="dash">&nbsp;—&nbsp;</span>{/if}{#if s.albumId}<a class="clip" href={itemHref("album", s.albumId, s)} onclick={(e) => leave(e, "album", s.albumId!)}>{s.album || W.single}</a>{:else}<span class="clip">{s.album}</span>{/if}</span>{/if}
       </div>
       <OutputButton named />
       {#if player.held}<button class="badge held" onclick={() => player.unhold()}>{W.tapToPlay}</button>{/if}
@@ -257,12 +257,31 @@
     color: var(--accent);
   }
   .line {
+    display: flex;
     font-size: 15px;
     line-height: 21px;
     color: color-mix(in srgb, var(--ink) 80%, transparent);
   }
+  .line .artist {
+    flex: none;
+    max-width: 100%;
+    font: inherit;
+    color: inherit;
+  }
+  /* A long artist leaves the album room to say something. */
+  .line .artist:not(:last-child) {
+    max-width: 60%;
+  }
   .album {
     color: var(--ink2);
+  }
+  /* The dash stays beside the album, whichever way its name reads. */
+  .line .album {
+    display: flex;
+    min-width: 0;
+  }
+  .dash {
+    flex: none;
   }
   .names a:hover,
   .line a:hover {
