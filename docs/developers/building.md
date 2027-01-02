@@ -647,9 +647,10 @@ Heavy commands go through one machine-wide queue, which worktrees and agents sha
 | `tools/check.sh bazel <command> [...]` | A Bazel command |
 | `python3 tools/with-resource.py build <command>` | Any other command |
 
-The first build gets all but four cores, through a job server that Cargo and rustc share. A build of another
-worktree can run beside it on those four, at a low priority, on a machine with at least ten cores and 8 GB of
-free memory. Every other build waits its turn.
+Cargo and rustc share one job server across worktrees. On a machine with at least ten cores and 8 GB of
+free memory, a second worktree can build at a lower priority. Either build can use the cores the other
+leaves idle. Nextest runs test programs separately, so it still reserves four threads for the second
+worktree. Every other build waits its turn.
 On a nightly toolchain, the `rust`, `changed`, `clippy` and `rust-doc` commands resolve features for the
 whole workspace, whatever crates you name. Plain `cargo test -p <crate>` resolves that crate's features
 alone, so switching between the two compiles the dependencies twice: 172 of them for nori-core, 206 for nori-cli.
@@ -719,8 +720,9 @@ reuse the compiled UI and link the new values into the app. A structural edit st
 compiles the UI. Release, live preview and CI builds keep the values in Slint's code.
 The compiler can use over 10 GiB, so two worktrees take turns
 compiling it. In local development builds without debug information, `tools/sccache.sh`
-shortens the generated UI's symbol names to hashes. For readable names in UI backtraces, build
-with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`. CI keeps the full names because their repeated
+shortens symbol names in the generated UI and unoptimized third-party libraries to hashes. Nori's
+handwritten code keeps its names. For full backtraces, build with
+`CARGO_PROFILE_DEV_DEBUG=line-tables-only`. CI keeps the full names because their repeated
 prefixes compress well in its shared archive.
 
 The wrapper enables parallel type checking for the UI and selected large development builds.

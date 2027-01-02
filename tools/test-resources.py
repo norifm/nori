@@ -97,7 +97,7 @@ class Resources(unittest.TestCase):
         show = [sys.executable, "-c", "import os; print(os.environ.get('CARGO_MAKEFLAGS'))"]
         self.assertEqual(self.budget(show, CARGO_BUILD_JOBS="4").stdout.strip(), "None")
 
-    def builds(self, memory, *, registrations=None):
+    def builds(self, memory, *, registrations=None, command=None):
         """Start builds of worktrees by name, on a large machine where a second build needs `memory` free."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -126,7 +126,7 @@ class Resources(unittest.TestCase):
                     "def share(root):\n"
                     "    with open(os.environ['REGISTRATIONS'], 'a') as log:\n"
                     "        print(root.name, file=log)\n")
-            child = subprocess.Popen([sys.executable, script, "build", sys.executable, "-c", show], env=env, text=True,
+            child = subprocess.Popen([sys.executable, script, "build", sys.executable, "-c", command or show], env=env, text=True,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.children.append(child)
             return child
@@ -154,7 +154,32 @@ class Resources(unittest.TestCase):
         self.assertEqual(self.read(child, waiting=True), "waiting for nori resource: build")
         self.assertFalse(select.select([child.stdout], [], [], 2.5)[0], "ran beside the others")
 
-    def test_a_second_worktree_builds_on_the_spare_cores(self):
+    @unittest.skipUnless(hasattr(os, "mkfifo") and (os.cpu_count() or 1) >= 3, "needs a shared token")
+    def test_a_second_build_can_take_over_the_first_builds_cores(self):
+        start = self.builds(memory=0, command="""
+import os, sys
+path = os.environ["CARGO_MAKEFLAGS"].split("fifo:")[1]
+pipe = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+try:
+    tokens = os.read(pipe, os.cpu_count())
+except BlockingIOError:
+    tokens = b""
+print(len(tokens), flush=True)
+sys.stdin.readline()
+if tokens:
+    os.write(pipe, tokens)
+else:
+    print(len(os.read(pipe, os.cpu_count())), flush=True)
+""")
+        first = start("one")
+        tokens = os.cpu_count() - 2
+        self.assertEqual(self.read(first), str(tokens))
+        second = start("two")
+        self.assertEqual(self.read(second), "0")
+        first.communicate("\n", timeout=5)
+        self.assertEqual(second.communicate("\n", timeout=5)[0].strip(), str(tokens))
+
+    def test_a_second_worktree_builds_at_lower_priority(self):
         start = self.builds(memory=0)
         nice = os.getpriority(os.PRIO_PROCESS, 0)
         limit = 20 if sys.platform == "darwin" else 19
@@ -322,6 +347,15 @@ class Resources(unittest.TestCase):
             self.assertNotIn("hashed", ci)
             self.assertNotIn("hashed", linked("nori_desktop_ui", "-C", "opt-level=3", "-C", "strip=debuginfo"))
             self.assertNotIn("hashed", linked("nori_desktop_ui", "-C", "debuginfo=1"))
+
+            lib = ("--crate-type", "lib", "--emit=dep-info,metadata,link", "--out-dir", "target/debug/deps",
+                   "-C", "strip=debuginfo")
+            self.assertIn("symbol-mangling-version=hashed", compile("rustc", "serde", "/usr/bin:/bin", *lib))
+            self.assertNotIn("hashed", compile("rustc", "nori_model", "/usr/bin:/bin", *lib))
+            self.assertNotIn("hashed", compile("rustc", "serde", "/usr/bin:/bin", *lib, ci="true"))
+            for flag in ("-Cdebuginfo=1", "-Copt-level=2", "-Cinstrument-coverage", "-Csymbol-mangling-version=v0"):
+                self.assertNotIn("hashed", compile("rustc", "serde", "/usr/bin:/bin", *lib, flag))
+            self.assertNotIn("hashed", compile("rustc", "serde", "/usr/bin:/bin", *lib[:4], "target/dist/deps", *lib[5:]))
 
             # A Mac's linker leaves out the debug information that rustc would strip in a second pass.
             strip = "-C strip=none -C link-arg=-Wl,-S"

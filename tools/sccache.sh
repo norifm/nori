@@ -111,6 +111,17 @@ case " $* " in
       *" -C opt-level=2 "*) set -- "$@" -C lto=off ;;
     esac
     ;;
+  *" --crate-type lib "*--emit=*link*" --out-dir "*/debug/*)
+    # Generic dependency symbols take space in both the archives and the
+    # linked app. Keep Nori's names and honor explicit debugging options.
+    case "${CI-}:${CARGO_PKG_NAME-} $* " in
+      true:*|*:nori-*|*"opt-level="*|*"debuginfo="*|*"instrument-coverage"*|*"symbol-mangling-version"*) ;;
+      *" -C strip=debuginfo "*)
+        export RUSTC_BOOTSTRAP=1
+        set -- "$@" -Zunstable-options -Csymbol-mangling-version=hashed
+        ;;
+    esac
+    ;;
 esac
 # Cargo sets this for the crates its command line names, and sccache would keep a copy for each selection
 # that builds a crate. Only Clippy reads it.
