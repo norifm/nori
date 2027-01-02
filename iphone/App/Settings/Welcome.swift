@@ -342,7 +342,7 @@ struct SetupPages: View {
         }
         .background(look.paper.ignoresSafeArea())
         .wearing(look)
-        .sheet(isPresented: $pairing) { NavigationStack { PairPage(link: "") } }
+        .sheet(isPresented: $pairing) { NavigationStack { PairPage(link: "") }.modifier(SheetToast()) }
         .onAppear {
             steps = (takenValue(nori_ios_setup()) as? [[String: Any]] ?? []).map { Step(name: $0["step"] as? String ?? "", answers: $0["answers"] as? [String] ?? [], settings: $0["settings"] as? [String] ?? []) }
             if steps.isEmpty { dismiss() }

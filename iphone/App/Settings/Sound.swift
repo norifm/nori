@@ -670,8 +670,7 @@ struct HeadphonePresets: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    Capsule().fill(look.line).frame(width: 36, height: 4).padding(.vertical, 10).frame(maxWidth: .infinity)
-                    Text(Say.headphonePresets).type(19, .semibold, most: 28).tracking(-0.2).foregroundStyle(look.text).padding(.horizontal, Space.gutter).padding(.top, 2).padding(.bottom, 10).accessibilityAddTraits(.isHeader)
+                    Text(Say.headphonePresets).type(19, .semibold, most: 28).tracking(-0.2).foregroundStyle(look.text).padding(.horizontal, Space.gutter).padding(.top, 12).padding(.bottom, 10).accessibilityAddTraits(.isHeader)
                     HStack(spacing: 0) {
                         Field(hint: Say.autoeqSearch(count), text: $query, glyph: Iconoir.search)
                         if busy { ProgressView().frame(width: 48, height: 48) } else { GlyphButton(glyph: Iconoir.refresh, label: L("Refresh list"), size: 22, side: 48, action: update) }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.add
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsets
@@ -40,16 +41,19 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,11 +67,22 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -120,6 +135,26 @@ private fun AppStatusBar() {
     }
 }
 
+// A sheet slides inside its own window. Anchor the notice to the window
+// instead of the sheet so it stays still during a drag.
+private object NoticePosition : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize,
+    ) = IntOffset((windowSize.width - popupContentSize.width) / 2, 0)
+}
+
+@Composable
+private fun OverlayNotice(room: MutableIntState) {
+    val data = LocalSnackbar.current?.currentSnackbarData ?: return
+    if (!LocalWindowInfo.current.isWindowFocused) return
+    DisposableEffect(room) { onDispose { room.intValue = 0 } }
+    Popup(popupPositionProvider = NoticePosition) {
+        Box(Modifier.onSizeChanged { room.intValue = it.height }.padding(top = 8.dp, start = 12.dp, end = 12.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+            key(data) { AppNotice(data, rememberChromeLook()) }
+        }
+    }
+}
+
 /**
  * How a dialog arrives: a card in the middle over a scrim, a page over the whole screen, or (Bare) a moment
  * over the whole screen that draws and moves all of itself: no scrim, it comes and goes at once.
@@ -164,6 +199,8 @@ fun <T : Any> NoriDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
     ) {
         AppStatusBar()
+        val notice = remember { mutableIntStateOf(0) }
+        OverlayNotice(notice)
         // Back on a screen that was let go of, it stands there as it was left.
         var arrived by rememberSaveable { mutableStateOf(false) }
         val shownAt = remember { Animatable(if (arrived) 1f else 0f) }
@@ -191,10 +228,11 @@ fun <T : Any> NoriDialog(
             contentAlignment = Alignment.Center,
         ) {
             val card = when (style) {
-                DialogStyle.Card -> Modifier.windowInsetsPadding(statusBarRoom.union(gestureBarRoom)).imePadding().padding(horizontal = 24.dp, vertical = 24.dp).widthIn(max = 560.dp)
+                DialogStyle.Card -> Modifier.windowInsetsPadding(statusBarRoom.add(WindowInsets(top = notice.intValue)).union(gestureBarRoom)).imePadding().padding(horizontal = 24.dp, vertical = 24.dp).widthIn(max = 560.dp)
                     // The card's own taps stay the card's.
                     .pointerInput(Unit) { detectTapGestures { } }
-                DialogStyle.Page, DialogStyle.Bare -> Modifier.fillMaxSize()
+                DialogStyle.Page -> Modifier.fillMaxSize().padding(top = with(androidx.compose.ui.platform.LocalDensity.current) { notice.intValue.toDp() })
+                DialogStyle.Bare -> Modifier.fillMaxSize()
             }
             Box(
                 card.graphicsLayer {
@@ -373,15 +411,20 @@ fun <T : Any> NoriSheet(
     MaterialTheme(colorScheme = scheme) {
         // No stretch at a scroller's edge: pulling a sheet closed moves the sheet, not its contents as well.
         CompositionLocalProvider(LocalLook provides look, LocalInSheet provides true, androidx.compose.foundation.LocalOverscrollFactory provides null) {
+            val notice = remember { mutableIntStateOf(0) }
             ModalBottomSheet(
                 onDismissRequest = { if (live) dismiss() }, sheetState = state, modifier = depth,
                 // A drag while it goes down could pull it back up with nothing to say it is still there.
                 sheetGesturesEnabled = open,
                 shape = SheetShape, containerColor = scheme.surfaceContainer, contentColor = scheme.onSurface,
                 tonalElevation = 0.dp, scrimColor = Color.Black.copy(alpha = SHEET_SCRIM),
-                dragHandle = { SheetHandle(state, scheme.outlineVariant) },
+                // Material subtracts the sheet's offset from the top inset.
+                // Only a sheet that reaches the notice needs the extra room.
+                contentWindowInsets = { BottomSheetDefaults.modalWindowInsets.add(WindowInsets(top = notice.intValue)) },
+                dragHandle = { SheetHandle(state, scheme.outlineVariant, notice.intValue) },
             ) {
                 AppStatusBar()
+                OverlayNotice(notice)
                 // On a TV the remote starts on the sheet's first control and stays among them: above them were only
                 // Material's handle and scrim, focused with nothing to show for it.
                 androidx.compose.foundation.layout.Column(Modifier.nestedScroll(remember(state) { StaysDown(state) }).sheetHoldsRemote()) {
@@ -430,8 +473,8 @@ private const val SHEET_SCRIM = 0.32f
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SheetHandle(state: androidx.compose.material3.SheetState, hair: Color) {
-    val insets = WindowInsets.safeDrawing
+private fun SheetHandle(state: androidx.compose.material3.SheetState, hair: Color, notice: Int) {
+    val insets = WindowInsets.safeDrawing.add(WindowInsets(top = notice))
     Box(
         Modifier.fillMaxWidth().drawWithCache {
             val stroke = HAIRLINE.toPx()

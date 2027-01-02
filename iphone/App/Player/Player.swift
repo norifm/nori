@@ -320,24 +320,21 @@ struct PlaybackSheet<Content: View, Footer: View>: View {
     @ViewBuilder let content: Content
     @ViewBuilder let footer: Footer
     @Environment(\.dismiss) private var dismiss
-    @State private var head: CGFloat = 58
+    @State private var head: CGFloat = 44
     @State private var page: CGFloat = 320
     @State private var foot: CGFloat = 0
 
     var body: some View {
         let look = Theme.shared.look
         VStack(spacing: 0) {
-            VStack(spacing: 0) {
-                Capsule().fill(look.line).frame(width: 36, height: 4).padding(.top, 10)
-                HStack(spacing: 0) {
-                    if let back { GlyphButton(glyph: Iconoir.navArrowLeft, label: Say.setupBack, size: 21, action: back) }
-                    Text(title).type(19, .semibold, most: 28).tracking(-0.2).lineLimit(2).accessibilityAddTraits(.isHeader)
-                        .padding(.leading, back == nil ? Space.gutter - Space.tight : 0)
-                    Spacer(minLength: Space.tight)
-                    GlyphButton(glyph: Iconoir.xmark, label: Say.close, size: 20, quiet: true) { dismiss() }
-                }
-                .padding(.horizontal, Space.tight)
+            HStack(spacing: 0) {
+                if let back { GlyphButton(glyph: Iconoir.navArrowLeft, label: Say.setupBack, size: 21, action: back) }
+                Text(title).type(19, .semibold, most: 28).tracking(-0.2).lineLimit(2).accessibilityAddTraits(.isHeader)
+                    .padding(.leading, back == nil ? Space.gutter - Space.tight : 0)
+                Spacer(minLength: Space.tight)
+                GlyphButton(glyph: Iconoir.xmark, label: Say.close, size: 20, quiet: true) { dismiss() }
             }
+            .padding(.horizontal, Space.tight)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { head = $0 }
             ScrollView {
                 VStack(spacing: 0) { content }.frame(maxWidth: .infinity)
@@ -350,9 +347,8 @@ struct PlaybackSheet<Content: View, Footer: View>: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { foot = $0 }
         }
         .padding(.bottom, Space.tight)
-        .sheetHeight(head + page + foot + Space.tight)
         .presentationDragIndicator(.hidden)
-        .sheetDepth()
+        .sheetDepth(height: head + page + foot + Space.tight)
         .presentationCornerRadius(Radius.sheet)
         .presentationBackground(look.raised)
         .environment(\.inSheet, true)
