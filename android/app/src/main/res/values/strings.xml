@@ -55,6 +55,7 @@
     <string name="settings_beat_model_cost">Uses more battery while songs are measured</string>
     <string name="settings_keep_albums">Keep albums gapless</string>
     <string name="settings_skip_explicit">Skip explicit songs</string>
+    <string name="settings_offer_previous_queue">Offer to restore previous queue</string>
     <string name="queue_autoplay">Autoplay</string>
     <string name="settings_auto_fill">When the queue ends</string>
     <string name="settings_auto_fill_stop">Stop</string>

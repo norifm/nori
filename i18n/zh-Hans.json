@@ -1652,6 +1652,7 @@
     "Off · switch it on to hear the bands": "关闭 · 开启后才能听到频段效果",
     "Off, the terminal selects text": "关闭，终端可选择文本",
     "Off: nori stopped while it ran": "已关闭：nori 在其运行时停止",
+    "Offer to restore previous queue": "提示恢复上一个播放队列",
     "Offered": "推荐",
     "Offers %1$s": "支持 %1$s",
     "Offers a matching AutoEQ curve when one is known": "已知匹配的 AutoEQ 曲线时提示使用",

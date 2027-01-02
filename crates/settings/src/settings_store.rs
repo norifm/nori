@@ -29,6 +29,8 @@ pub const SOUND: u32 = 8;
 pub const PLAYER: u32 = 16;
 /// The stream cache's size limit, applied at once.
 pub const CACHE_LIMIT: u32 = 32;
+/// Whether a replaced queue is offered back (`Core::previous_offer_changed`).
+pub const PREVIOUS_OFFER: u32 = 64;
 
 /// `app_kv` key for the sound from before a bound device took over.
 pub const LOOSE_SOUND: &str = "looseSound";
@@ -1798,6 +1800,7 @@ mod tests {
             (StoredPrefs { auto_mix: crate::settings::AutoMixMode::Dj, ..a.clone() }, APPLY_AUDIO | REPLAN),
             (StoredPrefs { hi_res: !a.hi_res, ..a.clone() }, PLAYER),
             (StoredPrefs { cache_mb: 4096, ..a.clone() }, CACHE_LIMIT),
+            (StoredPrefs { offer_previous_queue: false, ..a.clone() }, PREVIOUS_OFFER),
         ];
         for (b, want) in cases {
             assert_eq!(effects(&a, &b), want, "{b:?}");

@@ -800,6 +800,7 @@
 "Off until nori starts again" = "在 nori 下次啟動前關閉";
 "Off while Find missing lyrics online is off." = "「線上尋找缺少的歌詞」關閉時無法使用。";
 "Off: nori stopped while it ran" = "已關閉：nori 在其執行時停止";
+"Offer to restore previous queue" = "提示還原上一個播放佇列";
 "Offers a matching AutoEQ curve when one is known" = "已知相符的 AutoEQ 曲線時提示使用";
 "Offline" = "離線";
 "Offline index: %@" = "離線索引：%@";

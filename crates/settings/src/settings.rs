@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use crate::codec::{clamped, on, stored, within, Choice, Custom, Flags, Preamp, Quality, Raw, Record, Row, FLAG, FLOAT, K, PICK, PICK_NEAREST, TEXT};
 use crate::lyrics_sources::{self, LyricsService};
 use crate::proxy::{ProxyLogin, SavedProxy};
-use crate::settings_store::{APPLY_AUDIO, APPLY_GAIN, CACHE_LIMIT, PLAYER, REPLAN, SOUND};
+use crate::settings_store::{APPLY_AUDIO, APPLY_GAIN, CACHE_LIMIT, PLAYER, PREVIOUS_OFFER, REPLAN, SOUND};
 
 /// One stored value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1057,6 +1057,9 @@ pub struct StoredPrefs {
     // The queue.
     #[setting("skipExplicit", FLAG, default = false, show = switch)]
     pub skip_explicit: bool,
+    /// A queue with songs added by hand can be taken back after something else replaced it here.
+    #[setting("offerPreviousQueue", FLAG, default = true, show = switch, effect = PREVIOUS_OFFER)]
+    pub offer_previous_queue: bool,
     /// Stored as a switch and a kind before ([`load`]).
     #[setting("autoFill", PICK, default = Some(AutoFillKind::Songs), show = K::Choice(<Option<AutoFillKind> as Choice>::NAMES))]
     pub auto_fill: Option<AutoFillKind>,
@@ -1271,7 +1274,7 @@ pub struct StoredPrefs {
     pub share_in_nori: bool,
     /// Every plugin off, each one's own switch kept: nothing is laid over the settings and no plugin is
     /// called, to tell a nori bug from a plugin's. Any value a plugin overrides may change.
-    #[setting("pluginsOff", FLAG, default = false, show = switch, effect = APPLY_AUDIO | APPLY_GAIN | REPLAN | SOUND | PLAYER | CACHE_LIMIT)]
+    #[setting("pluginsOff", FLAG, default = false, show = switch, effect = APPLY_AUDIO | APPLY_GAIN | REPLAN | SOUND | PLAYER | CACHE_LIMIT | PREVIOUS_OFFER)]
     pub plugins_off: bool,
     /// The home page's rows, in order; unlisted rows are hidden.
     #[setting("homeRows", HOME_ROWS, default = HomeRow::FRESH.to_vec(), hidden)]

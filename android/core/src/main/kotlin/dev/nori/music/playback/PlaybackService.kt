@@ -366,6 +366,7 @@ class PlaybackService : MediaLibraryService() {
                     if (e and 2 != 0) player.gainChanged()
                     // The player hands the planner the output's say itself, and asks again.
                     if (e and 4 != 0) player.replan()
+                    if (e and 64 != 0) controls.previousOfferChanged()
                 }
             }
         }
@@ -1109,21 +1110,23 @@ class PlaybackService : MediaLibraryService() {
             claim()
             val hands = mediaItems.map { it.queuedAs() ?: Hand.NO }
             if (wrappedPlayer.mediaItemCount > 0) {
-                val added = mediaItems.filterIndexed { i, _ -> hands[i] == Hand.NEXT || hands[i] == Hand.LAST }
-                replacing(if (added.isEmpty()) emptyList() else added.keys(), mediaItems.getOrNull(startIndex)?.isKept() == true)
+                replacing(mediaItems.getOrNull(startIndex)?.isKept() == true) {
+                    val added = mediaItems.filterIndexed { i, _ -> hands[i] == Hand.NEXT || hands[i] == Hand.LAST }
+                    if (added.isEmpty()) emptyList() else added.keys()
+                }
             }
             install(mediaItems, startIndex, startPositionMs, hands = hands)
         }
 
         /** The queue held is about to go: one with songs added by hand can be restored, unless they are all among [handed], those of the new one. */
-        private fun replacing(handed: List<ItemKey>, continues: Boolean) {
+        private inline fun replacing(continues: Boolean, handed: () -> List<ItemKey> = { emptyList() }) {
             // The queue that comes is the newer wish.
             restoring?.cancel()
-            holder?.core?.queueReplaced(heard(), place(), handed, continues)
+            if (nori.settings.effective.value.offerPreviousQueue) holder?.core?.queueReplaced(heard(), place(), handed(), continues)
         }
 
         /** [replacing] for a queue about to be edited into another in place, its shuffle still as it was. */
-        fun replacedInPlace() { if (!player.receiving) replacing(emptyList(), continues = true) }
+        fun replacedInPlace() { if (!player.receiving) replacing(continues = true) }
 
         /** The entry [place] is in: during a mix the player is already on the next one. */
         private fun heard(): ULong? = RustPlayerJni.heardEntry(player.handle).takeIf { it >= 0 }?.toULong()
@@ -1166,10 +1169,12 @@ class PlaybackService : MediaLibraryService() {
             // The song playing here with another list around it (a tap on it from afar): it goes on.
             val goesOn = op.play && !op.shuffle && playWhenReady && playbackState == Player.STATE_READY &&
                 currentMediaItem?.key == made[at].key && kotlin.math.abs(currentPosition - op.positionMs) < GOES_ON_MS
-            replacing(op.marks?.let { m -> if (m.started) {
-                val auto = m.auto.toSet()
-                op.songs.mapIndexedNotNull { i, song -> song.key.takeUnless { i.toUInt() in auto } }
-            } else m.queued.mapNotNull { op.songs.getOrNull(it.toInt())?.key } }.orEmpty(), goesOn)
+            replacing(goesOn) {
+                op.marks?.let { m -> if (m.started) {
+                    val auto = m.auto.toSet()
+                    op.songs.mapIndexedNotNull { i, song -> song.key.takeUnless { i.toUInt() in auto } }
+                } else m.queued.mapNotNull { op.songs.getOrNull(it.toInt())?.key } }.orEmpty()
+            }
             offlineBridge?.abandon()
             if (goesOn) made[at] = made[at].kept()
             val from = if (goesOn) currentPosition else op.positionMs
@@ -1266,7 +1271,21 @@ class PlaybackService : MediaLibraryService() {
         /** Previous queue [id] is offered no more, or ([back]) offered again just after. */
         fun dismissQueue(id: Long, back: Boolean) {
             val core = holder?.core ?: return
-            if (!(if (back) core.previousPutBack(id) else core.previousDismiss(id))) return
+            val changed = if (back) core.previousPutBack(id) else core.previousDismiss(id)
+            if (changed) previousChanged()
+        }
+
+        /** Remove an active offer as soon as restore is disabled. */
+        fun previousOfferChanged() {
+            // The profile can have read its offer while the current queue is still loading.
+            val core = holder?.core ?: nori.coreNow ?: return
+            if (core.previousOfferChanged()) {
+                restoring?.cancel()
+                previousChanged()
+            }
+        }
+
+        private fun previousChanged() {
             keepQueue(dev.nori.music.ffi.queue.QueueMoment.EDITED)
             onQueueSet?.invoke()
             remoteState()

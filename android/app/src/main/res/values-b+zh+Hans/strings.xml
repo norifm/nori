@@ -40,6 +40,7 @@
     <string name="settings_beat_model_cost">分析歌曲时更耗电</string>
     <string name="settings_keep_albums">专辑无缝播放</string>
     <string name="settings_skip_explicit">跳过露骨歌曲</string>
+    <string name="settings_offer_previous_queue">提示恢复上一个播放队列</string>
     <string name="queue_autoplay">自动播放</string>
     <string name="settings_auto_fill">队列播完后</string>
     <string name="settings_auto_fill_stop">停止</string>

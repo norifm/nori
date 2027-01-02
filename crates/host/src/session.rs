@@ -21,7 +21,7 @@ use nori_core::search::{SearchSession, SearchView};
 pub use nori_core::sources::{PlaylistChange, PlaylistChanged};
 use nori_core::update::UpdateCheck;
 use nori_core::settings::{SavedServer, SettingChange, SoundError, StoredPrefs};
-use nori_core::settings_store::{APPLY_AUDIO, APPLY_GAIN, CACHE_LIMIT, PLAYER, REPLAN, SOUND};
+use nori_core::settings_store::{APPLY_AUDIO, APPLY_GAIN, CACHE_LIMIT, PLAYER, PREVIOUS_OFFER, REPLAN, SOUND};
 use nori_core::transfers::{DownloadQueued, DOWNLOADS_AT_ONCE};
 use nori_core::transport::{block_on, Exchange, FailureKind, NetError, Transport, TransportError, TransportResponse};
 use nori_tasks::Tasks;
@@ -49,7 +49,7 @@ pub enum Said {
     Reachable(Result<(), NetError>),
     /// The network is back ([`Handle::network_back`]): a page that failed to load is worth asking for again.
     NetworkBack,
-    /// The other devices or the jam changed (remote control): read them again.
+    /// Refresh the devices, jam and queue, including the previous queue on offer.
     Remote,
     /// The jam this guest is in ended (`host`: its host's name, if seen): the client leaves it as on
     /// Leave, and says so.
@@ -1357,10 +1357,21 @@ impl Handle {
     }
 
     /// Something else is about to play here: a queue with songs added by hand can be taken back
-    /// (`Core::queue_replaced_at`). `handed`: the songs added by hand in a queue another device hands over.
-    fn queue_replaced(&self, handed: &[ItemKey], continues: bool) {
+    /// (`Core::queue_replaced_at`). A handoff can already include the songs added by hand.
+    fn queue_replaced(&self, ids: &[ItemKey], marks: Option<&nori_core::QueueMarks>, continues: bool) {
+        if !self.core.session.offers_previous() {
+            return;
+        }
+        let added: Vec<_> = match marks {
+            Some(m) if m.started => {
+                let auto: std::collections::HashSet<_> = m.auto.iter().copied().collect();
+                ids.iter().enumerate().filter(|(i, _)| !auto.contains(&(*i as u32))).map(|(_, id)| id.clone()).collect()
+            }
+            Some(m) => m.queued.iter().filter_map(|&i| ids.get(i as usize).cloned()).collect(),
+            None => Vec::new(),
+        };
         let (heard, ms) = self.engine.status_with(|s| (s.index.zip(s.seq), played_ms(s)));
-        self.core.queue_replaced_at(heard, ms, handed, continues);
+        self.core.queue_replaced_at(heard, ms, &added, continues);
     }
 
     /// A new group takes a copy of this library's queue in the pairing
@@ -2295,6 +2306,15 @@ impl Handle {
     /// sound page is in sight makes the next ones heard at once ([`Parts::sound_page`]).
     pub fn apply(&self, effect: u32, prefs: &StoredPrefs) {
         self.core.with_current_output(|arrival| self.apply_for(effect, prefs, arrival));
+        if effect & PREVIOUS_OFFER != 0 && self.core.previous_offer_changed() {
+            // Leave undo for a remote queue or a local song removal intact.
+            if matches!(self.playback(), crate::player::Playback::Here) {
+                self.plays.lock().dismissed_queue = None;
+            }
+            self.keeper.later(queue_keep(QueueMoment::Edited).save_after_ms);
+            self.remotes.played(&self.engine);
+            (self.out)(Said::Remote);
+        }
     }
 
     fn apply_for(&self, effect: u32, prefs: &StoredPrefs, arrival: &OutputArrival) {
@@ -3151,15 +3171,7 @@ impl Handle {
         let goes_on = play && !shuffle && self.engine.status_with(|st| {
             st.state == State::Playing && st.id.as_ref() == Some(&ids[index]) && st.position_now().abs_diff(position_ms) < GOES_ON_MS
         });
-        let added: Vec<_> = match &marks {
-            Some(m) if m.started => {
-                let auto: std::collections::HashSet<_> = m.auto.iter().copied().collect();
-                ids.iter().enumerate().filter(|(i, _)| !auto.contains(&(*i as u32))).map(|(_, id)| id.clone()).collect()
-            }
-            Some(m) => m.queued.iter().filter_map(|&i| ids.get(i as usize).cloned()).collect(),
-            None => Vec::new(),
-        };
-        self.queue_replaced(&added, goes_on);
+        self.queue_replaced(&ids, marks.as_ref(), goes_on);
         let change = q.handed(ids, index as u32, order, shuffle, repeat, marks);
         self.engine.set_repeat(repeat);
         self.engine.queue_changed();
@@ -3229,7 +3241,7 @@ impl Handle {
         if from.as_ref().is_some_and(|o| o.kind == nori_core::OriginKind::Album) {
             nori_core::alog::crash(nori_core::alog::CrashEvent::AlbumPlaybackStarting);
         }
-        self.queue_replaced(&[], keep);
+        self.queue_replaced(&[], None, keep);
         let change = self.core.session.start_songs(songs, (!shuffle).then_some(start as u32), from);
         self.edited();
         if !keep {
@@ -4600,6 +4612,42 @@ mod tests {
         let genres = |at: &str| format!("http://{at}/rest/getGenres");
         assert_eq!((door.of(&genres("own")), group.of(&genres("own"))), (1, 0), "nd1's through its door");
         assert_eq!((door.of(&genres("other")), group.of(&genres("other"))), (0, 1), "nd2's through the group's");
+        s.close();
+    }
+
+    #[test]
+    fn the_previous_queue_is_offered_only_while_switched_on() {
+        let dir = nori_testdir::TempDir::new("host-queue-offer");
+        let (queue, profile) = saved_group(dir.path());
+        let open = Open { offline: true, ..test_open(queue.clone(), dir.path(), profile, Box::new(test_card::Card::new())) };
+        let s = Session::open_on(open, nori_engine::testing::Virtual::default()).unwrap();
+        let song = |id: &str| Song { id: id.into(), ..Default::default() };
+        let replace = || s.play_kept(vec![song("a"), song("b")], 0, false, Some(PageOrigin::new(nori_core::OriginKind::Album, "album")), true);
+        replace();
+        s.enqueue(vec![song("c")], false);
+        replace();
+        let shown = s.queue_shown(None);
+        assert_eq!(shown.previous.as_ref().map(|p| p.songs), Some(3));
+
+        // Disabling restore invalidates the dismissal undo without consuming the song removal.
+        s.remove(1);
+        s.dismiss_previous(shown.previous.unwrap().id, false);
+        s.setting("offerPreviousQueue", "false").unwrap();
+        s.undo();
+        assert_eq!(queue.snapshot().1, [ItemKey::own("a"), ItemKey::own("b")]);
+        assert!(s.queue_shown(None).previous.is_none());
+
+        s.setting("offerPreviousQueue", "true").unwrap();
+        s.enqueue(vec![song("c")], false);
+        replace();
+        let shown = s.queue_shown(None);
+        assert!(shown.previous.is_some());
+        s.setting("offerPreviousQueue", "false").unwrap();
+        assert!(s.queue_stale(Some(&shown)), "clients refresh an active offer");
+        assert!(s.queue_shown(None).previous.is_none());
+        s.enqueue(vec![song("c")], false);
+        s.replace(vec![song("a")], 0, 0, false, None, false, 0, None);
+        assert!(s.queue_shown(None).previous.is_none(), "a handoff also respects the switch");
         s.close();
     }
 

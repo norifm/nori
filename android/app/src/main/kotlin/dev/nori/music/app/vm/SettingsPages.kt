@@ -220,6 +220,7 @@ private val SETTING_WORDS: Map<String, Pair<Int, Int>> = mapOf(
     "autoMix" to (R.string.settings_automix to R.string.settings_hint_automix),
     "crossfadeKeepAlbums" to (R.string.settings_keep_albums to R.string.settings_hint_keep_albums),
     "skipExplicit" to (R.string.settings_skip_explicit to R.string.settings_hint_skip_explicit),
+    "offerPreviousQueue" to (R.string.settings_offer_previous_queue to 0),
     "autoFill" to (R.string.settings_auto_fill to R.string.settings_hint_auto_fill),
     "autoFillBasis" to (R.string.settings_auto_fill_basis to R.string.settings_hint_auto_fill_basis),
     "autoFillRemote" to (R.string.settings_auto_fill_remote to R.string.settings_hint_auto_fill_remote),

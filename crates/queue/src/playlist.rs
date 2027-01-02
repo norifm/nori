@@ -357,6 +357,11 @@ impl Session {
         self.queue.lock().kept = ends.map(|(first, last)| KeptQueue { first: first.key(), last: (songs.len() - 1, last.key()), started, exact, list, given });
     }
 
+    /// Whether to keep a queue replaced on this device for restoration.
+    pub fn offers_previous(&self) -> bool {
+        self.settings.in_effect(|p| p.offer_previous_queue)
+    }
+
     /// The play order the queue had before [`Session::replacing`], while it is still the same list.
     pub fn order_before(&self) -> Option<Option<Vec<u32>>> {
         let q = self.queue.lock();
@@ -590,6 +595,9 @@ impl Session {
     /// the play order it has now, to be restored in (`Core::queue_replaced`).
     #[cfg_attr(feature = "ffi", uniffi::method(name = "playlist_replacing"))]
     pub fn replacing(&self) {
+        if !self.offers_previous() {
+            return;
+        }
         let mut q = self.queue.lock();
         let list_rev = q.list.list_rev();
         // Another queue picked before the last one's songs came: its shuffle is set already.

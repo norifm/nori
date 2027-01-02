@@ -800,6 +800,7 @@
 "Off until nori starts again" = "Wyłączona do następnego startu nori";
 "Off while Find missing lyrics online is off." = "Wyłączone, gdy wyłączone jest szukanie tekstów online.";
 "Off: nori stopped while it ran" = "Wyłączona: nori padło podczas jej pracy";
+"Offer to restore previous queue" = "Proponuj przywrócenie poprzedniej kolejki";
 "Offers a matching AutoEQ curve when one is known" = "Proponuje pasującą krzywą AutoEQ, gdy jest znana";
 "Offline" = "Offline";
 "Offline index: %@" = "Indeks offline: %@";

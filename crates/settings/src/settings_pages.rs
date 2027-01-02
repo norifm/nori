@@ -392,7 +392,7 @@ impl Page<'_> {
             self.setting("crossfadeSec").enabled(live && !p.auto_mix.on()),
             self.setting("crossfadeKeepAlbums").enabled(live && (p.auto_mix.on() || p.crossfade_sec > 0)),
         ];
-        let mut queue = vec![self.setting("skipExplicit")];
+        let mut queue = vec![self.setting("skipExplicit"), self.setting("offerPreviousQueue")];
         if self.phone() && self.f.subsonic {
             queue.push(self.setting("queueOffer"));
         }
@@ -805,6 +805,12 @@ mod tests {
     fn sections_group_rows_by_purpose() {
         use SectionId::*;
         let s = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+
+        for client in [SettingsClient::Phone, SettingsClient::Iphone, SettingsClient::Terminal, SettingsClient::Desktop, SettingsClient::Web] {
+            let playing = layout(SettingsPage::Playing, client, &facts());
+            let (_, queue) = playing.iter().find(|(id, _)| *id == Queue).unwrap();
+            assert_eq!(queue[..2], ["skipExplicit", "offerPreviousQueue"], "{client:?}");
+        }
 
         let look = layout(SettingsPage::Look, SettingsClient::Phone, &facts());
         assert_eq!(look[2..], [
