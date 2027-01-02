@@ -2802,6 +2802,13 @@ component MixAnalysisTable inherits Rectangle {
 
 component MixPanel inherits VerticalLayout {
     in property <image> graph;
+    in property <int> song-position;
+    in property <int> mix-start;
+    in property <bool> seekable;
+    // Where a released drag asked to go, until the player is there.
+    in property <float> landing;
+    callback scrub(float);
+    callback wheel(int);
     in property <MixTrack> before;
     in property <MixTrack> after;
     in property <[MixPoint]> points;
@@ -2811,13 +2818,14 @@ component MixPanel inherits VerticalLayout {
     in property <int> duration;
     in property <int> live;
     in-out property <int> inspection: -1;
-    property <int> at: clamp(inspection < 0 ? live : inspection, 0, duration);
+    // A paused seek into the overlap has no live mix, yet stands inside it.
+    property <int> at: clamp(inspection >= 0 ? inspection : live >= 0 ? live : song-position - mix-start, 0, duration);
     property <float> position: at / max(duration, 1);
     pure function reading(track: MixTrack) -> MixValue {
         return track.readings.length == 0 ? { time: -1, gain: "" } : track.readings[round(root.position * (track.readings.length - 1))];
     }
     in-out property <bool> detail;
-    property <float> zoom: detail ? clamp(duration / 8800, 1, 10) : 1;
+    property <float> zoom: detail ? clamp(duration / 8800, 1, 10) : 0.5;
     animate zoom { duration: Motion.reduced ? 0ms : 200ms; easing: ease-in-out; }
     pure function stamp(ms: int) -> string {
         let v = round(ms / 100);
@@ -2833,7 +2841,7 @@ component MixPanel inherits VerticalLayout {
             text: L10n.t("Follow mix");
             clicked => { root.inspection = -1; }
         }
-        if root.duration > 8800: Capsule {
+        Capsule {
             text: root.detail ? L10n.t("Full mix") : L10n.t("Zoom in");
             clicked => { root.detail = !root.detail; }
         }
@@ -2848,31 +2856,59 @@ component MixPanel inherits VerticalLayout {
                 height: 184px;
                 clip: true;
                 property <length> span: self.width * root.zoom;
-                property <length> start: clamp(root.position * self.span - self.width / 2, 0px, self.span - self.width);
-                property <length> head: root.position * self.span - self.start;
+                // The center half spans the transition. Zoom keeps that clock
+                // under the cursor. Freeze the viewport throughout a drag.
+                property <bool> landing: root.landing >= 0 && root.inspection < 0;
+                property <length> start: touch.held >= 0 || self.landing ? touch.origin :
+                    root.zoom < 1 ? (self.span - self.width) / 2 : clamp(root.position * self.span - self.width / 2, 0px, self.span - self.width);
+                property <float> playback: root.live >= 0 || root.inspection >= 0 || root.song-position >= root.mix-start ? root.position :
+                    (max(0, root.song-position) / max(1, root.mix-start) - 1) / 2;
+                property <length> head: (touch.held >= 0 ? touch.held * 2 - 0.5 : self.landing ? root.landing * 2 - 0.5 : self.playback) * self.span - self.start;
                 Image {
-                    x: -plot.start;
-                    width: plot.span;
+                    x: -plot.start - plot.span / 2;
+                    width: 2 * plot.span;
                     height: plot.height;
                     source: root.graph;
                     image-fit: fill;
                 }
-                if root.live >= 0 || root.inspection >= 0: Rectangle { x: plot.head; width: plot.width - self.x; background: #00000029; }
-                if root.live >= 0 || root.inspection >= 0: Rectangle { x: plot.head - 2px; width: 4px; background: #0007; }
-                if root.live >= 0 || root.inspection >= 0: Rectangle { x: plot.head - 1px; width: 2px; background: #fff; }
+                if plot.head >= 0px: Rectangle { x: plot.head; width: plot.width - self.x; background: #00000029; }
+                if plot.head >= 0px: Rectangle { x: plot.head - 2px; width: 4px; background: #0007; }
+                if plot.head >= 0px: Rectangle { x: plot.head - 1px; width: 2px; background: #fff; }
                 for y-pos in [5px, plot.height - 5px]: Rectangle {
-                    visible: root.live >= 0 || root.inspection >= 0;
+                    visible: plot.head >= 0px;
                     x: plot.head - 4px; y: y-pos - 4px; width: 8px; height: 8px; border-radius: 4px; background: #fff;
                 }
                 for cue in root.points: Rectangle {
                     x: plot.span * cue.at / max(1, root.duration) - plot.start;
                     width: 1px; background: cue.ink.with-alpha(0.65);
                 }
-                TouchArea {
+                touch := WheelArea {
+                    accessible-role: slider;
+                    accessible-label: L10n.t("Playback");
+                    enabled: root.seekable;
+                    wheel-enabled: root.seekable;
                     mouse-cursor: pointer;
-                    clicked => { root.inspection = round((self.mouse-x + plot.start) / plot.span * root.duration); }
+                    wheel(n) => { root.wheel(n); }
+                    property <length> origin;
+                    property <float> held: -1;
+                    pure function target() -> float {
+                        return clamp(0.25 + (self.mouse-x + self.origin) / max(1px, plot.span * 2), 0, 1);
+                    }
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.cancel { self.held = -1; }
+                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                            self.origin = plot.start;
+                            self.held = self.target();
+                        }
+                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && self.held >= 0 {
+                            root.inspection = -1;
+                            root.scrub(self.target());
+                            self.held = -1;
+                        }
+                    }
+                    moved => { if self.held >= 0 { self.held = self.target(); } }
                 }
-                // A bass swap can lead a filter by just a fraction of a beat. Keep both targets.
+                // A bass swap can lead a filter by just a fraction of a beat. Keep both labels legible.
                 for cue[i] in root.points: Rectangle {
                     property <length> mark: plot.span * cue.at / max(1, root.duration) - plot.start;
                     visible: mark >= 0px && mark <= plot.width;
@@ -2881,10 +2917,6 @@ component MixPanel inherits VerticalLayout {
                     width: 24px; height: 24px; border-radius: 12px;
                     border-width: 2px; border-color: #18181b; background: cue.ink;
                     Text { text: cue.letter; color: #18181b; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                    TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.inspection = cue.at; root.detail = true; }
-                    }
                 }
             }
             MixDeck { track: root.after; gain: root.reading(root.after).gain; stamp: root.reading(root.after).time < 0 ? "—" : root.stamp(root.reading(root.after).time); tint: #79d8ec; }
@@ -14433,7 +14465,10 @@ export component AppWindow inherits Window {
     in property <MixTrack> mix-after;
     in-out property <image> mix-picture;
     in property <int> mix-length;
-    in property <int> mix-live: -1;
+    in property <int> mix-start;
+    callback mix-scrub(float);
+    in-out property <float> mix-landing: -1;
+    in-out property <int> mix-live: -1;
     in property <bool> mix-bass;
     in property <bool> mix-filter;
     in property <[MixPoint]> mix-points;
@@ -21805,8 +21840,8 @@ export component AppWindow inherits Window {
                 body := VerticalLayout {
                     width: parent.width;
                     spacing: 10px;
-                    MixSong { track: root.mix-current; cover: root.art(root.mix-current.art, 0, root.covers-rev); tint: Theme.text; }
-                    MixSeek {
+                    if root.mix-length <= 0 || mix-dialog.comparing: MixSong { track: root.mix-current; cover: root.art(root.mix-current.art, 0, root.covers-rev); tint: Theme.text; }
+                    if root.mix-length <= 0 || mix-dialog.comparing: MixSeek {
                         waveform: root.mix-wave;
                         length: root.duration-ms;
                         position: root.position-ms;
@@ -21831,6 +21866,13 @@ export component AppWindow inherits Window {
                     }
                     if root.mix-length > 0 && !mix-dialog.comparing: MixPanel {
                         graph: root.mix-picture;
+                        song-position: root.position-ms;
+                        mix-start: root.mix-start;
+                        // A new picture on its way must not end a drag.
+                        seekable: Jam.can-seek;
+                        landing: root.mix-landing;
+                        scrub(v) => { root.mix-scrub(v); }
+                        wheel(n) => { root.mix-inspection = -1; root.wheel-seek(n); }
                         before: root.mix-before;
                         after: root.mix-after;
                         duration: root.mix-length;

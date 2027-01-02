@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -32,13 +33,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nori.music.app.vm.ActionsViewModel
+import dev.nori.music.ffi.model.ItemKey
 import dev.nori.music.ffi.queue.MixAnalysis
 import dev.nori.music.ffi.queue.MixKey
 import dev.nori.music.ffi.queue.MixLane
 import dev.nori.music.ffi.queue.MixMove
 import dev.nori.music.ffi.queue.MixPage
 import dev.nori.music.ffi.queue.MixView
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private val outgoingInk = Color(0xffff98af)
@@ -84,27 +88,29 @@ internal fun MixSheet(
         }
         LaunchedEffect(comparing, live, view?.fromSeq ?: screen.seq, view?.toSeq) { scroll.scrollTo(0) }
         Column(Modifier.nestedScroll(KeepUpwardDrags).verticalScroll(scroll, overscrollEffect = null)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.tight),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.row)) {
-                Cover(actions.cover(screen.song.coverArt, CoverSize.ROW), 44.dp, mark = screen.song.source)
-                Column(Modifier.weight(1f)) {
-                    Text(screen.song.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(screen.song.artist, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val here = state.index == shown.index && state.playingOn == null && !state.jamGuest && state.onAir == null
+            if (view == null || comparing) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.tight),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.row)) {
+                    Cover(actions.cover(screen.song.coverArt, CoverSize.ROW), 44.dp, mark = screen.song.source)
+                    Column(Modifier.weight(1f)) {
+                        Text(screen.song.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(screen.song.artist, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        screen.analysis?.key?.let { Text(it.label(), style = MaterialTheme.typography.titleSmall, color = scheme.onSurface) }
+                        screen.analysis?.bpm?.let { Text("${it.roundToInt()} BPM", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant) }
+                    }
                 }
-                Column(horizontalAlignment = Alignment.End) {
-                    screen.analysis?.key?.let { Text(it.label(), style = MaterialTheme.typography.titleSmall, color = scheme.onSurface) }
-                    screen.analysis?.bpm?.let { Text("${it.roundToInt()} BPM", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant) }
+                key(screen.seq) {
+                    SeekBar(player, state.advancing && here, state.durationMs, here && state.offersSeek && state.durationMs > 0,
+                        waveform = screen.waveform, onScrub = { inspect = null })
                 }
+                if (screen.waveform.isEmpty()) Text(say.noWaveform, Modifier.padding(horizontal = Space.gutter),
+                    style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
             }
-            key(screen.seq) {
-                val here = state.index == shown.index && state.playingOn == null && !state.jamGuest && state.onAir == null
-                SeekBar(player, state.advancing && here, state.durationMs, here && state.offersSeek && state.durationMs > 0,
-                    waveform = screen.waveform, onScrub = { inspect = null })
-            }
-            if (screen.waveform.isEmpty()) Text(say.noWaveform, Modifier.padding(horizontal = Space.gutter),
-                style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
             if (view == null) {
                 Text(say.noTransition, Modifier.padding(Space.gutter), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
                 screen.analysis?.let { AnalysisTable(it, null) }
@@ -114,7 +120,8 @@ internal fun MixSheet(
                     AnalysisTable(view.outgoing.analysis, view)
                 }
             } else key(view.fromSeq, view.toSeq) {
-                Transition(view, live, state.advancing && !state.buffering, actions, zoomed, inspect) { inspect = it }
+                Transition(view, live, state.advancing && !state.buffering,
+                    state.playingOn == null && !state.jamGuest && state.onAir == null && state.offersSeek, player, actions, zoomed, inspect) { inspect = it }
             }
             Spacer(Modifier.height(Space.row))
         }
@@ -185,7 +192,8 @@ private fun AnalysisTable(first: MixAnalysis?, view: MixView?) {
 
 @Composable
 private fun Transition(
-    view: MixView, mixing: Boolean, advancing: Boolean, actions: ActionsViewModel,
+    view: MixView, mixing: Boolean, advancing: Boolean, seekable: Boolean,
+    player: dev.nori.music.app.vm.PlayerViewModel, actions: ActionsViewModel,
     zoomed: MutableState<Boolean>, inspect: Int?, select: (Int?) -> Unit,
 ) {
     var detail by zoomed
@@ -200,8 +208,28 @@ private fun Transition(
     }
     val live = clock.collectAsStateWithLifecycle(0)
     val position = rememberUpdatedState(inspect)
-    val at = remember(view, live, mixing) { { (position.value ?: if (mixing) live.value else 0).coerceIn(0, view.durationMs) } }
-    val zoom by animateFloatAsState(if (detail) (view.durationMs / 8800f).coerceIn(1f, 10f) else 1f, AppMotion.move(), label = "Mix zoom")
+    val seeking by player.pendingSeek.collectAsStateWithLifecycle()
+    // Where the outgoing song is without a live mix: in its solo part, or paused or just sent into the overlap.
+    // Once the player has left that song, the head stays until the next pair is here.
+    val before = remember(view, mixing, inspect, advancing, seeking) {
+        kotlinx.coroutines.flow.flow {
+            val song = ItemKey(view.outgoing.song.source, view.outgoing.song.id)
+            if (!mixing && inspect == null) do {
+                (seeking ?: player.positionIn(song))?.let { emit(it) }
+                if (advancing) kotlinx.coroutines.delay(500)
+            } while (advancing)
+        }
+    }.collectAsStateWithLifecycle(remember { player.positionIn(ItemKey(view.outgoing.song.source, view.outgoing.song.id)) ?: 0L })
+    val at = remember(view, live, mixing) {
+        { (position.value ?: if (mixing) live.value else (before.value - view.startMs).coerceIn(0L, view.durationMs.toLong()).toInt()).coerceIn(0, view.durationMs) }
+    }
+    val zoom by animateFloatAsState(if (detail) (view.durationMs / 8800f).coerceIn(1f, 10f) else .5f, AppMotion.move(), label = "Mix zoom")
+    val scope = rememberCoroutineScope()
+    val inMix by rememberUpdatedState(mixing)
+    val clockNow by rememberUpdatedState(at)
+    // Where a seek asked to go. The head waits there until the player arrives.
+    var landing by remember { mutableStateOf<Float?>(null) }
+    var seek by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val scheme = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().padding(start = Space.gutter, end = SHEET_SIDE).heightIn(min = 44.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.tight)) {
@@ -210,7 +238,7 @@ private fun Transition(
         Spacer(Modifier.weight(1f))
         if (mixing && !follow) Text(say.followMix, Modifier.clickable { select(null) }.padding(vertical = Space.row),
             color = scheme.primary, style = MaterialTheme.typography.labelMedium)
-        if (view.durationMs > 8800) IconButton(onClick = { detail = !detail }) {
+        IconButton(onClick = { detail = !detail }) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(Iconoir.Search, if (detail) say.fullMix else say.zoomMix, Modifier.size(22.dp))
                 Icon(if (detail) Iconoir.Minus else Iconoir.Plus, null, Modifier.offset((-2).dp, (-2).dp).size(11.dp))
@@ -219,7 +247,26 @@ private fun Transition(
     }
     Column(Modifier.padding(horizontal = SHEET_SIDE).clip(TileShape).background(chartPaper)) {
         Deck(view.outgoing, outgoingInk, at, view.durationMs)
-        MixGraph(view, zoom, at, follow || inspect != null) { ms, cue -> select(ms); if (cue) detail = true }
+        MixGraph(view, zoom, at, seekable, {
+            if (mixing || position.value != null || before.value >= view.startMs) at().toFloat() / view.durationMs
+            else (before.value.toFloat() / view.startMs - 1f) / 2f
+        }, landing) { fraction ->
+            select(null)
+            landing = fraction
+            seek?.cancel()
+            seek = scope.launch {
+                val to = actions.seekMix(view, fraction).await()
+                if (to != null) kotlinx.coroutines.withTimeoutOrNull(5_000) {
+                    // The incoming song brings its own pair, and a new graph with it.
+                    if (to != view.fromIndex.toInt()) kotlinx.coroutines.awaitCancellation()
+                    actions.mixPlayer.first { it.index == to }
+                    player.pendingSeek.first { it == null }
+                    val aim = (fraction * 2 - .5f) * view.durationMs
+                    snapshotFlow { !inMix || kotlin.math.abs(clockNow() - aim) < 1500 }.first { it }
+                }
+                landing = null
+            }
+        }
         Deck(view.incoming, incomingInk, at, view.durationMs)
         Row(Modifier.fillMaxWidth().background(Color.White.copy(alpha = .05f)).padding(vertical = Space.tight),
             horizontalArrangement = Arrangement.spacedBy(Space.row, Alignment.CenterHorizontally)) {
@@ -242,7 +289,7 @@ private fun Transition(
                 else -> " · ${cue.fromHz} → ${cue.toHz} Hz"
             }
             Row(Modifier.fillMaxWidth().background(if (chosen) scheme.primary.copy(alpha = .09f) else Color.Transparent)
-                .clickable { select(cue.atMs); detail = true }.padding(horizontal = GROUP_INSET, vertical = Space.row),
+                .clickable { landing = null; select(cue.atMs); detail = true }.padding(horizontal = GROUP_INSET, vertical = Space.row),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.row)) {
                 Box(Modifier.size(24.dp).background(cueInk(cue.action), PillShape), contentAlignment = Alignment.Center) {
                     Text(('A' + index).toString(), color = chartPaper, style = MaterialTheme.typography.labelLarge)
@@ -296,42 +343,50 @@ private fun Legend(label: String, ink: Color) {
 
 // Keep the paths while the playhead moves. Each side is drawn on the same time axis.
 @Composable
-private fun MixGraph(view: MixView, zoom: Float, at: () -> Int, showHead: Boolean, inspect: (Int, Boolean) -> Unit) {
+private fun MixGraph(view: MixView, zoom: Float, at: () -> Int, seekable: Boolean, playhead: () -> Float, landing: Float?, seek: (Float) -> Unit) {
     val height = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * .235f).dp.coerceIn(140.dp, 222.dp)
     val markers = remember(view) { FloatArray(view.cues.size) { Float.NaN } }
-    fun left(ms: Int) = (ms.toFloat() / view.durationMs * zoom - .5f).coerceIn(0f, zoom - 1f)
+    val onSeek by rememberUpdatedState(seek)
+    var held by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(seekable) { if (!seekable) held = null }
+    var origin by remember { mutableFloatStateOf(0f) }
+    fun left() = if (zoom < 1f) (zoom - 1f) / 2f else (at().toFloat() / view.durationMs * zoom - .5f).coerceIn(0f, zoom - 1f)
+    // Read through the gesture: a mix beginning or a new measurement must not take it from under the finger.
+    val edge by rememberUpdatedState(::left)
+    val target by rememberUpdatedState { x: Float -> (.25f + (origin + x) / (2f * zoom)).coerceIn(0f, 1f) }
     Box(Modifier.fillMaxWidth().height(height)
-        .pointerInput(view, zoom, at) {
-            detectTapGestures { tap ->
-                val marker = if (kotlin.math.abs(tap.y - size.height / 2f) < 20.dp.toPx()) {
-                    markers.indexOfFirst { kotlin.math.abs(it - tap.x) < 11.dp.toPx() }
-                } else -1
-                if (marker >= 0) inspect(view.cues[marker].atMs, true)
-                else inspect(((left(at()) + tap.x / size.width) / zoom * view.durationMs).roundToInt().coerceIn(0, view.durationMs), false)
-            }
+        .pointerInput(seekable) {
+            if (seekable) detectTapGestures { origin = edge(); onSeek(target(it.x / size.width)) }
+        }.pointerInput(seekable) {
+            if (seekable) detectHorizontalDragGestures(
+                onDragStart = { origin = edge(); held = target(it.x / size.width) },
+                onDragEnd = { held?.let(onSeek); held = null },
+                onDragCancel = { held = null },
+            ) { change, _ -> held = target(change.position.x / size.width) }
         }.drawWithCache {
             val w = size.width * zoom
             val h = size.height
             val plots = mutableListOf<Triple<Path, Color, Boolean>>()
             fun drawLane(lane: MixLane, mid: Float, base: Color, light: Color) {
-                fun path(data: ByteArray, ink: Color, amplitude: Float, shift: Float = 0f, wave: Boolean = false) {
+                fun path(data: ByteArray, ink: Color, amplitude: Float, shift: Float = 0f, wave: Boolean = false, start: Float = 0f, span: Float = 1f) {
                     if (data.size < 2) return
                     val p = Path()
-                    val step = w / data.lastIndex
+                    val step = w * span / data.lastIndex
                     fun y(i: Int) = (data[i].toInt() and 255) * amplitude * h / 255f
                     val axis = (mid + shift) * h
                     var open = false
                     for (i in data.indices) {
                         if (data === lane.filter && data[i].toInt() == 0) { open = false; continue }
-                        if (open) p.lineTo(i * step, axis - y(i)) else p.moveTo(i * step, axis - y(i))
+                        if (open) p.lineTo(start * w + i * step, axis - y(i)) else p.moveTo(start * w + i * step, axis - y(i))
                         open = true
                     }
                     if (wave) {
-                        for (i in data.indices.reversed()) p.lineTo(i * step, axis + y(i))
+                        for (i in data.indices.reversed()) p.lineTo(start * w + i * step, axis + y(i))
                         p.close()
                     }
                     plots.add(Triple(p, ink, wave))
                 }
+                path(lane.solo, light, .18f, wave = true, start = if (mid < .5f) -.5f else 1f, span = .5f)
                 path(lane.source, light.copy(alpha = .19f), .195f, wave = true)
                 path(lane.wave, base, .195f, wave = true)
                 path(lane.upper, light, .155f, wave = true)
@@ -351,11 +406,13 @@ private fun MixGraph(view: MixView, zoom: Float, at: () -> Int, showHead: Boolea
             val letters = view.cues.indices.map { ('A' + it).toString() }
             val radius = 10.dp.toPx()
             onDrawBehind {
-                val time = at()
-                val origin = left(time) * size.width
-                val head = time * w / view.durationMs - origin
+                val asked = held ?: landing
+                val offset = (if (asked == null) left() else origin) * size.width
+                val head = (asked?.let { it * 2f - .5f } ?: playhead()) * w - offset
                 clipRect {
-                    translate(-origin) {
+                    translate(-offset) {
+                        drawLine(volumeInk.copy(alpha = .4f), Offset.Zero, Offset(0f, h), HAIRLINE.toPx())
+                        drawLine(volumeInk.copy(alpha = .4f), Offset(w, 0f), Offset(w, h), HAIRLINE.toPx())
                         view.beatsMs.forEach {
                             val x = it * w / view.durationMs
                             drawLine(Color.White.copy(alpha = .1f), Offset(x, 0f), Offset(x, h), HAIRLINE.toPx())
@@ -368,19 +425,19 @@ private fun MixGraph(view: MixView, zoom: Float, at: () -> Int, showHead: Boolea
                             }
                         }
                     }
-                    if (showHead) {
+                    if (head in 0f..size.width) {
                         drawRect(Color.Black.copy(alpha = .16f), topLeft = Offset(head, 0f))
                         drawLine(Color.Black.copy(alpha = .55f), Offset(head, 0f), Offset(head, h), 3.dp.toPx())
                         drawLine(Color.White, Offset(head, 0f), Offset(head, h), 1.6.dp.toPx())
                         drawCircle(Color.White, 4.dp.toPx(), Offset(head, 5.dp.toPx()))
                         drawCircle(Color.White, 4.dp.toPx(), Offset(head, h - 5.dp.toPx()))
                     }
-                    // Keep the lines at their exact times. Spread nearby labels so each stays tappable.
+                    // Keep the lines at their exact times. Spread nearby labels so each stays legible.
                     val gap = 2.25f * radius
                     val inset = radius + 2.dp.toPx()
                     var last = -gap
                     view.cues.forEachIndexed { i, cue ->
-                        val x = cue.atMs * w / view.durationMs - origin
+                        val x = cue.atMs * w / view.durationMs - offset
                         markers[i] = Float.NaN
                         if (x !in 0f..size.width) return@forEachIndexed
                         drawLine(cueInk(cue.action).copy(alpha = .65f), Offset(x, 0f), Offset(x, h), 1.dp.toPx())

@@ -344,7 +344,7 @@ fn a_slow_planner_never_holds_up_the_music() {
 }
 
 #[test]
-fn see_mix_waits_on_analysis_between_two_live_pairs() {
+fn see_mix_follows_the_next_preview_between_two_live_pairs() {
     use nori_core::mix_view::MixPage;
     let songs = ["first", "middle", "last"];
     let rig = Rig::new("replan-follow", &songs, false).measured(&songs);
@@ -365,7 +365,7 @@ fn see_mix_waits_on_analysis_between_two_live_pairs() {
         assert_eq!(preview.page, MixPage::Preview);
         let planned = preview.mix.unwrap();
         let waiting = screen(None);
-        assert_eq!(waiting.page, MixPage::Analysis);
+        assert_eq!(waiting.page, MixPage::Preview);
         assert_eq!(waiting.mix.unwrap().to_seq, planned.to_seq, "the preview remains available");
         assert!(rig.until(SECS as u64, |r| r.engine.status().mixing));
         let live = screen(None);
@@ -377,7 +377,7 @@ fn see_mix_waits_on_analysis_between_two_live_pairs() {
             s.index == Some(i + 1) && !s.mixing
         }));
         let after = screen(None);
-        assert_eq!(after.page, MixPage::Analysis);
+        assert_eq!(after.page, if after.mix.is_some() { MixPage::Preview } else { MixPage::Analysis });
         assert_eq!(after.seq, pair.to_seq);
         assert!(after.analysis.is_some() && !after.waveform.is_empty());
     }
@@ -530,6 +530,10 @@ fn a_mix_heard_shows_even_when_made_without_the_analyses() {
             if ahead || s.mixing {
                 assert!(s.mix_out.is_some(), "{s:?}");
             }
+            if s.mix_out.is_some() && !s.mixing {
+                let view = r.core.session.mix_screen(0, None, true, None).unwrap().mix;
+                assert!(view.is_some(), "See mix shows the ending the seek bar marks");
+            }
             shown.extend(s.mix_out);
             mixed |= s.mixing;
         }
@@ -567,6 +571,61 @@ fn going_back_in_a_song_shows_no_mix_into_it() {
 }
 
 #[test]
+fn the_mix_graph_seeks_into_the_overlap_then_the_next_song() {
+    let ids = ["outgoing", "incoming"];
+    let rig = Rig::new("replan-scrub", &ids, false).measured(&ids);
+    rig.engine.play_at(0, 0);
+    assert!(rig.until(10, |r| r.engine.status().mix_out.is_some()));
+    let session = &rig.core.session;
+    let view = session.mix_screen(0, None, true, None).unwrap().mix.unwrap();
+    let scrub = |fraction| {
+        let target = session.mix_seek(view.from_seq, view.to_seq, fraction).unwrap();
+        rig.engine.go_to(target.index as usize, target.ms);
+        target
+    };
+    let mid = scrub(0.375);
+    assert_eq!(mid.index, 0);
+    assert!(rig.until(5, |r| r.engine.status().mix_clock().is_some()), "{:?}", rig.engine.status());
+    let (from, ms) = rig.engine.status().mix_clock().unwrap();
+    assert_eq!(from, 0);
+    assert!((ms - view.start_ms - i64::from(view.duration_ms) / 4).abs() < 500, "{ms} at {mid:?}");
+    let after = scrub(0.875);
+    assert_eq!(after.index, 1);
+    rig.card.heard.lock().clear();
+    assert!(rig.until(5, |r| r.card.secs() >= 2.0));
+    assert_eq!(rig.engine.status().index, Some(1));
+    assert!(!rig.engine.status().mixing);
+    assert!((rig.card.last_second_hz() - 250.).abs() < 2.);
+}
+
+/// See mix opened before its song was measured gets the waveform without a seek or a change of song.
+#[test]
+fn see_mix_hears_of_a_waveform_that_comes_late() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll, Waker};
+    struct Told(AtomicUsize);
+    impl std::task::Wake for Told {
+        fn wake(self: std::sync::Arc<Self>) { self.0.fetch_add(1, Ordering::Relaxed); }
+    }
+    let ids = ["late1", "late2"];
+    let rig = Rig::new("replan-late", &ids, false);
+    rig.engine.play_at(0, 0);
+    assert!(rig.until(5, |r| r.engine.status().index == Some(0)));
+    let screen = rig.core.session.mix_screen(0, None, false, None).unwrap();
+    assert!(screen.waveform.is_empty());
+    let told = std::sync::Arc::new(Told(AtomicUsize::new(0)));
+    let waker = Waker::from(told.clone());
+    // The desktop polls once and lets the wait go: the news still reaches it.
+    let poll = |rig: &Rig, seq| std::future::Future::poll(std::pin::pin!(rig.core.session.mix_measured(seq)), &mut Context::from_waker(&waker));
+    assert_eq!(poll(&rig, u64::MAX), Poll::Ready(false), "an entry no longer queued is not waited for");
+    assert!(poll(&rig, screen.seq).is_pending());
+    let rig = rig.measured(&ids);
+    assert!(told.0.load(Ordering::Relaxed) > 0);
+    assert_eq!(poll(&rig, screen.seq), Poll::Ready(true));
+    assert!(!rig.core.session.mix_screen(0, None, false, None).unwrap().waveform.is_empty());
+}
+
+#[test]
 fn seeking_a_paused_mix_leaves_the_live_view_and_plays_the_shown_entry() {
     use nori_core::mix_view::MixPage;
     let ids = ["outgoing", "incoming"];
@@ -590,7 +649,7 @@ fn seeking_a_paused_mix_leaves_the_live_view_and_plays_the_shown_entry() {
         assert_eq!(s.mix_out, paused.mix_out);
         let from = s.mix_clock().map(|(i, _)| i as u32);
         let screen = rig.core.session.mix_screen(index as u32, None, s.mix_out.is_some(), from).unwrap();
-        assert_eq!((Some(screen.seq), screen.page), (paused.seq, MixPage::Analysis));
+        assert_eq!((Some(screen.seq), screen.page), (paused.seq, if index == 0 { MixPage::Preview } else { MixPage::Analysis }));
 
         rig.card.heard.lock().clear();
         rig.engine.play();
