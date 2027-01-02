@@ -46,6 +46,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.nori.music.app.R
+import dev.nori.music.text.isolatedName
 import dev.nori.music.app.vm.PairStep
 import dev.nori.music.app.vm.SettingsViewModel
 import dev.nori.music.app.vm.SyncView
@@ -584,7 +585,7 @@ private fun PairConfirmation(c: Confirmation, keeps: Boolean, onPair: (Boolean) 
     val scheme = MaterialTheme.colorScheme
     NoriDialog(c, onCancel) {
         AlertCard(
-            title = { Text(if (c.profiles == 0u) "${say.syncPair} · ${c.name}" else say.syncConfirmTitle(c.name, c.profiles.toInt()), Modifier.testTag("pair-confirm-title")) },
+            title = { Text(if (c.profiles == 0u) "${say.syncPair} · ${c.name.isolatedName()}" else say.syncConfirmTitle(c.name, c.profiles.toInt()), Modifier.testTag("pair-confirm-title")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Words(c.words, Modifier.fillMaxWidth())

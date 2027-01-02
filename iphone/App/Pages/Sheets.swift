@@ -101,7 +101,7 @@ private struct SongMenuItem: Identifiable {
         case .stopDownload: (L("Stop download"), Iconoir.xmark)
         case .download: (Say.download, Iconoir.download)
         case .album: (L("Go to album"), Iconoir.compactDisc)
-        case .artist: (named ? LF("Go to %@", name) : L("Go to artist"), Iconoir.user)
+        case .artist: (named ? LF("Go to %@", name.isolatedName) : L("Go to artist"), Iconoir.user)
         case .addToLibrary: (L("Add to library"), Iconoir.folderPlus)
         case .sleep: (L("Sleep timer"), Iconoir.halfMoon)
         case .radio: (Say.instantMix, Iconoir.sparks)
@@ -735,7 +735,7 @@ struct LyricsSheet: View {
         SheetPage(title: Say.lyrics) {
             if let words = LyricWords.shown(song) {
                 Group {
-                    GroupRow(title: LF("From %1$@ · %2$@", origin(words), !words.synced ? L("not timed") : words.byWord ? L("timed word by word") : L("timed line by line")), detail: words.synced ? timing(words) : nil, end: { EmptyView() })
+                    GroupRow(title: LF("From %1$@ · %2$@", origin(words).isolatedName, !words.synced ? L("not timed") : words.byWord ? L("timed word by word") : L("timed line by line")), detail: words.synced ? timing(words) : nil, end: { EmptyView() })
                     if words.synced {
                         GroupRow(title: L("Offset"), end: {
                             // The value has a width of its own, so that − and + stay where they are as it changes.

@@ -33,6 +33,7 @@ import androidx.media3.exoplayer.scheduler.Requirements
 import androidx.media3.exoplayer.scheduler.Scheduler
 import dalvik.annotation.optimization.CriticalNative
 import dev.nori.music.Nori
+import dev.nori.music.text.isolatedName
 import dev.nori.music.SafeHandler
 import dev.nori.music.core.R
 import dev.nori.music.ffi.Client
@@ -1239,15 +1240,15 @@ class Downloads(
         val (position, total) = facts[1].toInt() to facts[2].toInt()
         val title = when {
             kind == NoticeKind.WAITING -> res.getString(R.string.notice_waiting)
-            kind == NoticeKind.ONE_NAMED -> res.getString(R.string.notice_downloading_named, current)
+            kind == NoticeKind.ONE_NAMED -> res.getString(R.string.notice_downloading_named, current.isolatedName())
             kind == NoticeKind.ONE -> res.getString(R.string.notice_downloading_one)
-            album.isNotEmpty() -> res.getString(R.string.notice_downloading_named, album)
+            album.isNotEmpty() -> res.getString(R.string.notice_downloading_named, album.isolatedName())
             else -> res.getString(R.string.notice_downloading_of, position, total)
         }
         val text = StringBuilder()
         if (kind == NoticeKind.WAITING || album.isNotEmpty() && kind == NoticeKind.MANY) text.part { it.append(res.getString(R.string.notice_chip_of, position, total)) }
-        if (kind != NoticeKind.ONE_NAMED && current.isNotEmpty()) text.part { it.append(current) }
-        if (artist.isNotEmpty()) text.part { it.append(artist) }
+        if (kind != NoticeKind.ONE_NAMED && current.isNotEmpty()) text.part { it.append(current.isolatedName()) }
+        if (artist.isNotEmpty()) text.part { it.append(artist.isolatedName()) }
         val header = StringBuilder()
         header.part { appendEta(res, it, facts[5]) }
         if (kind != NoticeKind.WAITING) header.part { it.append(Fmt.speed(facts[4])) }
@@ -1551,7 +1552,7 @@ object DownloadLines {
         val artist = DownloadFacts.row(DownloadsJni.h, id.source, id.id, facts) ?: return ""
         if (facts[0] == 0L) return artist
         out.setLength(0)
-        out.append(artist)
+        out.append(artist.isolatedName())
         if (facts[1] >= 0) out.part { it.append(facts[1]).append('%') }
         out.part { it.append(Fmt.speed(facts[2])) }
         out.part { appendEta(res, it, facts[3]) }

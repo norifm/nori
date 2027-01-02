@@ -1061,7 +1061,7 @@ fn merge_rows(o: &nori_core::sync::MergeOffer, p: &StoredPrefs, kinds: &Kinds) -
     let label = |id: &str| p.servers.iter().find(|s| s.id == id).map(|s| profile_label(s, kinds));
     let (Some(a), Some(b)) = (label(&o.a), label(&o.b)) else { return Vec::new() };
     vec![
-        Row::Action { title: text::merge_title().into(), detail: format!("{a} · {b}"), button: text::merge().into(), enabled: true, action: Act::Merge(o.clone()) },
+        Row::Action { title: text::merge_title().into(), detail: text::name_pair(&a, &b), button: text::merge().into(), enabled: true, action: Act::Merge(o.clone()) },
         Row::Button { title: text::keep_both().into(), action: Act::KeepApart(o.clone()) },
     ]
 }
@@ -1121,7 +1121,7 @@ fn server_rows(s: &crate::pairing::SyncShown) -> Vec<Row> {
     let name = if own.is_some() { text::server_own() } else { text::server_nori() };
     let mut rows = Vec::new();
     if s.server.fixed {
-        rows.push(info(tr("Server"), own.map_or_else(|| name.to_string(), |address| format!("{name} · {address}"))));
+        rows.push(info(tr("Server"), own.map_or_else(|| name.to_string(), |address| text::name_pair(name, address))));
         rows.push(meaning(text::server_fixed()));
     } else {
         let options = vec![(text::server_nori().to_string(), String::new()), (text::server_own().to_string(), OWN.to_string())];
@@ -1238,7 +1238,7 @@ fn browser(own: &Own) -> Vec<Section> {
             rows.extend(found.into_iter().filter(|o| shown.is_none_or(|s| o.category == s)).filter_map(|o| {
                 let mut detail: Vec<String> = o.about.iter().cloned().collect();
                 detail.push(o.versions.first()?.version.clone());
-                detail.push(text::repo_name(&o.repo));
+                detail.push(text::isolate(&text::repo_name(&o.repo)).into_owned());
                 let status = match o.state {
                     OfferState::New => tr("Install"),
                     OfferState::Update => tr("Update"),
@@ -1304,7 +1304,7 @@ fn plugin_page(own: &Own, id: &str) -> Page {
     let version = card.map(|c| c.version.clone()).or_else(|| newest.map(|v| v.version.clone()));
     let from = match (card, offer) {
         (Some(c), _) if c.repo.is_none() => Some(tr("From a file").to_string()),
-        (_, Some(o)) => Some(text::repo_name(&o.repo)),
+        (_, Some(o)) => Some(text::isolate(&text::repo_name(&o.repo)).into_owned()),
         _ => None,
     };
     let summary = version.into_iter().chain(from).collect::<Vec<_>>().join(" · ");
@@ -1821,7 +1821,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             let mut detail = parts.join(" · ");
             // The downloads by profile, when more than one has any.
             if st.download_profiles.len() > 1 {
-                let each: Vec<String> = st.download_profiles.iter().map(|(profile, b)| format!("{} {}", profile_name(p, kinds, profile), numbers::bytes(*b, POINT))).collect();
+                let each: Vec<String> = st.download_profiles.iter().map(|(profile, b)| format!("{} {}", text::isolate(&profile_name(p, kinds, profile)), numbers::bytes(*b, POINT))).collect();
                 detail.push_str(&tr(" (downloads: {value})").replace("{value}", &each.join(", ")));
             }
             info(&tr("Stored on this device  {value}").replace("{value}", &numbers::bytes(total, POINT)), detail)
@@ -1839,7 +1839,7 @@ fn row_of(r: settings_pages::SettingsRow, p: &StoredPrefs, s: &SettingsState, f:
             let words = text::provider_of(kinds, &sv.kind);
             let (label, who, fold) = profile_caption(&p.servers, sv, &f.expanded, &own.sync.libraries_elsewhere, words.no_user, kinds)?;
             let mut parts: Vec<String> = Vec::new();
-            parts.extend(who.filter(|w| !w.is_empty()));
+            parts.extend(who.filter(|w| !w.is_empty()).map(|w| text::isolate(&w).into_owned()));
             if f.rules.signed_out.contains(&sv.id) {
                 parts.push(tr("signed out").to_string());
             }

@@ -126,7 +126,7 @@ fun HomeScreen(actions: ActionsViewModel, settings: dev.nori.music.app.vm.Settin
             if (ui.offline) item(key = "offline") { OfflineStrip(itemMotion()) { settings.update { it.copy(offlineMode = false) } } }
             if (ui.filters.isNotEmpty()) item(key = "filters") {
                 SectionStrip(
-                    listOf(say.searchAll) + ui.filters.map { it.label }, ui.filters.indexOf(ui.selected) + 1,
+                    listOf(say.searchAll) + ui.filters.map { say.filterLabel(it.label) }, ui.filters.indexOf(ui.selected) + 1,
                     Modifier.bleedsToEdges().padding(vertical = 5.dp),
                 ) { vm.select(ui.filters.getOrNull(it - 1)) }
             }

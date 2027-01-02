@@ -13,6 +13,10 @@ export global L10n {
     in property <bool> bound: false;
     pure callback tr(string) -> string;
     pure callback fill(string, string) -> string;
+    pure callback pair(string, string) -> string;
+    public pure function names(first: string, second: string) -> string {
+        root.bound ? root.pair(first, second) : first + " · " + second
+    }
     public pure function t(s: string) -> string {
         root.bound && root.rev >= 0 ? root.tr(s) : s
     }
@@ -6243,7 +6247,7 @@ component SongLine inherits ResultFace {
         y: root.menu-y - Chrome.menu-lift(root.menu-at, self.height);
         picture: root.menu-picture;
         title: root.song.title;
-        line: root.song.album != "" ? root.song.artist + " · " + root.song.album : root.song.artist;
+        line: root.song.album != "" ? L10n.names(root.song.artist, root.song.album) : root.song.artist;
         source: root.song.source;
         lines <=> root.lines;
         play => { if root.menu-revision == root.playlist-revision { root.play(); } }
@@ -17619,7 +17623,7 @@ export component AppWindow inherits Window {
                                 }
                                 text: s.title;
                                 // What is on, while it plays and says so.
-                                line: self.playing && root.now-title != s.title ? root.now-title + " · " + root.now-artist : s.sub;
+                                line: self.playing && root.now-title != s.title ? L10n.names(root.now-title, root.now-artist) : s.sub;
                                 source: s.source;
                                 picture: root.art(s.art, 0, root.covers-rev);
                                 playing: root.playing-station == s.id && root.playing-station-source == s.source;
@@ -19934,7 +19938,7 @@ export component AppWindow inherits Window {
                     undo-text: root.queue-undo;
                     art(a, s, r) => { return root.art(a, s, r); }
                     jump(i) => { root.jump(i); }
-                    menu(s, x, y) => { root.row-menu-at(3, s.index, s.id, s.title, s.album != "" ? s.artist + " · " + s.album : s.artist, s.art, s.source, x, y); }
+                    menu(s, x, y) => { root.row-menu-at(3, s.index, s.id, s.title, s.album != "" ? L10n.names(s.artist, s.album) : s.artist, s.art, s.source, x, y); }
                     clear => { root.clear-queue(); }
                 keep => { root.keep-queue(); }
                 clearable: root.queue-clearable;
@@ -20005,7 +20009,7 @@ export component AppWindow inherits Window {
             SongMenuBody {
                 picture: root.art(root.now-art, 0, root.covers-rev);
                 title: root.now-title;
-                line: root.now-album != "" ? root.now-artist + " · " + root.now-album : root.now-artist;
+                line: root.now-album != "" ? L10n.names(root.now-artist, root.now-album) : root.now-artist;
                 lines: root.player-lines;
                 dismissed => { player-pop.close(); }
                 // The menu closes after: closed, it can no longer reach the window.
@@ -20713,7 +20717,7 @@ export component AppWindow inherits Window {
                 undo-text: root.queue-undo;
                 art(a, s, r) => { return root.art(a, s, r); }
                 jump(i) => { root.jump(i); }
-                menu(s, x, y) => { root.row-menu-at(3, s.index, s.id, s.title, s.album != "" ? s.artist + " · " + s.album : s.artist, s.art, s.source, x, y); }
+                menu(s, x, y) => { root.row-menu-at(3, s.index, s.id, s.title, s.album != "" ? L10n.names(s.artist, s.album) : s.artist, s.art, s.source, x, y); }
                 clear => { root.clear-queue(); }
                 keep => { root.keep-queue(); }
                 clearable: root.queue-clearable;

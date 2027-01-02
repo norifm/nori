@@ -727,7 +727,7 @@ private fun MiniPlayer(vm: PlayerViewModel, actions: ActionsViewModel, onOpen: (
                         )
                         val error = if (real) state.error?.let(say::playbackError) else null
                         Text(
-                            remember(error, s, say) { say.barLine(error, if (s?.isRadio == true && s.album.isNotEmpty()) "${s.artist} · ${s.album}" else s?.artist) }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            remember(error, s, say) { say.barLine(error, if (s?.isRadio == true && s.album.isNotEmpty()) say.songLine(s.artist, s.album) else s?.artist) }, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (real && state.error != null) scheme.error else look.color(CoverLook.ON_VARIANT),
                         )

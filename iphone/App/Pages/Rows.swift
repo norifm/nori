@@ -141,17 +141,18 @@ struct ItemRow: View {
         switch item.kind {
         case "song" where item.station:
             // What is on, while it plays and says so.
-            if current, let on = Nori.shared.now.song, on.title != item.title { return [on.title, on.subtitle].filter { !$0.isEmpty }.joined(separator: " · ") }
+            if current, let on = Nori.shared.now.song, on.title != item.title { return [on.title, on.subtitle].displayLine }
             return item.subtitle
         case "song" where item.line != nil: return (item.explicit ? "🅴 " : "") + (item.line ?? "")
         case "song":
             // No row has its time: a song's info says how long it is.
-            return (item.explicit ? "🅴 " : "") + (item.subtitle.lowercased() == artist?.lowercased() ? "" : item.subtitle)
+            let by = item.subtitle.lowercased() == artist?.lowercased() ? "" : item.subtitle
+            return item.explicit ? "🅴 " + by.isolatedName : by
         case "artist", "downloadedArtist": return item.count > 0 ? Say.albums(item.count) : ""
         case "downloadedPlaylist": return item.counted ? Say.listCaption(item.count, item.seconds) : ""
         case "playlist":
             guard menu != nil else { return item.counted ? item.songs : item.subtitle }
-            return [owned ? item.subtitle : "", item.songs, item.seconds > 0 ? Fmt.clock(ms: item.seconds * 1000) : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+            return [owned ? item.subtitle : "", item.songs, item.seconds > 0 ? Fmt.clock(ms: item.seconds * 1000) : ""].displayLine
         case "smart", "more", "genre", "decade": return ""
         default: return item.subtitle
         }

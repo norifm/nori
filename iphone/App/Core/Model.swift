@@ -341,7 +341,7 @@ struct Jam {
         if pausedHere { return Say.jamPausedHere }
         if musicWaits { return Say.waitingForServer }
         if !listsPeople { return Say.jamOutside(waits: note == 1) }
-        return listening == 0 ? "Jam · \(host) · \(L("Not playing here"))" : Say.jamStrip(host, listeners.count)
+        return listening == 0 ? "Jam · \(host.isolatedName) · \(L("Not playing here"))" : Say.jamStrip(host, listeners.count)
     }
 }
 

@@ -180,6 +180,11 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* An explicit column alignment stays put when plaintext resolves a name as RTL. */
+body:dir(ltr) {
+  text-align: left;
+}
+
 body {
   overflow: hidden;
   height: 100dvh;
@@ -942,6 +947,13 @@ dialog.card .end {
 
 .switch:disabled {
   opacity: 0.4;
+}
+
+/* Truncate from the reading end of a name, keeping the column's alignment. */
+.clip,
+.section-title > span,
+.group-row .words > * {
+  unicode-bidi: plaintext;
 }
 
 .clip {

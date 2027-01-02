@@ -2,7 +2,7 @@
 //! takes the window with its song and a panel. The page is painted in the season's colors. Every clickable
 //! area is recorded in `App::hits` as it is drawn. Lists draw only visible rows.
 
-use nori_words::{tr, Noun};
+use nori_words::{isolate, name_pair, tr, Noun};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::time::Instant;
@@ -318,7 +318,7 @@ fn item_line_led(item: Entry, w: usize, t: &Theme, starred: bool, playing: bool,
     let by = match (lead.is_empty(), by.is_empty()) {
         (true, _) => by,
         (false, true) => lead.to_string(),
-        (false, false) => format!("{lead} · {by}"),
+        (false, false) => name_pair(lead, &by),
     };
     let name = name.as_str();
     let name_w = (w * 11 / 20).max(12);
@@ -859,7 +859,7 @@ fn home(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     let row = |i: usize, w: usize| match lines[i] {
         HomeLine::Offline => Line::from(Span::styled(format!("{} · {}", tr("Offline mode"), tr("Turn off")), t.current())),
         HomeLine::Filters => {
-            let label = h.selected.as_ref().map_or_else(|| tr("All"), |f| f.label.as_str());
+            let label = h.selected.as_ref().map_or_else(|| tr("All").to_string(), |f| crate::text::filter_label(&f.label));
             let mark = if h.selected.is_some() && h.filtered.is_none() { "…" } else { " ▾" };
             Line::from(Span::styled(format!("{label}{mark}"), bold().fg(t.ink)))
         }
@@ -1040,7 +1040,7 @@ fn section_list(f: &mut Frame, area: Rect, d: Drawn, l: &crate::app::Library, s:
                 let (lead, style) = if on { ("▶ ", t.current()) } else { ("  ", Style::default().fg(t.ink)) };
                 // Beside its name the site it is from, or what is on.
                 let line = now.filter(|now| on && now.title != s.name)
-                    .map_or(song.artist, |now| format!("{} · {}", now.title, now.artist));
+                    .map_or(song.artist, |now| name_pair(&now.title, &now.artist));
                 let name_w = (w * 9 / 20).max(12);
                 let name = pad(&fit(&tags.named(&s.name, &s.source), name_w.saturating_sub(4)), name_w.saturating_sub(2));
                 Line::from(vec![Span::styled(lead, style), Span::styled(name, style), Span::styled(fit(&line, w.saturating_sub(name_w + 1)).into_owned(), t.dim())])
@@ -1687,7 +1687,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
                     ImportPick::Missing => tr("Not found"),
                     ImportPick::LeftOut => crate::text::left_out(),
                 };
-                let by = if e.artist.is_empty() { e.title.clone() } else { format!("{} · {}", e.title, e.artist) };
+                let by = if e.artist.is_empty() { e.title.clone() } else { name_pair(&e.title, &e.artist) };
                 spread(vec![Span::styled(format!("{:>3}  ", i + 1), t.dim()), Span::styled(by, t.dim())], Span::styled(format!("{why} "), t.dim()), w)
             });
         }
@@ -1792,7 +1792,7 @@ fn downloads(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool)
             let song = &list[*i];
             let title = tags.named(&song.title, &song.source);
             let title = fit(&title, w.saturating_sub(failure.width() + 5).max(8));
-            Line::from(vec![Span::styled(format!("  {title}"), Style::default().fg(t.ink)), Span::styled(format!(" · {failure}"), t.dim())])
+            Line::from(vec![Span::styled(format!("  {}", isolate(&title)), Style::default().fg(t.ink)), Span::styled(format!(" · {failure}"), t.dim())])
         }
         crate::app::DownloadRow::Song(list, i, None) | crate::app::DownloadRow::Queued(list, i) => {
             let mut line = item_line(Entry::Song(&list[*i]), w.saturating_sub(2), t, false, false, tags);
@@ -2502,7 +2502,7 @@ fn devices(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         DeviceRow::PluginStopped(c) => {
             let card = &d.plugins[c];
             let reason = card.stopped.map_or("", crate::text::plugin_stopped);
-            Line::from(Span::styled(fit(&format!("  {} · {reason}", card.name), w).into_owned(), t.dim()))
+            Line::from(Span::styled(fit(&format!("  {} · {reason}", isolate(&card.name)), w).into_owned(), t.dim()))
         }
         DeviceRow::Plugin(c, r) => d.plugin_row(c, r).map_or_else(Line::default, |row| setting_line(&SLine::Row(&row), (i == d.sel.at).then_some(d.sel.across()), w, t)),
         DeviceRow::PluginHint(c, r) => Line::from(Span::styled(fit(&format!("    {}", d.plugins[c].rows[r].hint.as_deref().unwrap_or_default()), w).into_owned(), t.dim().add_modifier(Modifier::ITALIC))),
@@ -2665,7 +2665,7 @@ fn queue(f: &mut Frame, area: Rect, app: &mut App, focused: bool, t: &Theme) {
         let mark = if playing { "▶ " } else { "  " };
         let title_style = if playing { t.current() } else { Style::default().fg(t.ink) };
         // Who asked for it before the artist, which is cut first.
-        let by = devices.added.get(&(i as u32)).map(|by| Span::styled(format!(" · {by}"), t.dim()));
+        let by = devices.added.get(&(i as u32)).map(|by| Span::styled(format!(" · {}", isolate(by)), t.dim()));
         let skipped = devices.jam.as_ref().filter(|j| j.unplayable.contains(&s.id)).map(|_| Span::styled(tr(" · skipped here"), t.dim()));
         let spans = [Span::styled(mark, cur), Span::styled(s.title.clone(), title_style)].into_iter().chain(by).chain(skipped).chain([Span::styled(format!("  {}", s.artist), t.dim())]);
         spread(spans.collect(), Span::styled(clock(s.duration as i64 * 1000), t.dim()), w)
@@ -2876,7 +2876,7 @@ fn song_column(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, art: Option<
         app.hits.push((Rect { x: r.x - 1, width: 3, ..r }, Hit::Button(Button::StarSong)));
     }
     y += 1;
-    let by = [song.artist.as_str(), crate::text::album(&song.album, song.album_id.as_deref())].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    let by = [song.artist.as_str(), crate::text::album(&song.album, song.album_id.as_deref())].into_iter().filter(|s| !s.is_empty()).map(isolate).collect::<Vec<_>>().join(" · ");
     text(f, row(y), &by, Style::default().fg(t.ink));
     y += 1;
     if let Some(q) = crate::text::quality(&song) {
@@ -3028,7 +3028,7 @@ fn now_playing(f: &mut Frame, area: Rect, app: &mut App, t: &Theme) {
     let song_r = Rect { width: at.x.saturating_sub(bar.song.x + 2), ..bar.song };
     match &song {
         Some(s) => {
-            let by = [s.artist.as_str(), s.album.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+            let by = [s.artist.as_str(), s.album.as_str()].into_iter().filter(|x| !x.is_empty()).map(isolate).collect::<Vec<_>>().join(" · ");
             let line = Line::from(vec![Span::styled(s.title.clone(), bold().fg(t.ink)), Span::styled(format!("  {by}"), t.dim())]);
             put(f, Paragraph::new(spread(line.spans, Span::raw(""), song_r.width as usize)), song_r);
             app.hits.push((song_r, Hit::Button(Button::Full)));

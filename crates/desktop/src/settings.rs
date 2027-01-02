@@ -602,7 +602,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 options: parts.iter().map(|(name, b)| (format!("{name} · {}", bytes(*b)), String::new())).collect(),
                 shares: parts.iter().map(|p| p.1 as f32 / total.max(1) as f32).collect(),
                 breakdown: if f.download_profiles.len() > 1 {
-                    f.download_profiles.iter().map(|(profile, b)| format!("{} · {}", profile_name(p, kinds, profile), bytes(*b))).collect()
+                    f.download_profiles.iter().map(|(profile, b)| format!("{} · {}", words::isolate(&profile_name(p, kinds, profile)), bytes(*b))).collect()
                 } else {
                     Vec::new()
                 },
@@ -669,7 +669,7 @@ fn row_of(r: SettingsRow, p: &StoredPrefs, s: &SettingsState, f: &Facts, kinds: 
                 .map(|w| if w.is_empty() { no_user(sv, &f.sync.libraries_elsewhere, words::provider_of(kinds, &sv.kind).no_user).into() } else { w })
                 .filter(|w| !w.is_empty());
             let second = (!sv.alt_url.trim().is_empty()).then(|| tr("second address").to_string());
-            let mut detail = who.into_iter().chain(second).collect::<Vec<_>>().join(" · ");
+            let mut detail = who.as_deref().into_iter().chain(second.as_deref()).map(words::isolate).collect::<Vec<_>>().join(" · ");
             let mark = profile_mark(plugged, sv, &title);
             // A plugin's profile, synced to a computer that runs no plugins.
             let unavailable = kinds.profile_wait(sv) == Some(nori_core::providers::ProfileWait::NoPlugins);
@@ -977,7 +977,7 @@ fn merge_row(o: &nori_core::sync::MergeOffer, p: &StoredPrefs, kinds: &Kinds) ->
         kind: ACTION,
         name: format!("merge:{pair}"),
         title: words::merge_title().into(),
-        detail: format!("{a} · {b}"),
+        detail: words::name_pair(&a, &b),
         button: words::merge().into(),
         enabled: true,
         options: vec![(words::keep_both().to_string(), format!("keep-apart:{pair}"))],
@@ -2219,7 +2219,7 @@ fn browser(p: &Plugged) -> Vec<(String, Vec<Row>)> {
             }
             let shown = Offer::categories(&found, p.category_shown).1;
             rows.extend(found.into_iter().filter(|o| shown.is_none_or(|s| o.category == s)).filter_map(|o| {
-                let line = format!("{} · {}", o.versions.first()?.version, words::repo_name(&o.repo));
+                let line = words::name_pair(&o.versions.first()?.version, &words::repo_name(&o.repo));
                 let get = |button| get_button(p, &o.id, button, PluginAct::Get(at_of(offers, o) as u32, 0));
                 let (button, control) = match o.state {
                     OfferState::New => get(tr("Install")),
@@ -2401,7 +2401,7 @@ pub fn plugin_top(p: &Plugged, all_off: bool) -> PluginTop {
             let (icon, letter) = p.tile(id, name);
             let from = match (card, offer) {
                 (Some(c), _) if c.repo.is_none() => Some(tr("From a file").to_string()),
-                (_, Some(o)) => Some(words::repo_name(&o.repo)),
+                (_, Some(o)) => Some(words::isolate(&words::repo_name(&o.repo)).into_owned()),
                 _ => None,
             };
             let kinds = card.map(|c| words::plugin_is(&c.points, !c.overrides.is_empty())).filter(|k| !k.is_empty());
@@ -2451,7 +2451,11 @@ fn plugin_row(plugin: &str, r: &PluginRow, off: bool, opens: Opens) -> Row {
     let hint = r.hint.clone().unwrap_or_default();
     let base = Row { name, title: r.label.clone(), detail: hint.clone(), enabled: !off, ..Default::default() };
     // A value said on the quiet line, the hint after it.
-    let said = |value: String| [value, hint.clone()].into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ");
+    let said = |value: String| match (value.is_empty(), hint.is_empty()) {
+        (true, _) => hint.clone(),
+        (_, true) => value,
+        _ => words::name_pair(&value, &hint),
+    };
     match r.kind {
         RowKind::Switch => Row { kind: TOGGLE, on: r.value == Some(Value::Switch(true)), ..base },
         RowKind::Choice | RowKind::Segments => {
@@ -2605,7 +2609,7 @@ pub fn audio_outputs(f: &Facts) -> Vec<(String, String)> {
     let mut rows = vec![(tr("System default").to_string(), String::new())];
     rows.extend(f.devices.iter().map(|d| (d.clone(), d.clone())));
     if !f.device.is_empty() && !f.devices.contains(&f.device) {
-        rows.push((format!("{} · {}", f.device, tr("Offline")), f.device.clone()));
+        rows.push((format!("{} · {}", words::isolate(&f.device), tr("Offline")), f.device.clone()));
     }
     rows
 }
@@ -2916,6 +2920,15 @@ mod tests {
         for other in [SettingsPage::Look, SettingsPage::Devices] {
             assert!(page(other).iter().flat_map(|(_, rows)| rows).all(|r| r.name != DEVICE), "{other:?} holds no output picker");
         }
+    }
+
+    #[test]
+    fn settings_find_across_name_isolates() {
+        let profile = SavedServer { id: "p".into(), user: "שלום".into(), alt_url: "https://other.example".into(), ..Default::default() };
+        let prefs = StoredPrefs { servers: vec![profile], ..Default::default() };
+        let facts = Facts { rules: nori_core::browse::profile_rules(false), ..Default::default() };
+        let found = matching_groups(&prefs, &facts, &Kinds::builtin(), &Plugged::default(), "שלום · second address", OCTOBER);
+        assert!(found.iter().any(|r| r.name == "p" && r.detail == "\u{2068}שלום\u{2069} · second address"));
     }
 
     #[test]

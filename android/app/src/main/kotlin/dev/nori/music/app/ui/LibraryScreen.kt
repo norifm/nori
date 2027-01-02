@@ -17,6 +17,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.ui.platform.testTag
 import dev.nori.music.downloads.DownloadPhase
+import dev.nori.music.text.isolatedName
 import dev.nori.music.downloads.processing
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -1038,7 +1039,11 @@ private fun Playlists(actions: ActionsViewModel, vm: PlaylistsViewModel = viewMo
             val subtitle = remember(p.owner, p.songCount, p.duration, showOwner, say) {
                 val caption = say.listCaption(p.knownCount, p.duration.toLong())
                 val owner = p.owner?.trim().orEmpty().takeIf { showOwner && it.isNotEmpty() }
-                listOfNotNull(owner, caption.ifEmpty { null }).joinToString(" · ").ifEmpty { null }
+                when {
+                    owner == null -> caption.ifEmpty { null }
+                    caption.isEmpty() -> owner
+                    else -> "${owner.isolatedName()} · $caption"
+                }
             }
             NavRow(
                 p.name, { nav.playlist(p.id, p) }, onLongClick = menu,
@@ -1160,7 +1165,7 @@ private fun Radio(actions: ActionsViewModel, vm: RadioViewModel = viewModel()) {
                 NavRow(
                     s.name, { vm.play(s) }, lit = on != null,
                     // What is on, while it plays and says so.
-                    subtitle = on?.takeIf { it.title != s.name }?.let { "${it.title} · ${it.artist}" } ?: song.artist,
+                    subtitle = on?.takeIf { it.title != s.name }?.let { "${it.title.isolatedName()} · ${it.artist.isolatedName()}" } ?: song.artist,
                     leading = {
                         Box(contentAlignment = Alignment.Center) {
                             Cover(vm.coverUrl(song.coverArt), 48.dp, mark = s.source)

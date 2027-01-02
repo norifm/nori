@@ -1,6 +1,7 @@
 package dev.nori.music.playback
 
 import dev.nori.music.SafeHandler
+import dev.nori.music.text.isolatedName
 import dev.nori.music.data.key
 import dev.nori.music.core.R
 import dev.nori.music.ffi.queue.FillNext
@@ -396,7 +397,9 @@ class PlaybackService : MediaLibraryService() {
             .apply { open?.let(::setSessionActivity) }.build()
         // The notification and the lock screen carry the app's own mark, not media3's stock play circle.
         // Its id stays media3's default (1001): the download notification lives on 2001 so the two never replace each other.
-        val drawn = JamNotification(this).apply { setSmallIcon(dev.nori.music.core.R.drawable.ic_notification) }
+        val drawn = JamNotification(this) {
+            jamHost()?.let { nori.language.words.getString(R.string.jam_sub, it.isolatedName()) }
+        }.apply { setSmallIcon(dev.nori.music.core.R.drawable.ic_notification) }
         setMediaNotificationProvider(object : androidx.media3.session.MediaNotification.Provider by drawn {
             // A cover that arrives after the notification was drawn: drawn again through onUpdateNotificationAsync,
             // as for any change. media3 would post it itself, and leave the foreground by its own rule.
@@ -1695,6 +1698,8 @@ class PlaybackService : MediaLibraryService() {
         controls.repeatMode = q.repeat.toInt()
     }
 
+    private fun jamHost(): String? = nori.remotes.jam.value?.members?.firstOrNull { it.role == dev.nori.music.ffi.remote.Role.HOST }?.name
+
     /**
      * A jam guest listening along: the host's songs its follower queued in the core become the player's
      * (straight, not through [controls], whose controls the guest's role routes), each saying whose jam it
@@ -1704,8 +1709,7 @@ class PlaybackService : MediaLibraryService() {
     private fun guestQueue() {
         val q = nori.session.playlistNow()
         if (q.songs.isEmpty()) return
-        val host = nori.remotes.jam.value?.members?.firstOrNull { it.role == dev.nori.music.ffi.remote.Role.HOST }?.name
-        val jam = host?.let { nori.language.words.getString(R.string.jam_sub, it) }
+        val jam = jamHost()?.let { nori.language.words.getString(R.string.jam_sub, it) }
         player.showFollowingQueue(held(q.songs).map { it.inJam(jam) }, q.index.toInt())
     }
 
@@ -2230,7 +2234,7 @@ class PlayOnBluetooth : android.content.BroadcastReceiver() {
 
 /** media3's notification, a jam's song saying whose jam it is beside the app's name ([inJam]). */
 @UnstableApi
-private class JamNotification(context: android.content.Context) : androidx.media3.session.DefaultMediaNotificationProvider(
+private class JamNotification(context: android.content.Context, private val jamLabel: () -> String?) : androidx.media3.session.DefaultMediaNotificationProvider(
     context, { androidx.media3.session.DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID },
     androidx.media3.session.DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID, androidx.media3.session.DefaultMediaNotificationProvider.DEFAULT_CHANNEL_NAME_RESOURCE_ID,
 ) {
@@ -2238,7 +2242,8 @@ private class JamNotification(context: android.content.Context) : androidx.media
         mediaSession: MediaSession, mediaButtons: ImmutableList<CommandButton>, builder: androidx.core.app.NotificationCompat.Builder,
         actionFactory: androidx.media3.session.MediaNotification.ActionFactory,
     ): IntArray {
-        builder.setSubText(mediaSession.player.currentMediaItem?.mediaMetadata?.subtitle)
+        // Only the notification uses direction isolates. Controllers receive plain metadata.
+        builder.setSubText(mediaSession.player.currentMediaItem?.mediaMetadata?.subtitle?.let { jamLabel() ?: it })
         return super.addNotificationActions(mediaSession, mediaButtons, builder, actionFactory)
     }
 }

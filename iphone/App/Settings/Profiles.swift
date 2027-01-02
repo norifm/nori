@@ -54,9 +54,11 @@ struct Profile: Identifiable {
     var listed: Bool { d["listed"] as? Bool ?? true }
 
     /// Why it can't be used, whose it is, or what a group or a folder of files is made of; and that its server refuses its login.
-    @MainActor var who: String {
-        [account, Nori.shared.rules.signedOut.contains(id) ? L("Signed out") : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    @MainActor private var accountParts: [String] {
+        [account, Nori.shared.rules.signedOut.contains(id) ? L("Signed out") : ""]
     }
+
+    @MainActor var who: String { accountParts.displayLine }
 
     @MainActor private var account: String {
         if let wait { return Say.unavailable(wait) }
@@ -68,7 +70,7 @@ struct Profile: Identifiable {
     /// Under it on the profiles page: `who`, and what is special about it.
     @MainActor var detail: String {
         if wait != nil || !group.isEmpty { return who }
-        return [who, pairs ? L("Playback only") : "", d["wifiOnly"] as? Bool == true ? L("Wi-Fi only") : "", d["alt"] as? Bool == true ? L("second address") : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        return (accountParts + [pairs ? L("Playback only") : "", d["wifiOnly"] as? Bool == true ? L("Wi-Fi only") : "", d["alt"] as? Bool == true ? L("second address") : ""]).displayLine
     }
 
     @MainActor private var members: String {
@@ -718,7 +720,7 @@ struct PairSheet: View {
 
     private func pair(_ target: Profile) {
         let (dir, id, to, name) = (dataDirectory.path, profile.id, target.id, target.called)
-        let done = LF("Using %1$@ with %2$@", profile.called, name)
+        let done = LF("Using %1$@ with %2$@", profile.called.isolatedName, name.isolatedName)
         busy = true
         off({ nori_ios_playback_paired(dir, id, to, name) }) { result in
             dismiss()
@@ -816,7 +818,7 @@ struct ScrobblingPart: View {
             ForEach(accounts.indices, id: \.self) { i in
                 let a = accounts[i], id = a["id"] as? String ?? ""
                 HStack(spacing: 0) {
-                    SwitchRow(title: Say.scrobbler(a["kind"] as? String ?? ""), detail: [a["user"] as? String ?? "", a["host"] as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " · "), on: a["on"] as? Bool ?? false) {
+                    SwitchRow(title: Say.scrobbler(a["kind"] as? String ?? ""), detail: [a["user"] as? String ?? "", a["host"] as? String ?? ""].displayLine, on: a["on"] as? Bool ?? false) {
                         nori_ios_switch_scrobbler(dataDirectory.path, profile.id, id, $0 ? 1 : 0)
                         read()
                     }

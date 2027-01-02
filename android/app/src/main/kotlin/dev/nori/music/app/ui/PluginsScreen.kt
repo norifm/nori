@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.nori.music.app.vm.PluginsViewModel
+import dev.nori.music.text.isolatedName
 import dev.nori.music.app.vm.SettingsViewModel
 import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -285,7 +286,7 @@ fun PluginBrowser(vm: PluginsViewModel, pages: PluginPages) {
         }
         Refused(refused)
         offers.failed.forEach { f ->
-            Quiet("${f.repo.called()} · ${f.problem.words()}", Modifier.padding(horizontal = Space.gutter, vertical = 4.dp))
+            Quiet("${f.repo.called().isolatedName()} · ${f.problem.words()}", Modifier.padding(horizontal = Space.gutter, vertical = 4.dp))
         }
         if (found.isEmpty()) {
             Quiet(if (offers.loading) say.pluginsAsking else say.pluginsNoneFound, Modifier.padding(horizontal = Space.gutter, vertical = 16.dp))
@@ -467,7 +468,7 @@ private fun InstallSheet(vm: PluginsViewModel) {
             TextAction(say.pluginInstall, { if (c.anyHost != null) askAnyHost = c.name else vm.installPreview() }, Modifier.testTag("install-confirm"))
         }) {
             c.about?.let { Text(it) }
-            Quiet(listOfNotNull(say.pluginVersion(c.version), c.kinds().takeIf { it.isNotEmpty() }, p.repo?.let { repoName(it, repos) }, say.pluginUnsigned.takeIf { p.key == null }).joinToString(" · "))
+            Quiet(listOfNotNull(say.pluginVersion(c.version), c.kinds().takeIf { it.isNotEmpty() }, p.repo?.let { repoName(it, repos).isolatedName() }, say.pluginUnsigned.takeIf { p.key == null }).joinToString(" · "))
             val may = say.pluginMay(c)
             if (may.isNotEmpty()) Text(say.pluginMayTitle, style = MaterialTheme.typography.titleSmall)
             may.forEach { Text("· $it") }
@@ -549,7 +550,7 @@ fun PluginPage(vm: PluginsViewModel, sound: SettingsViewModel, id: String, back:
                 Text(name, style = titled(MaterialTheme.typography.headlineSmall), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 val repos by vm.repos.collectAsStateWithLifecycle()
                 val repo = (card?.repo ?: offer?.repo?.url.takeIf { card == null })?.let { repoName(it, repos) }
-                Quiet(listOfNotNull(card?.stopped?.let(say::pluginStopped), card?.version ?: newest?.version, card?.kinds()?.takeIf { it.isNotEmpty() }, repo, say.pluginFromFile.takeIf { card != null && card.repo == null }).joinToString(" · "))
+                Quiet(listOfNotNull(card?.stopped?.let(say::pluginStopped), card?.version ?: newest?.version, card?.kinds()?.takeIf { it.isNotEmpty() }, repo?.isolatedName(), say.pluginFromFile.takeIf { card != null && card.repo == null }).joinToString(" · "))
             }
             if (card?.canRestart == true) TextAction(say.pluginRestart, { vm.turn(id, true) }, Modifier.testTag("plugin-restart"))
             else if (card != null) {

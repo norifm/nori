@@ -7,7 +7,7 @@
   import { know } from "../state/known";
   import { itemHref, itemKey } from "../state/route.svelte";
   import { sources } from "../state/sources.svelte";
-  import { W } from "../words";
+  import { isolate, W } from "../words";
   import type { Snippet } from "svelte";
   import type { Album, Artist, Playlist } from "../state/types";
   import Card from "./Card.svelte";
@@ -47,7 +47,7 @@
   {/each}
   {#each playlists as p, ki (stationary ? ki : keyAt(playlists, ki, (p) => itemKey(p.id, p)))}
     {@const count = W.playlistLine(p)}
-    {@const subText = p.shared && p.owner ? (count ? `${p.owner} · ${count}` : p.owner) : count}
+    {@const subText = p.shared && p.owner ? (count ? `${isolate(p.owner)} · ${isolate(count)}` : p.owner) : count}
     <div class="cell" inert={libraryOnly && !!p.remote} animate:settled in:came out:went><Card {stationary} href={itemHref("playlist", p.id, p)} kind="playlist" id={p.id} cover={p.cover} mosaic={mosaics[ki]} title={p.name} sub={subText} fallback="playlist" editable={!!p.editable} remote={p.remote} kept={p} mark={sources.mark(p)} onopen={() => know("playlist", p)} /></div>
   {/each}
 {/snippet}

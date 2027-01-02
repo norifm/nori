@@ -61,7 +61,7 @@ enum Say {
     // Your devices and pairing, as Android's strings_ui.xml sync_* says them, "this device" as "this iPhone".
     static var yourDevices: String { L("Your devices") }
     static var syncPair: String { L("Pair a device") }
-    static func syncRemoveTitle(_ name: String) -> String { LF("Unpair %@?", name) }
+    static func syncRemoveTitle(_ name: String) -> String { LF("Unpair %@?", name.isolatedName) }
     static var syncRemoveNote: String { L("It keeps your sign-ins. If it’s lost, change your passwords.") }
     /// `syncRemoveNote` with an auth key, which a lost device could still get in with.
     static var syncRemoveNoteAuthKey: String { L("It keeps your sign-ins. If it’s lost, change the auth key, then your passwords.") }
@@ -113,30 +113,30 @@ enum Say {
     /// What happened in the group, by the core's `SyncEvent`.
     static func syncEvent(_ kind: String, name: String, refused: String) -> String? {
         switch kind {
-        case "NewDevice": return LF("New device paired: %@", name)
-        case "DeviceLeft": return LF("%@ stopped syncing with this iPhone.", name)
-        case "Unpaired": return LF("%@ unpaired this iPhone.", name)
+        case "NewDevice": return LF("New device paired: %@", name.isolatedName)
+        case "DeviceLeft": return LF("%@ stopped syncing with this iPhone.", name.isolatedName)
+        case "Unpaired": return LF("%@ unpaired this iPhone.", name.isolatedName)
         case "UpdateThis": return L("Update nori to keep syncing.")
-        case "UpdateOther": return LF("Update nori on %@ to keep syncing.", name)
+        case "UpdateOther": return LF("Update nori on %@ to keep syncing.", name.isolatedName)
         case "Refused": return syncRefused(refused)
         case "CopyTooLarge": return L("Your profiles are too large for the encrypted copy.")
         default: return nil
         }
     }
-    static func syncConflict(_ profile: String, kept: String, other: String) -> String { LF("“%1$@” was changed on %2$@ and %3$@. Kept %3$@’s.", profile, other, kept) }
-    static func syncRemovedWhileChanged(_ profile: String, removed: String, changed: String) -> String { LF("“%1$@” was removed on %2$@ while %3$@ changed it.", profile, removed, changed) }
-    static func syncCertificateDropped(_ profile: String) -> String { LF("“%@” moved to another server. Choose its certificate again.", profile) }
+    static func syncConflict(_ profile: String, kept: String, other: String) -> String { LF("“%1$@” was changed on %2$@ and %3$@. Kept %3$@’s.", profile.isolatedName, other.isolatedName, kept.isolatedName) }
+    static func syncRemovedWhileChanged(_ profile: String, removed: String, changed: String) -> String { LF("“%1$@” was removed on %2$@ while %3$@ changed it.", profile.isolatedName, removed.isolatedName, changed.isolatedName) }
+    static func syncCertificateDropped(_ profile: String) -> String { LF("“%@” moved to another server. Choose its certificate again.", profile.isolatedName) }
     static var mixing: String { L("Mixing") }
     static var syncStarting: String { L("Reaching the sync server…") }
     static func syncConfirmTitle(_ name: String, _ profiles: Int) -> String {
         // A device with no profile yet gives none: the question names only the device.
-        profiles == 0 ? "\(syncPair) · \(name)" : profiles == 1 ? LF("Give %@ your sign-ins for 1 profile?", name) : LF("Give %@ your sign-ins for %lld profiles?", name, profiles)
+        profiles == 0 ? "\(syncPair) · \(name.isolatedName)" : profiles == 1 ? LF("Give %@ your sign-ins for 1 profile?", name.isolatedName) : LF("Give %@ your sign-ins for %lld profiles?", name.isolatedName, profiles)
     }
-    static func syncMergeGroupsTitle(_ name: String) -> String { LF("Merge device groups with %@?", name) }
-    static func syncJoinTitle(_ name: String) -> String { LF("Join %@’s devices?", name) }
-    static func syncWaitingFor(_ name: String) -> String { LF("Waiting for %@ to confirm…", name) }
+    static func syncMergeGroupsTitle(_ name: String) -> String { LF("Merge device groups with %@?", name.isolatedName) }
+    static func syncJoinTitle(_ name: String) -> String { LF("Join %@’s devices?", name.isolatedName) }
+    static func syncWaitingFor(_ name: String) -> String { LF("Waiting for %@ to confirm…", name.isolatedName) }
     static func syncConfirmLeaves(_ name: String, _ others: Int) -> String {
-        others == 1 ? LF("%@ will stop syncing with its 1 other device.", name) : LF("%@ will stop syncing with its %lld other devices.", name, others)
+        others == 1 ? LF("%@ will stop syncing with its 1 other device.", name.isolatedName) : LF("%@ will stop syncing with its %lld other devices.", name.isolatedName, others)
     }
     static var syncPairAction: String { L("Pair") }
     /// Why pairing stopped or refused a code, by the core's `PairingRefused`; `showing`: on the device whose
@@ -160,7 +160,7 @@ enum Say {
         default: return ""
         }
     }
-    static func syncProfileOffTitle(_ name: String) -> String { LF("Stop syncing %@?", name) }
+    static func syncProfileOffTitle(_ name: String) -> String { LF("Stop syncing %@?", name.isolatedName) }
     static func shelf(_ key: String) -> String {
         switch key {
         case "mixes": return L("For you")
@@ -234,7 +234,7 @@ enum Say {
         let n = { (key: String) in w[key] as? Int ?? 0 }
         let text = { (key: String) in w[key] as? String ?? "" }
         let left = n("eta") < 0 ? "" : n("eta") < 60 ? LF("%lld s left", n("eta")) : LF("%@ left", Fmt.clock(ms: n("eta") * 1000))
-        let join = { (bits: [String]) in bits.filter { !$0.isEmpty }.joined(separator: " · ") }
+        let join = { (bits: [String]) in bits.displayLine }
         guard text("stage") == "download" else {
             let title = n("lyrics") > 0 ? LF("Finding lyrics for %@…", songs(n("lyrics")))
                 : n("analysing") > 0 ? LF("Analyzing %@…", songs(n("analysing"))) : LF("Detecting beats for %@…", songs(n("beats")))
@@ -245,11 +245,11 @@ enum Say {
         let of = LF("%lld of %lld", n("position"), n("total"))
         switch n("notice") {
         case 0: return (L("Waiting for a network"), of)
-        case 1: return (LF("Downloading “%@”", text("song")), join([text("artist"), left]))
+        case 1: return (LF("Downloading “%@”", text("song").isolatedName), join([text("artist"), left]))
         case 2: return (L("Downloading 1 song"), join([text("song"), text("artist"), left]))
         default:
             guard !text("album").isEmpty else { return (LF("Downloading %@", of), join([text("song"), left])) }
-            return (LF("Downloading “%@”", text("album")), join([of, text("song"), left]))
+            return (LF("Downloading “%@”", text("album").isolatedName), join([of, text("song"), left]))
         }
     }
 
@@ -413,8 +413,14 @@ enum Say {
         }
     }
     static var continueLabel: String { L("Continue") }
+    // The filter's original label is also sent back with the selection.
+    static func filterLabel(_ label: String) -> String {
+        guard let dot = label.range(of: " · ", options: .backwards) else { return label }
+        return String(label[..<dot.lowerBound]).isolatedName + " · " + String(label[dot.upperBound...]).isolatedName
+    }
+
     /// The offered queue's line: "Artist · 3 of 12".
-    static func offerPlace(_ artist: String, _ at: Int, _ of: Int) -> String { LF("%@ · %lld of %lld", artist, at, of) }
+    static func offerPlace(_ artist: String, _ at: Int, _ of: Int) -> String { LF("%@ · %lld of %lld", artist.isolatedName, at, of) }
     /// The search's first chip: every kind.
     static var searchAll: String { L("All") }
     static var nothingPlaying: String { L("Nothing playing") }
@@ -676,7 +682,7 @@ enum Say {
     static var queue: String { L("Queue") }
     static var history: String { L("History") }
     static var upNext: String { L("Playing next") }
-    static func queueFrom(_ album: String) -> String { LF("From %@", album) }
+    static func queueFrom(_ album: String) -> String { LF("From %@", album.isolatedName) }
     /// What plays next in the queue: "8 songs · 32:10", the length only when known; nothing for no songs.
     static func queueNext(_ n: Int, seconds: Int) -> String? {
         guard n > 0 else { return nil }
@@ -686,7 +692,7 @@ enum Say {
     static var previousQueue: String { L("Previous queue") }
     static var restoreQueue: String { L("Restore") }
     static var remove: String { L("Remove") }
-    static func queueRemoved(_ title: String) -> String { LF("Removed “%@”", title) }
+    static func queueRemoved(_ title: String) -> String { LF("Removed “%@”", title.isolatedName) }
     static func queueCleared(_ count: Int) -> String { LP("queue_cleared", count, "Cleared %d song", "Cleared %d songs") }
 
     // About, from Android's strings.xml.
@@ -714,7 +720,7 @@ enum Say {
     static var sortBy: String { L("Sort by") }
     static var detailsTitle: String { L("Details") }
     static var reorder: String { L("Drag to reorder") }
-    static func addedToPlaylist(_ name: String) -> String { LF("Added to %@", name) }
+    static func addedToPlaylist(_ name: String) -> String { LF("Added to %@", name.isolatedName) }
     static var sync: String { L("Sync") }
     static var syncing: String { L("Syncing…") }
     static var couldNotSync: String { L("Could not sync the playlist") }
@@ -724,8 +730,8 @@ enum Say {
         return parts.isEmpty ? L("Already in sync") : parts.joined(separator: " · ")
     }
     /// A playlist of one source, `on`, which takes only that source's songs.
-    static func takesOnlyItsSongs(_ name: String, on: String) -> String { LF("%@ is on %@, so it takes only songs from there", name, on) }
-    static func playlistCreated(_ name: String) -> String { LF("Created %@", name) }
+    static func takesOnlyItsSongs(_ name: String, on: String) -> String { LF("%@ is on %@, so it takes only songs from there", name.isolatedName, on.isolatedName) }
+    static func playlistCreated(_ name: String) -> String { LF("Created %@", name.isolatedName) }
     static var importIt: String { L("Import") }
     static var importPlaylist: String { L("Import playlist") }
     /// Why a link gave no list (`nori_ios_import_link`'s `kind`).
@@ -743,7 +749,7 @@ enum Say {
         return "\(finding) · \(s < 60 ? LF("%lld s left", s) : LF("%@ left", Fmt.clock(ms: s * 1000)))"
     }
     static var importNotFound: String { L("Not found") }
-    static func deleteNamed(_ name: String) -> String { LF("Delete %@", name) }
+    static func deleteNamed(_ name: String) -> String { LF("Delete %@", name.isolatedName) }
 
     /// "30 minutes", "End of track", "After 3 songs", or "Off" (all zeros).
     static func sleepChoice(minutes: Int, end: Bool, songs: Int) -> String {
@@ -803,8 +809,8 @@ enum Say {
 
     // Remote control, from Android's strings_ui.xml (devices_*).
     static var thisIPhone: String { L("This iPhone") }
-    static func playingOn(_ device: String) -> String { LF("Playing on %@", device) }
-    static func deviceOptions(_ device: String) -> String { LF("Options for %@", device) }
+    static func playingOn(_ device: String) -> String { LF("Playing on %@", device.isolatedName) }
+    static func deviceOptions(_ device: String) -> String { LF("Options for %@", device.isolatedName) }
     static var moveHere: String { L("Move the music here") }
     static var disconnect: String { L("Disconnect") }
     static func disconnectDetail(playing: Bool) -> String { playing ? L("Keeps playing there") : L("Your own queue comes back") }
@@ -814,7 +820,7 @@ enum Say {
     static var jamGuest: String { L("Jam") }
     static var offlineMode: String { L("Offline mode") }
     /// A jam shown to people nearby, by its host's device: "Pixel's jam".
-    static func nearbyJam(_ host: String) -> String { LF("%@’s Jam", host) }
+    static func nearbyJam(_ host: String) -> String { LF("%@’s Jam", host.isolatedName) }
     static var join: String { L("Join") }
     static var joining: String { L("Joining…") }
     static var notAnInvite: String { L("Not a Jam invite") }
@@ -864,14 +870,14 @@ enum Say {
     static var shareLastsChoices: [String] { [L("A day"), L("A week"), L("A month"), L("A year")] }
     /// A nori link opened to what this library does not hold; `sharedInBrowser` when its public link
     /// opened in Safari instead.
-    static func sharedElsewhere(_ name: String) -> String { LF("“%@” isn’t in this library", name) }
-    static func sharedInBrowser(_ name: String) -> String { LF("“%@” isn’t in this library. Opened in the browser.", name) }
-    static func jamEnded(_ host: String) -> String { host.isEmpty ? L("The Jam ended") : LF("%@ ended the Jam", host) }
+    static func sharedElsewhere(_ name: String) -> String { LF("“%@” isn’t in this library", name.isolatedName) }
+    static func sharedInBrowser(_ name: String) -> String { LF("“%@” isn’t in this library. Opened in the browser.", name.isolatedName) }
+    static func jamEnded(_ host: String) -> String { host.isEmpty ? L("The Jam ended") : LF("%@ ended the Jam", host.isolatedName) }
     static var asked: String { L("Asked") }
-    static func jamOf(_ host: String) -> String { host.isEmpty ? "Jam" : LF("%@’s Jam", host) }
+    static func jamOf(_ host: String) -> String { host.isEmpty ? "Jam" : LF("%@’s Jam", host.isolatedName) }
     static func listening(_ n: Int) -> String { n == 0 ? L("No one yet") : LF("%lld joined", n) }
     /// The jam on the player: "Jam · Desk · 2 joined".
-    static func jamStrip(_ host: String, _ n: Int) -> String { LF("Jam · %@ · %@", host, listening(n)) }
+    static func jamStrip(_ host: String, _ n: Int) -> String { LF("Jam · %@ · %@", host.isolatedName, listening(n)) }
     /// The jam of a guest who is not in yet: whether it `waits` to be let in, or has yet to hear the host.
     static func jamOutside(waits: Bool) -> String { waits ? "Jam · " + L("Waiting for the host") : "Jam" }
     /// A jam guest paused its own listening; play joins the jam again.
@@ -881,13 +887,13 @@ enum Say {
         switch code {
         case 1: return jamWaitingToJoin
         case 2: return L("The host left. The Jam ends in 5 minutes.")
-        case 3: return LF("Paused by %@", host)
+        case 3: return LF("Paused by %@", host.isolatedName)
         case 4: return L("You can only listen on the host’s network")
         default: return nil
         }
     }
     static var jamWaitingToJoin: String { L("Waiting for the host to let you in") }
-    static func jamKnocking(_ name: String) -> String { LF("%@ wants to join", name) }
+    static func jamKnocking(_ name: String) -> String { LF("%@ wants to join", name.isolatedName) }
     static var jamLetIn: String { L("Let in") }
     static var jamRefuse: String { L("Decline") }
 
@@ -930,7 +936,7 @@ enum Say {
     static var failed: String { L("Failed") }
 
     static func autoeqSearch(_ n: Int) -> String { LF("Search %lld headphones", n) }
-    static func autoeqApplied(_ name: String) -> String { LF("Applied %@. The equalizer screen now holds that curve.", name) }
+    static func autoeqApplied(_ name: String) -> String { LF("Applied %@. The equalizer screen now holds that curve.", name.isolatedName) }
     /// Who measured it, the form and the target, whichever are known.
     static func autoeqCaption(_ c: Curve) -> String {
         let form: String
@@ -940,7 +946,7 @@ enum Say {
         case "earbud": form = L("earbud")
         default: form = c.form
         }
-        return [c.source, form, c.target].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [c.source, form, c.target].displayLine
     }
 
     /// Where a device is plugged in, when worth saying, by `nori_ios_devices` port code.
@@ -953,7 +959,7 @@ enum Say {
     }
 
     /// What the output button says to VoiceOver: "Output: Wired headphones".
-    static func outputDescription(port: Int, name: String?) -> String { LF("Output: %@", outputLabel(port: port, name: name)) }
+    static func outputDescription(port: Int, name: String?) -> String { LF("Output: %@", outputLabel(port: port, name: name).isolatedName) }
 
     /// A device's name: its own, or the app's for one without.
     static func outputName(port: Int, name: String?) -> String {

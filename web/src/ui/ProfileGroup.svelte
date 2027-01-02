@@ -10,7 +10,7 @@
   import { profileName } from "../state/sources.svelte";
   import type { Place, Profile, ProfileRow } from "../state/types";
   import { ui } from "../state/ui.svelte";
-  import { W } from "../words";
+  import { isolate, W } from "../words";
   import Icon from "./Icon.svelte";
   import ProfileMark from "./ProfileMark.svelte";
   import { motion, moveEase, still } from "./motion";
@@ -167,7 +167,7 @@
                 </button>
                 {#if editable}
                   {#if list.length > 1}
-                    <button class="glyph grip" data-handle data-hint={W.reorder} aria-label="{W.reorder} · {label(p)}" disabled={busy}
+                    <button class="glyph grip" data-handle data-hint={W.reorder} aria-label="{W.reorder} · {isolate(label(p))}" disabled={busy}
                       onkeydown={(e) => {
                         if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
                         e.preventDefault();
@@ -175,7 +175,7 @@
                         if (!e.repeat) void reorder(list, i, i + (e.key === "ArrowUp" ? -1 : 1));
                       }}><Icon name="menu" /></button>
                   {/if}
-                  <button class="glyph" data-hint={W.more} aria-label="{W.more} · {label(p)}" aria-haspopup="menu" disabled={busy} onclick={(e) => menu(e, member)}><Icon name="more-horiz" /></button>
+                  <button class="glyph" data-hint={W.more} aria-label="{W.more} · {isolate(label(p))}" aria-haspopup="menu" disabled={busy} onclick={(e) => menu(e, member)}><Icon name="more-horiz" /></button>
                 {/if}
               </div>
             {:else}

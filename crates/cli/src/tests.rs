@@ -4101,7 +4101,8 @@ fn home_offers_the_queue_left_and_the_mixes() {
     a.rules = nori_core::browse::profile_rules(false);
     a.go(View::Home);
     assert!(a.cmds.contains(&Cmd::LookForOffer), "{:?}", a.cmds);
-    let songs = vec![song("o1", "Left Off", 200), song("o2", "Next Up", 200)];
+    let mut songs = vec![song("o1", "Left Off", 200), song("o2", "Next Up", 200)];
+    songs[1].artist = "فيروز".into();
     let offer = QueueOffer { by: QueueBy::Nori, songs: songs.clone(), index: 1, position_ms: 42_000 };
     a.handle(Msg::Offer(Some(offer.clone())));
     let tiles = vec![MixTile { id: "favourites".into(), name: MixName::Favourites, covers: vec![], favourites: true }, MixTile { id: "quick".into(), name: MixName::QuickPicks, covers: vec![], favourites: false }];
@@ -4111,7 +4112,8 @@ fn home_offers_the_queue_left_and_the_mixes() {
     dump("home-offer", &s);
     let lines: Vec<&str> = s.lines().map(str::trim).collect();
     let at = lines.iter().position(|l| l.starts_with("Continue")).unwrap_or_else(|| panic!("{s}"));
-    assert!(lines[at].contains("Next Up  Artist · 2 of 2") && lines[at].ends_with("Resume   Close"), "{s}");
+    // Ratatui drops zero-width isolates from the cells without moving the buttons.
+    assert!(lines[at].contains("Next Up  فيروز · 2 of 2") && lines[at].ends_with("Resume   Close"), "{s}");
     assert!(lines[at + 2] == "For you" && lines[at + 3].starts_with("Favorites") && lines[at + 4].starts_with("Quick picks"), "{s}");
     // Enter on it plays the queue where it was left; d closes it; neither comes back.
     a.cmds.clear();

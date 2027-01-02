@@ -134,7 +134,7 @@ private struct NowView: View {
     var body: some View {
         SwiftUI.Group {
             switch family {
-            case .accessoryInline: Text(state.empty ? "nori" : "\(state.title) · \(state.artist)")
+            case .accessoryInline: Text(state.empty ? "nori" : "\(state.title.isolatedName) · \(state.artist.isolatedName)")
             case .accessoryRectangular:
                 VStack(alignment: .leading, spacing: 1) { Text(state.empty ? state.idleWords : state.title).font(.headline).lineLimit(1); Text(state.artist).font(.subheadline).lineLimit(1); if !state.empty { Progress(state: state) } }.frame(maxWidth: .infinity, alignment: .leading)
             case .systemMedium:
@@ -277,7 +277,7 @@ private struct LyricsView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Art(state: s, name: s.thumb, side: 26, radius: 6)
-                Text(s.empty ? s.words["lyrics"] ?? "nori" : [s.title, s.artist].filter { !$0.isEmpty }.joined(separator: " · ")).font(.custom("InterVariable", size: 12)).foregroundStyle(s.soft).lineLimit(1)
+                Text(s.empty ? s.words["lyrics"] ?? "nori" : [s.title, s.artist].displayLine).font(.custom("InterVariable", size: 12)).foregroundStyle(s.soft).lineLimit(1)
             }
             Spacer(minLength: 0)
             Text(entry.now).font(.custom("Literata-Regular", size: 20).weight(.semibold)).foregroundStyle(entry.note ? s.soft : s.text).lineLimit(3).minimumScaleFactor(0.8)

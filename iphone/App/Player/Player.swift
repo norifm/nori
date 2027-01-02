@@ -529,9 +529,9 @@ private struct OutputPlace: Identifiable {
         switch row["detail"] as? String {
         case "Playing" where local:
             // Said while another device plays too, even with the music here paused.
-            Nori.shared.now.playing ? Nori.shared.now.song.map { LF("Playing %@", $0.title) } : nil
+            Nori.shared.now.playing ? Nori.shared.now.song.map { LF("Playing %@", $0.title.isolatedName) } : nil
         case "Bring": Say.moveHere
-        case "Playing": LF("Playing %@", text("title"))
+        case "Playing": LF("Playing %@", text("title").isolatedName)
         case "Through": LF("Through %@", text("via"))
         case "Offline": L("Offline")
         case "Refused": Say.refused(data["refused"] as? Int ?? 0)

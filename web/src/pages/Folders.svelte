@@ -560,6 +560,7 @@
     height: 13px;
   }
   .crumb {
+    unicode-bidi: plaintext;
     padding: 2px 5px;
     border-radius: 6px;
     font-size: 14px;

@@ -8,7 +8,7 @@
   import { player } from "../state/player.svelte";
   import type { Station } from "../state/types";
   import { ui } from "../state/ui.svelte";
-  import { W } from "../words";
+  import { isolate, W } from "../words";
   import Cover from "../ui/Cover.svelte";
   import Empty from "../ui/Empty.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -72,10 +72,10 @@
             <span class="art"><Cover src={s.song.cover} />{#if on}<span class="playing"><PlayingBars moving={player.advancing} w={18} h={17} /></span>{/if}</span>
             <span class="text">
               <span class="name clip">{s.name}</span>
-              <span class="line clip">{on && player.song!.title !== s.name ? `${player.song!.title} · ${player.song!.artist}` : s.song.artist}</span>
+              <span class="line clip">{on && player.song!.title !== s.name ? `${isolate(player.song!.title)} · ${isolate(player.song!.artist)}` : s.song.artist}</span>
             </span>
           </button>
-          <button class="remove" aria-label="{W.delete} · {s.name}" data-hint={W.delete} onclick={() => void remove(s)}><Icon name="trash" /></button>
+          <button class="remove" aria-label="{W.delete} · {isolate(s.name)}" data-hint={W.delete} onclick={() => void remove(s)}><Icon name="trash" /></button>
         </li>
       {/each}
     </ul>

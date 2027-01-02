@@ -67,7 +67,7 @@ pub fn scrobbler_address_hint(kind: nori_core::settings::ScrobblerKind) -> &'sta
 
 /// Who a scrobbling account is, and where, when not its kind's own service.
 pub fn scrobbler_detail(a: &nori_core::settings::SavedScrobbler) -> String {
-    [a.user.clone(), nori_core::settings::label("", &a.url)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+    [isolate(&a.user).into_owned(), nori_core::settings::label("", &a.url)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 pub fn all() -> &'static str {
@@ -98,7 +98,7 @@ pub fn first_run() -> crate::FirstRunWords {
 
 /// Under it, for a profile whose server refuses its login.
 pub fn signed_you_out(name: &str) -> String {
-    tr("{name} signed you out. Sign in again to see your library and likes.").replace("{name}", name)
+    tr("{name} signed you out. Sign in again to see your library and likes.").replace("{name}", &isolate(name))
 }
 
 pub const REPO_HINT: &str = "user/repo or https://…/index.json";
@@ -120,23 +120,23 @@ pub fn pace(speed_bps: i64, eta_s: i64) -> String {
 /// from every paired device.
 pub fn remove_profile(name: &str, synced: bool) -> (String, &'static str) {
     let note = if synced { tr("It’s removed from all your devices.") } else { tr("What nori keeps for it on this computer goes with it.") };
-    (tr("Remove {name}?").replace("{name}", name), note)
+    (tr("Remove {name}?").replace("{name}", &isolate(name)), note)
 }
 
 /// Asks before group `name` is removed; its members are kept.
 pub fn remove_group(name: &str, synced: bool) -> (String, &'static str) {
     let note = if synced { tr("This group will be removed from all your devices. Its profiles will stay in nori.") } else { tr("The profiles will stay in nori. The group’s queue and mixes will be deleted.") };
-    (tr("Remove {name}?").replace("{name}", name), note)
+    (tr("Remove {name}?").replace("{name}", &isolate(name)), note)
 }
 
 /// The dialog asking which library playback-only profile `name` plays for.
 pub fn use_with(name: &str) -> String {
-    tr("Use {name} with").replace("{name}", name)
+    tr("Use {name} with").replace("{name}", &isolate(name))
 }
 
 /// Playback-only profile `name` has no library here to play for.
 pub fn needs_library(name: &str) -> String {
-    tr("Add a library to use {name}").replace("{name}", name)
+    tr("Add a library to use {name}").replace("{name}", &isolate(name))
 }
 
 pub fn add_profile() -> &'static str {
@@ -149,7 +149,7 @@ pub fn not_now() -> &'static str {
 
 /// Asks before removing `name`.
 pub fn remove_plugin(name: &str) -> String {
-    tr("Remove {name}?").replace("{name}", name)
+    tr("Remove {name}?").replace("{name}", &isolate(name))
 }
 
 /// The install sheet's lines for `p`: what it says of itself, what it is and may reach, where it comes
@@ -234,7 +234,7 @@ pub fn host(url: &str) -> &str {
 
 /// A repo that couldn't be read, in the browser.
 pub fn repo_failed(f: &nori_plugins::RepoFailure) -> String {
-    format!("{} · {}", repo_name(&f.repo), repo_problem(f.problem))
+    format!("{} · {}", isolate(&repo_name(&f.repo)), repo_problem(f.problem))
 }
 
 /// A group's head in the search field's preview.
@@ -416,7 +416,7 @@ pub fn nothing_has(text: &str) -> String {
 /// Where lyrics came from and how finely they are timed: "From LRCLIB · timed line by line".
 pub fn lyrics_from(origin: &nori_core::lyrics_sources::LyricsOrigin, synced: bool, word_timed: bool, plugin_name: &dyn Fn(&str) -> String) -> String {
     let timed = if !synced { tr("not timed") } else if word_timed { tr("timed word by word") } else { tr("timed line by line") };
-    message(tr("From {name} · {timed}"), &[("name", &lyrics_origin(origin, plugin_name)), ("timed", timed)])
+    message(tr("From {name} · {timed}"), &[("name", &isolate(&lyrics_origin(origin, plugin_name))), ("timed", timed)])
 }
 
 /// Who moved the lyrics' timing, and by how much.
@@ -438,7 +438,7 @@ pub fn lyrics_shift(ms: i64) -> String {
 }
 
 pub fn added_to_playlist(name: &str) -> String {
-    tr("Added to {name}").replace("{name}", name)
+    tr("Added to {name}").replace("{name}", &isolate(name))
 }
 
 /// What a playlist the picker offers has of the `asked` songs: its `count` of songs when none, else how many.
@@ -468,15 +468,15 @@ pub fn import_cut(songs: usize) -> String {
 }
 
 pub fn playlist_created(name: &str) -> String {
-    tr("Made {name}").replace("{name}", name)
+    tr("Made {name}").replace("{name}", &isolate(name))
 }
 
 pub fn removed_from_playlist(name: &str) -> String {
-    tr("Removed from {name}").replace("{name}", name)
+    tr("Removed from {name}").replace("{name}", &isolate(name))
 }
 
 pub fn playlist_deleted(name: &str) -> String {
-    tr("Deleted {name}").replace("{name}", name)
+    tr("Deleted {name}").replace("{name}", &isolate(name))
 }
 
 /// A playlist of source `source`, which takes only that source's songs.
@@ -600,12 +600,12 @@ pub fn reached_id(r: &nori_core::remote::ReachedOutput) -> String {
 }
 
 pub fn through(device: &str) -> String {
-    tr("Through {device}").replace("{device}", device)
+    tr("Through {device}").replace("{device}", &isolate(device))
 }
 
 /// Guests in the jam, including those only watching.
 pub fn jam_on(device: &str) -> String {
-    tr("On %1$s").replace("%1$s", device)
+    tr("On %1$s").replace("%1$s", &isolate(device))
 }
 
 /// The strip while someone waits for this computer to decide: "Jam · Ana wants to join".
@@ -615,7 +615,7 @@ pub fn jam_called(calling: &str) -> String {
 
 /// Under a song a guest asked for.
 pub fn jam_waiting(host: &str) -> String {
-    tr("Waiting for {host}").replace("{host}", host)
+    tr("Waiting for {host}").replace("{host}", &isolate(host))
 }
 
 pub fn jam_asked(from: &str) -> String {
@@ -636,7 +636,7 @@ pub fn jam_home_only(address: &str) -> String {
 }
 
 pub fn removed(title: &str) -> String {
-    tr("Removed “{title}”").replace("{title}", title)
+    tr("Removed “{title}”").replace("{title}", &isolate(title))
 }
 
 /// The undo pill after the queue is cleared.
@@ -793,11 +793,11 @@ pub fn autoeq_caption(e: &nori_core::AutoEqEntry) -> String {
         "earbud" => tr("earbud"),
         other => other,
     };
-    [e.source.as_str(), form, e.target.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+    [e.source.as_str(), form, e.target.as_str()].into_iter().filter(|s| !s.is_empty()).map(isolate).collect::<Vec<_>>().join(" · ")
 }
 
 pub fn autoeq_applied(name: &str) -> String {
-    tr("The equalizer is now {name}’s AutoEQ curve.").replace("{name}", name)
+    tr("The equalizer is now {name}’s AutoEQ curve.").replace("{name}", &isolate(name))
 }
 
 /// Over the curves suggested for the output playing.
@@ -852,15 +852,15 @@ pub fn identities_title(kind: nori_core::providers::IdentityKind) -> &'static st
 /// The downloads' progress card in words: its title, the line under it, and how long and how fast.
 pub fn progress(p: &nori_core::transfers::Progress) -> [String; 3] {
     use nori_core::transfers::{NoticeKind, Progress};
-    let join = |parts: &[String]| parts.iter().filter(|p| !p.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
+    let join = |parts: &[String]| parts.iter().filter(|p| !p.is_empty()).map(|p| isolate(p)).collect::<Vec<_>>().join(" · ");
     match p {
         Progress::Fetching(n) => {
             let of = done_of(n.position, n.total);
             let title = match n.kind {
                 NoticeKind::Waiting => tr("Waiting for a network").to_string(),
-                NoticeKind::OneNamed => tr("Downloading “{name}”").replace("{name}", &n.current),
+                NoticeKind::OneNamed => tr("Downloading “{name}”").replace("{name}", &isolate(&n.current)),
                 NoticeKind::One => tr_plural("said_downloading", 1, "Downloading 1 song", "Downloading %d songs"),
-                NoticeKind::Many if !n.label.is_empty() => tr("Downloading “{name}”").replace("{name}", &n.label),
+                NoticeKind::Many if !n.label.is_empty() => tr("Downloading “{name}”").replace("{name}", &isolate(&n.label)),
                 NoticeKind::Many => tr("Downloading {of}").replace("{of}", &of),
             };
             let counted = n.kind == NoticeKind::Waiting || (n.kind == NoticeKind::Many && !n.label.is_empty());
@@ -978,7 +978,8 @@ pub fn filled(template: &str, value: &str) -> String {
 /// Puts a window's words through the table: `L10n.t`, and `L10n.f` for a sentence around one value.
 pub fn bind(l10n: crate::L10n<'_>) {
     l10n.on_tr(|s| tr(&s).into());
-    l10n.on_fill(|s, value| filled(&s, &value).into());
+    l10n.on_fill(|s, value| filled(&s, &isolate(&value)).into());
+    l10n.on_pair(|first, second| name_pair(&first, &second).into());
     l10n.set_bound(true);
 }
 

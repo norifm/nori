@@ -9,7 +9,7 @@
   import { latest } from "../rpc";
   import { sync } from "../state/sync.svelte";
   import { ui } from "../state/ui.svelte";
-  import { W } from "../words";
+  import { isolate, W } from "../words";
   import { copyLink } from "./copyLink";
   import { choices } from "./choices";
   import { qrCode, type Qr } from "./qr";
@@ -123,7 +123,7 @@
       {#if v?.pairing === "Confirm"}
         {@const c = v.confirm}
         <!-- A browser with no profile yet gives none: the question names only the device. -->
-        <h3 id="pair-confirm-title">{c.profiles === 0 ? `${W.syncPair} · ${c.name}` : W.syncConfirmTitle(c.name, c.profiles)}</h3>
+        <h3 id="pair-confirm-title">{c.profiles === 0 ? `${W.syncPair} · ${isolate(c.name)}` : W.syncConfirmTitle(c.name, c.profiles)}</h3>
         <p class="words" id="pair-words">{c.words.join("  ")}</p>
         <p class="sub check">{W.syncConfirmWords}</p>
         {#if c.leaves !== null}<p>{W.syncConfirmLeaves(c.name, c.leaves)}</p>{/if}

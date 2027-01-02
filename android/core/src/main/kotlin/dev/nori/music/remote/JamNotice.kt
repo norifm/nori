@@ -8,12 +8,13 @@ import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import dev.nori.music.core.R
+import dev.nori.music.text.isolatedName
 import dev.nori.music.ffi.JamCall
 
 /** Who waits for this phone to decide in its jam: "Maya wants to join". */
 fun jamCallWords(res: Resources, call: JamCall): String = when (call) {
-    is JamCall.Knock -> res.getString(R.string.jam_knocking, call.name)
-    is JamCall.Song -> res.getString(R.string.jam_asks_song, call.name, call.title)
+    is JamCall.Knock -> res.getString(R.string.jam_knocking, call.name.isolatedName())
+    is JamCall.Song -> res.getString(R.string.jam_asks_song, call.name.isolatedName(), call.title.isolatedName())
 }
 
 /**

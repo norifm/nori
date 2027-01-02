@@ -6,6 +6,7 @@ pub mod settings;
 mod translate;
 pub use translate::{language, set_language, tr, tr_plural};
 
+pub use nori_core::lines::isolate;
 use nori_core::numbers::{self, POINT};
 use nori_core::transport::{FailureKind, NetError};
 use nori_core::providers::Kinds;
@@ -44,6 +45,16 @@ impl Noun {
             Self::Entry => format!("{n} {}", if n == 1 { "entry" } else { "entries" }),
         }
     }
+}
+
+/// Two names on the same display line. Keep each in its own direction.
+pub fn name_pair(first: &str, second: &str) -> String {
+    format!("{} · {}", isolate(first), isolate(second))
+}
+
+/// Home filter labels may include a source. The raw label travels back with the selection.
+pub fn filter_label(label: &str) -> String {
+    label.rsplit_once(" · ").map_or_else(|| label.to_owned(), |(filter, source)| name_pair(filter, source))
 }
 
 /// Fills named placeholders in a translated template.
@@ -222,12 +233,12 @@ pub fn setup_answer(answer: nori_core::setup::SetupAnswer) -> (&'static str, &'s
 pub fn profile_waits(name: &str, wait: nori_core::providers::ProfileWait) -> String {
     use nori_core::providers::ProfileWait as W;
     match wait {
-        W::Install => tr("This profile plays from {name}, a plugin that isn’t installed.").replace("{name}", name),
-        W::Update => tr("This profile plays from {name}, a plugin being updated for this version of nori.").replace("{name}", name),
-        W::UpdateByUser => tr("This profile plays from {name}, a plugin with an update for this version of nori in Settings › Plugins.").replace("{name}", name),
-        W::TurnOn => tr("This profile plays from {name}, a plugin that’s off.").replace("{name}", name),
-        W::PluginsOn => tr("This profile plays from {name}, a plugin, and plugins are off.").replace("{name}", name),
-        W::NoPlugins => tr("This profile plays from {name}, a plugin, which can’t run here.").replace("{name}", name),
+        W::Install => tr("This profile plays from {name}, a plugin that isn’t installed.").replace("{name}", &isolate(name)),
+        W::Update => tr("This profile plays from {name}, a plugin being updated for this version of nori.").replace("{name}", &isolate(name)),
+        W::UpdateByUser => tr("This profile plays from {name}, a plugin with an update for this version of nori in Settings › Plugins.").replace("{name}", &isolate(name)),
+        W::TurnOn => tr("This profile plays from {name}, a plugin that’s off.").replace("{name}", &isolate(name)),
+        W::PluginsOn => tr("This profile plays from {name}, a plugin, and plugins are off.").replace("{name}", &isolate(name)),
+        W::NoPlugins => tr("This profile plays from {name}, a plugin, which can’t run here.").replace("{name}", &isolate(name)),
     }
 }
 
@@ -237,7 +248,7 @@ pub fn continue_as_guest() -> &'static str {
 
 /// The button that adds a provider and opens its sign-in; the title of its sign-in window.
 pub fn provider_sign_in(name: &str) -> String {
-    tr("Sign in to {name}").replace("{name}", name)
+    tr("Sign in to {name}").replace("{name}", &isolate(name))
 }
 
 /// Asks before stopping `unfinished` downloads, and what that does.
@@ -296,7 +307,7 @@ pub fn picture_error(e: nori_covers::PictureError) -> &'static str {
 
 /// Asks before a plugin may connect to any website.
 pub fn allow_any_host(name: &str) -> String {
-    tr("Let {name} connect to any website?").replace("{name}", name)
+    tr("Let {name} connect to any website?").replace("{name}", &isolate(name))
 }
 
 /// What connecting to any website lets a plugin do, under [`allow_any_host`].
@@ -305,7 +316,7 @@ pub fn any_host_reach() -> &'static str {
 }
 
 pub fn allow_pipes(name: &str) -> String {
-    tr("Let {name} talk to Discord on this computer?").replace("{name}", name)
+    tr("Let {name} talk to Discord on this computer?").replace("{name}", &isolate(name))
 }
 
 /// What talking to Discord lets a plugin do, under [`allow_pipes`].
@@ -315,7 +326,7 @@ pub fn pipes_reach() -> &'static str {
 
 /// Asks before installing `name` at `version`.
 pub fn install_version(name: &str, version: &str) -> String {
-    message(tr("Install {name} {version}?"), &[("name", name), ("version", version)])
+    message(tr("Install {name} {version}?"), &[("name", &isolate(name)), ("version", version)])
 }
 
 pub fn noise(n: nori_plugins::Noise) -> &'static str {
@@ -330,7 +341,7 @@ pub fn noise(n: nori_plugins::Noise) -> &'static str {
 
 /// A device's name and its battery: "WH-1000XM5 · 80%".
 pub fn with_level(name: &str, level: u8) -> String {
-    format!("{name} · {level}%")
+    format!("{} · {level}%", isolate(name))
 }
 
 pub fn update_to(version: &str) -> String {
@@ -485,7 +496,7 @@ pub fn plugin_stopped(stopped: nori_plugins::Stopped) -> &'static str {
 
 /// Plugins updated on their own: each one's name and new version.
 pub fn plugins_updated(updated: &[(String, String)]) -> String {
-    let each: Vec<String> = updated.iter().map(|(name, to)| message(tr("{name} to {to}"), &[("name", name), ("to", to)])).collect();
+    let each: Vec<String> = updated.iter().map(|(name, to)| message(tr("{name} to {to}"), &[("name", &isolate(name)), ("to", to)])).collect();
     tr("Updated {value}").replace("{value}", &each.join(", "))
 }
 
@@ -856,7 +867,7 @@ pub fn song_action(a: &nori_core::menus::SongAction) -> String {
         A::StopDownload => tr("Stop download").into(),
         A::Download => tr("Download").into(),
         A::GoToAlbum { .. } => tr("Go to album").into(),
-        A::GoToArtist { name, named: true, .. } => tr("Go to {name}").replace("{name}", name),
+        A::GoToArtist { name, named: true, .. } => tr("Go to {name}").replace("{name}", &isolate(name)),
         A::GoToArtist { named: false, .. } => tr("Go to artist").into(),
         A::AddToLibrary => tr("Add to library").into(),
         A::Lyrics => tr("Lyrics timing").into(),
@@ -881,12 +892,12 @@ pub fn sleep_choice(c: &nori_core::menus::SleepChoice) -> String {
 
 /// A nori link opened to what this library does not hold.
 pub fn shared_elsewhere(name: &str) -> String {
-    tr("“{name}” isn’t in this library").replace("{name}", name)
+    tr("“{name}” isn’t in this library").replace("{name}", &isolate(name))
 }
 
 /// The same, its public link opened in the browser instead.
 pub fn shared_in_browser(name: &str) -> String {
-    tr("“{name}” isn’t in this library. Opened in the browser.").replace("{name}", name)
+    tr("“{name}” isn’t in this library. Opened in the browser.").replace("{name}", &isolate(name))
 }
 
 /// Why a link gave no list to import (`Client::playlist_link_read`).
@@ -939,7 +950,7 @@ pub fn this_computer() -> &'static str {
 }
 
 pub fn playing_song(title: &str) -> String {
-    tr("Playing {title}").replace("{title}", title)
+    tr("Playing {title}").replace("{title}", &isolate(title))
 }
 
 pub fn device_line(d: &nori_core::remote::RemoteDevice, detail: nori_core::places::PlaceDetail) -> String {
@@ -968,7 +979,7 @@ pub fn device_line(d: &nori_core::remote::RemoteDevice, detail: nori_core::place
 
 /// The player's strip while another device plays.
 pub fn playing_on(device: &str) -> String {
-    tr("Playing on {device}").replace("{device}", device)
+    tr("Playing on {device}").replace("{device}", &isolate(device))
 }
 
 /// Guests in the jam, including those only watching.
@@ -986,7 +997,7 @@ pub fn jam_strip(n: usize) -> String {
 
 /// A guest's strip: "Jam · Desk · 2 joined".
 pub fn jam_guest_strip(host: &str, listening: &str) -> String {
-    message(tr("Jam · {host} · {value}"), &[("host", host), ("value", listening)])
+    message(tr("Jam · {host} · {value}"), &[("host", &isolate(host)), ("value", listening)])
 }
 
 pub fn jam_people(n: usize) -> String {
@@ -1017,7 +1028,7 @@ pub fn jam_paused_here() -> &'static str {
 }
 
 pub fn jam_ended(host: Option<&str>) -> String {
-    host.map_or(tr("The Jam ended").into(), |h| tr("{h} ended the Jam").replace("{h}", h))
+    host.map_or(tr("The Jam ended").into(), |h| tr("{h} ended the Jam").replace("{h}", &isolate(h)))
 }
 
 /// Why a jam was not joined.
@@ -1046,7 +1057,7 @@ pub fn jam_along(l: nori_core::remote::Listening) -> &'static str {
 
 /// A jam shown to people nearby, by its host's name: "Pixel's jam".
 pub fn nearby_jam(host: &str) -> String {
-    tr("{host}’s Jam").replace("{host}", host)
+    tr("{host}’s Jam").replace("{host}", &isolate(host))
 }
 
 pub fn jam_unsupported() -> &'static str {
@@ -1078,7 +1089,7 @@ pub fn jam_failed(e: &nori_core::remote::JamError, hosting: bool) -> String {
 
 /// Who knocks under Ask me first: "Ana wants to join".
 pub fn jam_knocking(name: &str) -> String {
-    tr("{name} wants to join").replace("{name}", name)
+    tr("{name} wants to join").replace("{name}", &isolate(name))
 }
 
 /// Who waits for this computer to decide in its jam: someone at the door, or a song asked for.
@@ -1086,7 +1097,7 @@ pub fn jam_call(call: &nori_core::remote::JamCall) -> String {
     use nori_core::remote::JamCall;
     match call {
         JamCall::Knock { name, .. } => jam_knocking(name),
-        JamCall::Song { name, title, .. } => message(tr("{name} asked for “{title}”"), &[("name", name), ("title", title)]),
+        JamCall::Song { name, title, .. } => message(tr("{name} asked for “{title}”"), &[("name", &isolate(name)), ("title", &isolate(title))]),
     }
 }
 
@@ -1096,14 +1107,14 @@ pub fn jam_note(note: &nori_core::remote::JamNote) -> String {
     match note {
         JamNote::Waiting => tr("Waiting for the host to let you in").into(),
         JamNote::HostGone => tr("The host left. The Jam ends in 5 minutes.").into(),
-        JamNote::Paused { host } => tr("Paused by {host}").replace("{host}", host),
+        JamNote::Paused { host } => tr("Paused by {host}").replace("{host}", &isolate(host)),
         JamNote::RequestsOnly => tr("Guests can request songs, but not listen").into(),
         JamNote::Unreachable { why: Unreachable::HomeOnly } => tr("Guests can only listen on your home network").into(),
         JamNote::Unreachable { why: Unreachable::SharingOff } => tr("Turn on sharing in Navidrome so guests can listen").into(),
         JamNote::Unreachable { why: Unreachable::NoAnswer } => tr("Your server didn’t answer a guest").into(),
         JamNote::Unreachable { why: Unreachable::SameNetworkOnly } => tr("Guests can only listen on your network").into(),
         JamNote::Unreachable { why: Unreachable::NoPlugin } => tr("A guest needs this library’s plugin to listen").into(),
-        JamNote::NeedsPlugin { plugin } => tr("Install {plugin} to listen from another network").replace("{plugin}", plugin),
+        JamNote::NeedsPlugin { plugin } => tr("Install {plugin} to listen from another network").replace("{plugin}", &isolate(plugin)),
     }
 }
 
@@ -1183,7 +1194,7 @@ pub fn profile_icon_name(icon: nori_core::settings::ProfileIcon, provider: &str,
         ProfileIcon::Picture => tr("Your picture"),
         ProfileIcon::Letter if picture => tr("Picture"),
         ProfileIcon::Letter => return match letter {
-            Some(letter) => format!("{} · {letter}", tr("Letter")),
+            Some(letter) => format!("{} · {}", tr("Letter"), isolate(letter)),
             None => tr("Letter").into(),
         },
         ProfileIcon::Provider => provider,
@@ -1229,7 +1240,7 @@ pub fn android_form(template: &str, value: &str) -> String {
 /// The undo pill after a song is taken out of the queue.
 /// Where the offered song stands in its queue, on Home's Continue card: "Artist · 3 of 12".
 pub fn offer_place(artist: &str, at: usize, of: usize) -> String {
-    message(tr("{artist} · {at} of {of}"), &[("artist", artist), ("at", &at.to_string()), ("of", &of.to_string())])
+    message(tr("{artist} · {at} of {of}"), &[("artist", &isolate(artist)), ("at", &at.to_string()), ("of", &of.to_string())])
 }
 
 /// The song in flight of the batch's: "34 of 412".
@@ -1324,7 +1335,7 @@ pub fn unpair() -> &'static str {
 }
 
 pub fn unpair_device(name: &str) -> String {
-    tr("Unpair {name}?").replace("{name}", name)
+    tr("Unpair {name}?").replace("{name}", &isolate(name))
 }
 
 pub fn unpair_note() -> &'static str {
@@ -1417,7 +1428,7 @@ pub fn keep_both() -> &'static str {
 }
 
 pub fn merge_groups(name: &str) -> String {
-    tr("Merge device groups with %1$s?").replace("%1$s", name)
+    tr("Merge device groups with %1$s?").replace("%1$s", &isolate(name))
 }
 
 pub fn merge_title() -> &'static str {
@@ -1443,7 +1454,7 @@ pub fn installed_from_file() -> &'static str {
 /// A sign-in to another account than the one profile sync holds, `name`d when known.
 pub fn other_account(name: Option<&str>) -> String {
     match name {
-        Some(name) => tr("This profile syncs with %1$s. Sign in to that account.").replace("%1$s", name),
+        Some(name) => tr("This profile syncs with %1$s. Sign in to that account.").replace("%1$s", &isolate(name)),
         None => tr("This profile syncs with another account. Sign in to that one.").into(),
     }
 }
@@ -1464,19 +1475,19 @@ pub fn new_code() -> &'static str {
 pub fn give_sign_ins(name: &str, profiles: u32) -> String {
     match profiles {
         // A device with no profile yet gives none: the question names only the device.
-        0 => format!("{} · {name}", pair_a_device()),
+        0 => format!("{} · {}", pair_a_device(), isolate(name)),
         n => named_count(&tr_plural("sync_confirm_title", n.into(), "Give %1$s your sign-ins for %2$d profile?", "Give %1$s your sign-ins for %2$d profiles?"), name, n),
     }
 }
 
 /// The new device asks before it joins the devices of `name`, which took its code.
 pub fn join_devices(name: &str) -> String {
-    tr("Join %1$s’s devices?").replace("%1$s", name)
+    tr("Join %1$s’s devices?").replace("%1$s", &isolate(name))
 }
 
 /// This side said yes; `name` has yet to.
 pub fn waiting_for(name: &str) -> String {
-    tr("Waiting for %1$s to confirm…").replace("%1$s", name)
+    tr("Waiting for %1$s to confirm…").replace("%1$s", &isolate(name))
 }
 
 /// The new device `name` leaves its group of `others` other devices.
@@ -1486,7 +1497,7 @@ pub fn leaves_group(name: &str, others: u32) -> String {
 
 /// An Android plural's value filled: its `%2$d` with `n`, its `%1$s` with `name`.
 fn named_count(template: &str, name: &str, n: u32) -> String {
-    template.replace("%2$d", &n.to_string()).replace("%1$s", name)
+    template.replace("%2$d", &n.to_string()).replace("%1$s", &isolate(name))
 }
 
 /// Why pairing stopped or refused a code; `showing` on the device that shows its code, whose code ran out.
@@ -1495,7 +1506,7 @@ pub fn pairing_refused(reason: &nori_core::sync::PairingRefused, showing: bool) 
     match reason {
         R::NotACode => tr("This isn’t a nori pairing code.").into(),
         R::Newer => tr("Update nori to pair.").into(),
-        R::MissingKey { name } => tr("Update nori on %1$s and reconnect it before merging.").replace("%1$s", name),
+        R::MissingKey { name } => tr("Update nori on %1$s and reconnect it before merging.").replace("%1$s", &isolate(name)),
         R::MergeUnconfirmed => tr("Merge not confirmed. Check your devices before trying again.").into(),
         R::Older => tr("Update nori on the other device.").into(),
         R::Expired if showing => tr("This code expired.").into(),
@@ -1521,15 +1532,15 @@ fn time_of_day(at: i64, offset_s: i64) -> String {
 pub fn sync_notice(e: &nori_core::sync::SyncEvent) -> String {
     use nori_core::sync::SyncEvent as E;
     match e {
-        E::NewDevice { name } => tr("New device paired: %1$s").replace("%1$s", name),
-        E::DeviceLeft { name } => tr("%1$s stopped syncing with this computer.").replace("%1$s", name),
-        E::Unpaired { name } => tr("%1$s unpaired this computer.").replace("%1$s", name),
+        E::NewDevice { name } => tr("New device paired: %1$s").replace("%1$s", &isolate(name)),
+        E::DeviceLeft { name } => tr("%1$s stopped syncing with this computer.").replace("%1$s", &isolate(name)),
+        E::Unpaired { name } => tr("%1$s unpaired this computer.").replace("%1$s", &isolate(name)),
         E::UpdateThis => tr("Update nori to keep syncing.").into(),
-        E::UpdateOther { name } => tr("Update nori on %1$s to keep syncing.").replace("%1$s", name),
+        E::UpdateOther { name } => tr("Update nori on %1$s to keep syncing.").replace("%1$s", &isolate(name)),
         E::Refused { reason } => sync_refused(*reason),
-        E::Conflict { profile, kept, other, .. } => tr("“%1$s” was changed on %2$s and %3$s. Kept %3$s’s.").replace("%3$s", kept).replace("%2$s", other).replace("%1$s", profile),
-        E::RemovedWhileChanged { profile, removed, changed, .. } => tr("“%1$s” was removed on %2$s while %3$s changed it.").replace("%3$s", changed).replace("%2$s", removed).replace("%1$s", profile),
-        E::CertificateDropped { profile } => tr("“%1$s” moved to another server. Choose its certificate again.").replace("%1$s", profile),
+        E::Conflict { profile, kept, other, .. } => tr("“%1$s” was changed on %2$s and %3$s. Kept %3$s’s.").replace("%3$s", &isolate(kept)).replace("%2$s", &isolate(other)).replace("%1$s", &isolate(profile)),
+        E::RemovedWhileChanged { profile, removed, changed, .. } => tr("“%1$s” was removed on %2$s while %3$s changed it.").replace("%3$s", &isolate(changed)).replace("%2$s", &isolate(removed)).replace("%1$s", &isolate(profile)),
+        E::CertificateDropped { profile } => tr("“%1$s” moved to another server. Choose its certificate again.").replace("%1$s", &isolate(profile)),
         E::CopyTooLarge => tr("Your profiles are too large for the encrypted copy.").into(),
     }
 }
@@ -1588,7 +1599,7 @@ pub fn your_devices_count(paired: bool, others: usize) -> String {
 
 /// Asks before Sync this profile goes off on a profile that syncs.
 pub fn stop_syncing(name: &str) -> (String, &'static str) {
-    (tr("Stop syncing %1$s?").replace("%1$s", name), tr("Keep it on your other devices?"))
+    (tr("Stop syncing %1$s?").replace("%1$s", &isolate(name)), tr("Keep it on your other devices?"))
 }
 
 /// Asks which devices use another address given to a profile that syncs: the question, its line, then all
