@@ -33,10 +33,10 @@ fn correlation(sung: &Sung, a: u32, b: u32) -> Option<f32> {
         }
     }
     // Subtract the time means without storing the two windows.
-    for i in 0..LETTERS {
-        aa -= totals[0][i] * totals[0][i] / N as f32;
-        ab -= totals[0][i] * totals[1][i] / N as f32;
-        bb -= totals[1][i] * totals[1][i] / N as f32;
+    for (x, y) in totals[0].iter().zip(&totals[1]) {
+        aa -= x * x / N as f32;
+        ab -= x * y / N as f32;
+        bb -= y * y / N as f32;
     }
     if aa < 1. || bb < 1. {
         return None;

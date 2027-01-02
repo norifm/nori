@@ -436,8 +436,9 @@ mod tests {
         // Keep the melody but remove the spelling of one distinct word.
         for i in [1, 7, 13] {
             let w = &chain.words[i];
-            for k in w.at + 1..w.at + w.len {
-                song.letters[path[k].0 as usize][chain.codes[k] as usize] = -9.;
+            let rest = w.at + 1..w.at + w.len;
+            for (at, &code) in path[rest.clone()].iter().zip(&chain.codes[rest]) {
+                song.letters[at.0 as usize][code as usize] = -9.;
             }
         }
         assert_eq!(recover(&song), lyrics.lines);
