@@ -19226,6 +19226,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_volume_button_restores_the_level_it_muted() {
+        testing_platform();
+        let (ui, bar) = window_and_pill();
+        let shown = bar.as_weak();
+        ui.on_set_volume(move |v| shown.unwrap().set_volume(v));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+        slint::platform::update_timers_and_animations();
+        bar.window().take_snapshot().unwrap();
+        let button = i_slint_backend_testing::ElementHandle::find_by_accessible_label(&bar, "Volume").next().unwrap();
+        let (at, size) = (button.absolute_position(), button.size());
+        let toggle = || press(bar.window(), at.x + size.width / 2.0, at.y + size.height / 2.0, slint::platform::PointerEventButton::Left);
+
+        for level in [0.375, 0.16, 1.0] {
+            bar.set_volume(level);
+            for _ in 0..2 {
+                toggle();
+                assert_eq!(bar.get_volume(), 0.0);
+                toggle();
+                assert_eq!(bar.get_volume(), level);
+            }
+        }
+    }
+
+    #[test]
     fn the_wheel_moves_only_the_bar_under_it() {
         testing_platform();
         let bar = pill();
