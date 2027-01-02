@@ -951,6 +951,14 @@ dialog.card .end {
   min-width: 0;
 }
 
+/* Literata's descenders hang under a tight line box. Where the text is cut, its box reaches down to hold
+   them, without taking more room. The browser still draws the line after a clamp, so a title of several
+   lines sets a smaller `--descent` and lines far enough apart to keep that line's accents out of it. */
+.descends {
+  padding-bottom: var(--descent, 0.2em);
+  margin-bottom: calc(-1 * var(--descent, 0.2em));
+}
+
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;

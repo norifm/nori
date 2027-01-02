@@ -83,7 +83,7 @@
       <div class="art" oncontextmenu={menu}><Cover src={s.cover} radius="var(--r-cover)" /><Sleeve song={s.key} /></div>
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div class="title-row" oncontextmenu={menu}>
-        <span class="title clip">{s.title}</span>
+        <span class="title clip descends">{s.title}</span>
         {#if !s.unsealed && !n?.asks}<Seal what="song" id={s.id} source={s.source} on={!!s.starred} />{/if}
       </div>
       <div class="line clip">
@@ -129,7 +129,7 @@
       {/if}
       <div class="phone-title">
         <div class="names">
-          <span class="name clip">{s.title}</span>
+          <span class="name clip descends">{s.title}</span>
           {#if s.artistId}<a class="artist clip" href={itemHref("artist", s.artistId, s)} onclick={(e) => leave(e, "artist", s.artistId!)}>{s.artist}</a>{:else}<span class="artist clip">{s.artist}</span>{/if}
           {#if s.albumId}<a class="album clip" href={itemHref("album", s.albumId, s)} onclick={(e) => leave(e, "album", s.albumId!)}>{s.album || W.single}</a>{:else if s.album}<span class="album clip">{s.album}</span>{/if}
         </div>
