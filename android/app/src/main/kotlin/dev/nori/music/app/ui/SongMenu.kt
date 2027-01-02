@@ -291,7 +291,7 @@ private fun PlaylistEditor(p: Playlist, actions: ActionsViewModel, close: () -> 
                 Row(Modifier.fillMaxWidth().clickable(enabled = allowed && !busy) { picker.launchPicker("image/*") },
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     val preview = picture?.second
-                    if (preview == null) Cover(actions.cover(p.coverArt, CoverSize.CARD), 72.dp)
+                    if (preview == null) Cover(actions.cover(p.coverArt, CoverSize.CARD), 72.dp, glyph = Iconoir.Playlist)
                     else androidx.compose.foundation.Image(preview.asImageBitmap(), null, Modifier.size(72.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover)))
                     if (allowed) Text(say.choosePicture, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.labelLarge)
                 }
@@ -334,6 +334,11 @@ fun CardMenu(card: CardItem?, actions: ActionsViewModel, onDismiss: () -> Unit) 
                 title,
                 line,
                 round = card is CardItem.OfArtist,
+                glyph = when (card) {
+                    is CardItem.OfArtist -> Iconoir.User
+                    is CardItem.OfPlaylist -> Iconoir.Playlist
+                    else -> Iconoir.MusicNote
+                },
                 leading = if (card is CardItem.OfFolder) ({
                     Box(
                         Modifier.size(44.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(Radius.cover))
@@ -451,9 +456,9 @@ internal val KeepUpwardDrags = object : androidx.compose.ui.input.nestedscroll.N
 
 /** The song or record a menu is about, right under the sheet's handle: its cover, its name, a line, [more], and [trailing] at the right. */
 @Composable
-private fun SheetHead(cover: String?, title: String, line: String, round: Boolean = false, leading: (@Composable () -> Unit)? = null, trailing: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}, more: @Composable () -> Unit = {}) {
+private fun SheetHead(cover: String?, title: String, line: String, round: Boolean = false, glyph: androidx.compose.ui.graphics.vector.ImageVector = Iconoir.MusicNote, leading: (@Composable () -> Unit)? = null, trailing: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}, more: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().padding(start = SHEET_INSET, end = SHEET_GLYPH_END, bottom = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        if (leading != null) leading() else Cover(cover, 44.dp, radius = if (round) 22.dp else Radius.cover)
+        if (leading != null) leading() else Cover(cover, 44.dp, radius = if (round) 22.dp else Radius.cover, glyph = glyph)
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
@@ -592,15 +597,15 @@ private fun PlaylistChoiceRow(c: dev.nori.music.ffi.library.PlaylistChoice, aske
                 .padding(horizontal = GROUP_INSET, vertical = 8.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
-            Cover(actions.cover(c.playlist.coverArt, CoverSize.ROW), PICKED_COVER, radius = Radius.cover, mark = c.playlist.source)
+            Cover(actions.cover(c.playlist.coverArt, CoverSize.ROW), PICKED_COVER, radius = Radius.cover, mark = c.playlist.source, glyph = Iconoir.Playlist)
             Column(Modifier.weight(1f).padding(horizontal = GROUP_INSET)) {
                 Text(c.playlist.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 // One that takes only its own source's songs says so; a tap says why it took none.
                 val line = when (val why = c.refused) {
                     is dev.nori.music.ffi.library.PlaylistRefusal.OtherSource -> say.onlySongsFrom(LocalSourceNames.current[why.source].orEmpty())
-                    null -> say.playlistHolds(c.holds.toInt(), asked, c.playlist.songCount?.toInt() ?: 0)
+                    null -> say.playlistHolds(c.holds.toInt(), asked, c.playlist.knownCount)
                 }
-                Text(line, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
+                if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
             }
             if (full) Icon(Iconoir.Check, null, Modifier.size(20.dp), tint = scheme.onSurface)
         }
@@ -774,7 +779,7 @@ fun ShareSheet(actions: ActionsViewModel) {
         var downloads by rememberKept(item) { false }
         var inNori by rememberKept(item) { defaultInNori }
         Column(Modifier.windowInsetsPadding(gestureBarRoom).padding(bottom = 12.dp)) {
-            SheetHead(item.cover, item.title, item.line)
+            SheetHead(item.cover, item.title, item.line, glyph = if (item.kind == dev.nori.music.ffi.ShareKind.PLAYLIST) Iconoir.Playlist else Iconoir.MusicNote)
             HeadLine()
             GroupLabel(say.shareLastsLabel)
             val choices = dev.nori.music.ffi.ShareLasts.entries

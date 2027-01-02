@@ -318,8 +318,8 @@ class Say(private val r: Resources) {
     val lyricsOffset: String = r.getString(R.string.lyrics_offset)
     val lyricsEarlier: String = r.getString(R.string.lyrics_earlier)
     /** What a playlist offered for [asked] songs has of them: its size when none, else how many. */
-    fun playlistHolds(holds: Int, asked: Int, songs: Int): String = when (holds) {
-        0 -> songs(songs)
+    fun playlistHolds(holds: Int, asked: Int, songs: Int?): String = when (holds) {
+        0 -> songs?.let(::songs).orEmpty()
         asked -> r.getQuantityString(R.plurals.playlist_has_all, asked, asked)
         else -> r.getString(R.string.playlist_has_some, holds, asked)
     }
@@ -1045,8 +1045,8 @@ class Say(private val r: Resources) {
 
     // ---- captions ----
 
-    /** A list's caption: "12 songs · 48:10", each part only if known (a provider's card may say neither). */
-    fun listCaption(count: Int, seconds: Long): String = listOfNotNull(count.takeIf { it > 0 }?.let(::songs), seconds.takeIf { it > 0 }?.let(Fmt::duration)).joinToString(" · ")
+    /** A list's caption: "12 songs · 48:10", "0 songs" for an empty one, each part only if known (a provider's card may say neither). */
+    fun listCaption(count: Int?, seconds: Long): String = listOfNotNull(count?.let(::songs), seconds.takeIf { it > 0 }?.let(Fmt::duration)).joinToString(" · ")
 
     /** What is known of an album before its songs are: "2019 · 12 songs · 48:10", each part only if known. */
     fun albumHintCaption(year: Int, songCount: Int, seconds: Long): String = listOfNotNull(

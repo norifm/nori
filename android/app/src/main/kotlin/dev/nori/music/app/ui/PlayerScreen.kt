@@ -3211,7 +3211,7 @@ internal fun Queue(vm: PlayerViewModel, actions: ActionsViewModel, side: android
     val queue = state.queue
     val keys = remember(queue) { queueKeys(queue.map { it.id }) }
     val remaining = remember(rows.nextSongs, rows.nextSeconds, say) {
-        say.listCaption(rows.nextSongs.toInt(), rows.nextSeconds.toLong())
+        say.listCaption(rows.nextSongs.toInt().takeIf { it > 0 }, rows.nextSeconds.toLong())
     }
     // The song playing is the list's first row as it opens, the way Apple's queue is. The songs already
     // played sit above it, dimmed under "History", and are only seen by scrolling up; "Playing next"

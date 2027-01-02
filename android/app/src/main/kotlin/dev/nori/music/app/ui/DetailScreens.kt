@@ -472,6 +472,7 @@ private fun ArtistPage(artist: Artist, ui: ArtistUi?, failed: Load.Failed?, acti
     HeroPage(
         coverUrl = vm.cover(artist.coverArt, CoverSize.FULL),
         coverStandIns = vm.coverStandIns(artist.coverArt, CoverSize.FULL),
+        glyph = Iconoir.User,
         item = artist.id,
         onLongPress = { cardMenu(dev.nori.music.app.vm.CardItem.OfArtist(artist)) },
         title = artist.name,
@@ -614,9 +615,9 @@ private fun PlaylistPage(
     val arrival = rememberArrival(detail != null)
     val head = remember(detail, playlist, say) {
         // Filling, as many as its source says, its length still unknown.
-        val count = detail?.total?.toInt() ?: playlist.songCount?.toInt() ?: 0
+        val count = if (detail == null) playlist.knownCount else detail.total.toInt().takeIf { it > 0 || !detail.filling }
         val seconds = if (detail?.filling == true) 0L else detail?.seconds?.toLong() ?: playlist.duration.toLong()
-        if (count > 0) say.listCaption(count, seconds) else ""
+        if (count != null) say.listCaption(count, seconds) else ""
     }
     // Shown and played in the order picked; edits still name the row the playlist holds (`place`).
     val moves = remember(id, playlist.source) { RowMoves() }
@@ -646,6 +647,7 @@ private fun PlaylistPage(
         savedList = scroll,
         coverUrl = vm.cover(playlist.coverArt, CoverSize.FULL),
         coverStandIns = vm.coverStandIns(playlist.coverArt, CoverSize.FULL),
+        glyph = Iconoir.Playlist,
         item = playlist.id,
         onLongPress = { cardMenu(dev.nori.music.app.vm.CardItem.OfPlaylist(playlist)) },
         title = playlist.name,
