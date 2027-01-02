@@ -1092,6 +1092,28 @@ fn wash(c: &CoverColours, dye: &nori_look::theme::Dye) -> Image {
     Image::from_rgba8(buf)
 }
 
+/// A late answer may still fill the cache, but only the current song can change the wash.
+/// Remember the cover only once its colors arrive, so a cache miss doesn't hide the answer.
+fn song_wash(ui: &AppWindow, previous: Option<&str>, art: &str, colours: Option<&CoverColours>, dye: impl FnOnce(&CoverColours) -> Option<Image>) -> bool {
+    if ui.get_now_art() != art || previous == colours.map(|_| art) {
+        return false;
+    }
+    wash_to(ui, colours.and_then(dye), WASH_FADE);
+    true
+}
+
+/// An empty image lets the season's paper show through as the old wash fades out.
+fn wash_to(ui: &AppWindow, image: Option<Image>, fade: Duration) {
+    let on_b = !ui.get_wash_on_b();
+    if on_b {
+        ui.set_wash_b(image.unwrap_or_default());
+    } else {
+        ui.set_wash_a(image.unwrap_or_default());
+    }
+    ui.set_wash_fade(fade.as_millis() as i64);
+    ui.set_wash_on_b(on_b);
+}
+
 fn colour(argb: u32) -> Color {
     Color::from_argb_encoded(argb)
 }
@@ -1402,6 +1424,8 @@ pub struct App {
     caption: Option<CaptionBar>,
     /// Cover id whose wash is the window backdrop.
     backdrop: Option<String>,
+    /// Briefly keep the outgoing wash while the next cover's colors are measured.
+    wash_wait: Timer,
     /// The paper that wash and the mixes' cards were dyed on.
     dyed_on: Option<crate::look::Papers>,
     /// The covers whose colors the open page and Now Playing wear.
@@ -2202,6 +2226,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             stats_page: None,
             album_order: AlbumOrder { sort: AlbumSort::ByName, reversed: false },
             backdrop: None,
+            wash_wait: Timer::default(),
             dyed_on: None,
             page_cover: None,
             now_cover: None,
@@ -4661,40 +4686,19 @@ impl App {
         self.repaint();
     }
 
-    /// Cross-fades the window backdrop to this cover's wash (into the hidden layer; app.slint animates), and
-    /// dresses Now Playing in its colors.
+    /// Dresses Now Playing in the song's colors, or the season's when it has none.
     fn now_colours(&mut self, art: &str, c: Option<&CoverColours>) {
-        if self.backdrop.as_deref() == Some(art) && c.is_some() {
+        if !song_wash(&self.ui(), self.backdrop.as_deref(), art, c, |c| self.dyed_wash(c)) {
             return;
         }
-        let Some(c) = c else {
-            self.backdrop = None;
-            self.now_cover = None;
-            self.repaint();
-            return;
-        };
-        self.backdrop = Some(art.to_string());
-        self.wash_to(c, WASH_FADE);
-        self.now_cover = Some(c.clone());
+        self.wash_wait.stop();
+        self.backdrop = c.map(|_| art.to_owned());
+        self.now_cover = c.cloned();
         #[cfg(target_os = "macos")]
         if let Some(w) = self.session.as_ref().and_then(|s| s.widgets.as_ref()) {
             w.player_changed(self.now_cover.as_ref(), self.compositor.system_dark());
         }
         self.repaint();
-    }
-
-    /// Cross-fades the window backdrop to `c`'s wash on the paper worn, over `fade`.
-    fn wash_to(&self, c: &CoverColours, fade: Duration) {
-        let ui = self.ui();
-        let on_b = !ui.get_wash_on_b();
-        let dyed = self.dyed_wash(c).unwrap_or_default();
-        if on_b {
-            ui.set_wash_b(dyed);
-        } else {
-            ui.set_wash_a(dyed);
-        }
-        ui.set_wash_fade(fade.as_millis() as i64);
-        ui.set_wash_on_b(on_b);
     }
 
     /// What was dyed on the paper worn before, dyed on the one worn now, with the page's colors.
@@ -4704,7 +4708,7 @@ impl App {
             w.theme_changed(self.compositor.system_dark());
         }
         if let Some(c) = &self.now_cover {
-            self.wash_to(c, FADE);
+            wash_to(&self.ui(), self.dyed_wash(c), FADE);
         }
         if self.ui().get_picks_loaded() {
             self.show_picks();
@@ -10296,12 +10300,9 @@ impl App {
             self.identities_shown();
         }
         self.covers_moved();
-        let ui = self.ui();
         if large {
             let c = self.art.borrow().colours.get(&id).cloned();
-            if ui.get_now_art() == id.as_str() {
-                self.now_colours(&id, c.as_deref());
-            }
+            self.now_colours(&id, c.as_deref());
             if self.shows() == View::Page && self.page_tint.as_ref().is_some_and(|t| t.cover.as_ref() == Some(&id)) {
                 self.page_tint_asked = None;
                 self.page_colours(c.as_deref());
@@ -12338,10 +12339,18 @@ impl App {
         let art = song.cover_art.clone().unwrap_or_default();
         ui.set_now_art(art.as_str().into());
         let c = self.art.borrow().colours.get(&art).cloned();
-        self.now_colours(&art, c.as_deref());
-        // Request the large cover for the backdrop colours even when no view shows it.
-        if c.is_none() {
+        self.wash_wait.stop();
+        if c.is_none() && !art.is_empty() {
+            // Request the large cover even when no view shows it. Give a quick answer time to
+            // cross-fade directly from the last cover, without a flash of paper in between.
             let _ = cover_image(&self.art, &self.me, art.as_str().into(), 1);
+            if self.backdrop.as_deref().is_some_and(|previous| previous != art) {
+                let me = self.me.clone();
+                let wait = Duration::from_millis(nori_core::stage::stage().colour_wait_ms as u64);
+                self.wash_wait.start(TimerMode::SingleShot, wait, move || me.with(|a| a.now_colours(&art, None)));
+            }
+        } else {
+            self.now_colours(&art, c.as_deref());
         }
         self.mark_playing();
         if changed {
@@ -15904,6 +15913,32 @@ pub(crate) mod tests {
         art.missing.insert(key.clone(), now);
         art.ask(now, |_| None);
         assert!(!art.asked.contains(&key), "not fetched, so the next draw asks for it again");
+    }
+
+    #[test]
+    fn the_player_fades_to_paper_and_back_even_to_the_same_cover() {
+        let ui = testing_window();
+        let cover = nori_look::cover::derive(&[0xFFEE_5080], 1, 1, false);
+        let dye = |c: &CoverColours| crate::look::dye(&Default::default(), false, crate::look::Today::now(), c).map(|d| wash(c, &d));
+        ui.set_now_art("pink".into());
+        assert!(song_wash(&ui, None, "pink", Some(&cover), dye));
+        assert!(ui.get_wash_on_b() && ui.get_wash_b().size().width > 0);
+        assert!(!song_wash(&ui, Some("pink"), "pink", Some(&cover), dye));
+        // Both layers have already held a cover. The incoming one must be cleared.
+        ui.set_wash_a(ui.get_wash_b());
+        ui.set_now_art("".into());
+        assert!(song_wash(&ui, Some("pink"), "", None, dye));
+        assert!(!ui.get_wash_on_b() && ui.get_wash_a().size().width == 0);
+        assert!(ui.get_wash_b().size().width > 0, "the old image stays for the fade");
+        assert_eq!(ui.get_wash_fade(), WASH_FADE.as_millis() as i64);
+        assert!(!song_wash(&ui, None, "", None, dye), "another bare song leaves the fade alone");
+        assert!(!song_wash(&ui, None, "pink", Some(&cover), dye), "a late cover cannot repaint it");
+        ui.set_now_art("pink".into());
+        assert!(!song_wash(&ui, None, "pink", None, dye), "still loading");
+        assert!(song_wash(&ui, None, "pink", Some(&cover), dye));
+        assert!(ui.get_wash_on_b() && ui.get_wash_b().size().width > 0);
+        ui.set_now_art("".into());
+        assert!(song_wash(&ui, Some("pink"), "", None, dye), "stopping clears the wash");
     }
 
     #[test]
